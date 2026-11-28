@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
 
 pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
@@ -105,6 +106,38 @@ struct Background {
     log: PathBuf,
     command: String,
     started: Instant,
+}
+
+fn tail_text(text: &str, max_bytes: usize) -> String {
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    text[start..].to_string()
+}
+
+async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return String::new();
+    };
+    let Ok(metadata) = file.metadata().await else {
+        return String::new();
+    };
+    let read_bytes = max_bytes.saturating_add(3);
+    let offset = metadata.len().saturating_sub(read_bytes as u64);
+    if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::with_capacity(read_bytes);
+    if file
+        .take(read_bytes as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return String::new();
+    }
+    tail_text(&String::from_utf8_lossy(&bytes), max_bytes)
 }
 
 pub struct ToolRegistry {
@@ -545,6 +578,12 @@ impl ToolRegistry {
                 "process_output",
                 "Read a background process status and log output.",
                 json!({"id": {"type": "string"}, "tail": {"type": "integer"}}),
+                &["id"],
+            ),
+            tool(
+                "process_wait",
+                "Wait up to timeout_ms (default 10000, maximum 60000) for a background process to exit; returns running on timeout and never kills or restarts it.",
+                json!({"id": {"type": "string"}, "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000}}),
                 &["id"],
             ),
             tool(
@@ -1078,18 +1117,65 @@ impl ToolRegistry {
                 let log = bg.log.clone();
                 let started = bg.started.elapsed().as_secs();
                 drop(map);
-                let text = tokio::fs::read_to_string(&log).await.unwrap_or_default();
                 let tail = args
                     .get("tail")
                     .and_then(Value::as_u64)
                     .unwrap_or(20_000)
                     .min(50_000) as usize;
-                let text = if text.len() > tail {
-                    text[text.len() - tail..].to_string()
-                } else {
-                    text
-                };
+                let text = read_log_tail(&log, tail).await;
                 Ok(cap(&format!("{id} · {state} · {started}s\n{text}"), 50_000))
+            }
+            "process_wait" => {
+                let id = str_arg(args, "id")?;
+                let timeout_ms = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000)
+                    .clamp(1, 60_000);
+                let started = Instant::now();
+                let deadline = started + Duration::from_millis(timeout_ms);
+                let (log, process_started, first_status) = {
+                    let mut map = self.processes.lock().await;
+                    let Some(bg) = map.get_mut(id) else {
+                        return Err(anyhow!("no background process: {id}"));
+                    };
+                    (bg.log.clone(), bg.started, bg.child.try_wait()?)
+                };
+                let exit_code = if let Some(status) = first_status {
+                    Some(status.code())
+                } else {
+                    loop {
+                        let status = {
+                            let mut map = self.processes.lock().await;
+                            let Some(bg) = map.get_mut(id) else {
+                                return Err(anyhow!("no background process: {id}"));
+                            };
+                            bg.child.try_wait()?
+                        };
+                        if let Some(status) = status {
+                            break Some(status.code());
+                        }
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break None;
+                        }
+                        tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
+                    }
+                };
+                let elapsed_secs = process_started.elapsed().as_secs();
+                let log = read_log_tail(&log, 20_000).await;
+                let timed_out = exit_code.is_none();
+                Ok(json!({
+                    "id": id,
+                    "state": if timed_out { "running" } else { "exited" },
+                    "timed_out": timed_out,
+                    "exit_code": exit_code.flatten(),
+                    "success": exit_code.map(|code| code == Some(0)),
+                    "waited_ms": started.elapsed().as_millis(),
+                    "elapsed_secs": elapsed_secs,
+                    "output": log,
+                })
+                .to_string())
             }
             "process_list" => {
                 let mut map = self.processes.lock().await;
@@ -1675,10 +1761,13 @@ mod tests {
         for name in ["read_file", "read_many", "list_files", "git_status"] {
             assert!(registry.is_parallel_safe(name), "{name}");
         }
+        assert_eq!(registry.risk("process_wait"), Risk::Safe);
+        assert!(!registry.may_modify_workspace("process_wait", &json!({"id": "bg-test"})));
         for name in [
             "write_file",
             "delete_file",
             "run_command",
+            "process_wait",
             "run_tests",
             "check",
             "semantic_search",
@@ -1803,7 +1892,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 54);
+        assert_eq!(ToolRegistry::schemas().len(), 55);
     }
 
     #[test]
@@ -2287,6 +2376,198 @@ mod tests {
             .unwrap();
         assert!(output.contains("hello"), "output: {output}");
         assert!(output.contains("exited"), "output: {output}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_reports_exit_and_log_output() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "printf done; sleep 0.05"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waited = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 2_000}))
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!(report["state"], "exited");
+        assert_eq!(report["timed_out"], false);
+        assert_eq!(report["exit_code"], 0);
+        assert_eq!(report["success"], true);
+        assert!(report["output"].as_str().unwrap().contains("done"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_keeps_exit_result_if_kill_removes_process() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_kill_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = std::sync::Arc::new(ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        ));
+        let started = registry
+            .execute("run_background", &json!({"command": "printf raced"}))
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut output = String::new();
+        for _ in 0..100 {
+            output = registry
+                .execute("process_output", &json!({"id": id}))
+                .await
+                .unwrap();
+            if output.contains("exited") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(output.contains("exited"), "output: {output}");
+
+        let guard = registry.processes.lock().await;
+        let wait_registry = std::sync::Arc::clone(&registry);
+        let wait_id = id.clone();
+        let (wait_started_tx, wait_started_rx) = tokio::sync::oneshot::channel();
+        let wait_task = tokio::spawn(async move {
+            let _ = wait_started_tx.send(());
+            wait_registry
+                .execute("process_wait", &json!({"id": wait_id, "timeout_ms": 2_000}))
+                .await
+        });
+        wait_started_rx.await.unwrap();
+        tokio::task::yield_now().await;
+
+        let kill_registry = std::sync::Arc::clone(&registry);
+        let kill_id = id.clone();
+        let (kill_started_tx, kill_started_rx) = tokio::sync::oneshot::channel();
+        let kill_task = tokio::spawn(async move {
+            let _ = kill_started_tx.send(());
+            kill_registry
+                .execute("process_kill", &json!({"id": kill_id}))
+                .await
+        });
+        kill_started_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        drop(guard);
+
+        let waited = wait_task.await.unwrap().unwrap();
+        let _ = kill_task.await.unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!(report["state"], "exited");
+        assert!(report["output"].as_str().unwrap().contains("raced"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_timeout_leaves_process_running_for_later_wait() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_timeout_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "sleep 0.3; printf after-timeout"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let first = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 1}))
+            .await
+            .unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["state"], "running");
+        assert_eq!(first["timed_out"], true);
+        let second = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 2_000}))
+            .await
+            .unwrap();
+        let second: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second["state"], "exited");
+        assert!(second["output"].as_str().unwrap().contains("after-timeout"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cancelling_process_wait_does_not_kill_the_child() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute("run_background", &json!({"command": "exec sleep 2"}))
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let args = json!({"id": id, "timeout_ms": 30_000});
+        let wait = registry.execute("process_wait", &args);
+        assert!(tokio::time::timeout(Duration::from_millis(50), wait)
+            .await
+            .is_err());
+        let output = registry
+            .execute("process_output", &json!({"id": id}))
+            .await
+            .unwrap();
+        assert!(output.contains("running"), "output: {output}");
+        registry
+            .execute("process_kill", &json!({"id": id}))
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn log_tail_preserves_unicode_boundaries() {
+        assert_eq!(tail_text("aé中", 4), "é中");
+        let root = std::env::temp_dir().join(format!("dcode_log_tail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("process.log");
+        tokio::fs::write(&log, "aé中").await.unwrap();
+        assert_eq!(read_log_tail(&log, 4).await, "é中");
         let _ = std::fs::remove_dir_all(&root);
     }
 

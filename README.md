@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 54 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 55 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -47,7 +47,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 54 workspace-confined tools
+- `dcode-tools` — 55 workspace-confined tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -153,7 +153,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 
 ## Tools
 
-54 workspace-confined tools:
+55 workspace-confined tools:
 
 - **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
   `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
@@ -161,7 +161,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Patch (1):** `apply_patch`
 - **Shell (1):** `run_command`
 - **Verify (2):** `run_tests`, `check`
-- **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
+- **Background (5):** `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
 - **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - **Environment (1):** `env_info`
@@ -384,7 +384,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    54 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    55 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

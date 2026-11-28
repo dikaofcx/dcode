@@ -1,12 +1,12 @@
 # Tools
 
-54 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
+55 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
 are workspace-confined unless explicitly networked.
 
 - Files (14): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Patch (1): `apply_patch`
 - Shell (1): `run_command`
-- Background (4): `run_background`, `process_output`, `process_list`, `process_kill`
+- Background (5): `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
 - Verify (2): `run_tests`, `check`
 - Git (9): `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`, `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - Environment (1): `env_info`
@@ -19,6 +19,10 @@ are workspace-confined unless explicitly networked.
 
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
+
+`process_wait` waits for one session process to exit, up to 10 seconds by default
+and 60 seconds maximum. It returns the exit status and a bounded log tail; a
+timeout or cancellation leaves the process running, and it never restarts it.
 
 ## Isolated delegate results
 

@@ -1015,6 +1015,7 @@ impl Agent {
             "parallel",
             "run_background",
             "process_output",
+            "process_wait",
             "process_list",
             "process_kill",
             "git_commit",
