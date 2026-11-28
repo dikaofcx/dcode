@@ -317,12 +317,16 @@ a `WorkspaceEdit`, then applies it with the same path guards as
 dcode run prompts.txt                 # one prompt per line
 dcode run prompts.txt --out report.json
 dcode run prompts.txt --stop-on-error --yes
+dcode run prompts.txt --session       # one persistent session for the batch
+dcode run followup.txt --session latest
 dcode review                          # review git diff HEAD
 dcode review --base main              # review against a branch
 ```
 
-The batch runner writes a JSON report and disables session persistence. See
-[`docs/AUTOMATION.md`](docs/AUTOMATION.md).
+By default, each batch prompt gets a fresh agent and session persistence is off.
+Use `--session` to share context and checkpoint one session after each prompt;
+resume a saved session with `--session latest` or `--session <id>`. The JSON report
+includes `session_id` in shared mode. See [`docs/AUTOMATION.md`](docs/AUTOMATION.md).
 
 ## Harness
 

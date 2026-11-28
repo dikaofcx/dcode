@@ -197,6 +197,9 @@ enum Command {
         /// Stop at the first failure.
         #[arg(long)]
         stop_on_error: bool,
+        /// Share and persist one session; optionally resume an ID or `latest`.
+        #[arg(long, num_args = 0..=1, default_missing_value = "new", value_name = "ID|latest")]
+        session: Option<String>,
     },
     /// Review the current Git diff with the agent.
     Review {
@@ -495,9 +498,17 @@ async fn main() -> Result<()> {
             file,
             out,
             stop_on_error,
+            session,
         }) => {
             let config = make_config(&args, workspace, &opencode)?;
-            run_batch(config, file, out.as_deref(), *stop_on_error).await?;
+            run_batch(
+                config,
+                file,
+                out.as_deref(),
+                *stop_on_error,
+                session.as_deref(),
+            )
+            .await?;
         }
         Some(Command::Review { base }) => {
             let config = make_config(&args, workspace, &opencode)?;
@@ -645,6 +656,7 @@ async fn run_batch(
     file: &std::path::Path,
     out: Option<&std::path::Path>,
     stop_on_error: bool,
+    session: Option<&str>,
 ) -> Result<()> {
     let text = std::fs::read_to_string(file)?;
     let prompts: Vec<String> = text
@@ -658,22 +670,40 @@ async fn run_batch(
     }
     let mut results = Vec::new();
     let mut failed = 0usize;
+    let mut shared_agent = if let Some(session) = session {
+        if !config.persist_sessions {
+            return Err(anyhow::anyhow!(
+                "shared batch sessions require save_sessions=true"
+            ));
+        }
+        let mut agent = cli_agent(config.clone());
+        if !session.eq_ignore_ascii_case("new") {
+            match agent.slash(&format!("/resume {session}")) {
+                SlashOutcome::Handled(message) if message.starts_with("resumed ") => {}
+                SlashOutcome::Handled(message) => {
+                    return Err(anyhow::anyhow!(
+                        "cannot resume session {session}: {message}"
+                    ));
+                }
+                _ => return Err(anyhow::anyhow!("cannot resume session {session}")),
+            }
+        }
+        Some(agent)
+    } else {
+        None
+    };
+    let session_id = shared_agent
+        .as_ref()
+        .map(|agent| agent.session_id().to_string());
     for prompt in prompts {
-        let mut run_config = config.clone();
-        run_config.persist_sessions = false;
-        let protocol = run_config
-            .protocol
-            .parse::<ApiProtocol>()
-            .unwrap_or_default();
-        let transport = Box::new(HttpTransport::with_protocol(
-            run_config.base_url.clone(),
-            run_config.api_key.clone(),
-            run_config.model.clone(),
-            protocol,
-        ));
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let mut agent = Agent::new(run_config, transport, Arc::new(CliApprover), tx);
-        match agent.run(&prompt).await {
+        let result = if let Some(agent) = shared_agent.as_mut() {
+            agent.run(&prompt).await
+        } else {
+            let mut run_config = config.clone();
+            run_config.persist_sessions = false;
+            cli_agent(run_config).run(&prompt).await
+        };
+        match result {
             Ok(text) => {
                 results.push(serde_json::json!({"prompt": prompt, "ok": true, "text": text}))
             }
@@ -688,12 +718,15 @@ async fn run_batch(
             }
         }
     }
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "total": results.len(),
         "passed": results.len().saturating_sub(failed),
         "failed": failed,
         "results": results,
     });
+    if let Some(session_id) = session_id {
+        report["session_id"] = serde_json::json!(session_id);
+    }
     let body = serde_json::to_string_pretty(&report)?;
     match out {
         Some(path) => std::fs::write(path, body)?,
@@ -703,6 +736,18 @@ async fn run_batch(
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn cli_agent(config: Config) -> Agent {
+    let protocol = config.protocol.parse::<ApiProtocol>().unwrap_or_default();
+    let transport = Box::new(HttpTransport::with_protocol(
+        config.base_url.clone(),
+        config.api_key.clone(),
+        config.model.clone(),
+        protocol,
+    ));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    Agent::new(config, transport, Arc::new(CliApprover), tx)
 }
 
 async fn run_review(config: Config, base: Option<&str>, opencode: Option<OpenCode>) -> Result<()> {

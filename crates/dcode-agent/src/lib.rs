@@ -1985,6 +1985,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_batch_session_keeps_context_and_can_resume() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_shared_batch_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config.clone(),
+            Box::new(ScriptedTransport::new(vec![
+                dcode_core::StreamResult {
+                    text: "first done".into(),
+                    ..Default::default()
+                },
+                dcode_core::StreamResult {
+                    text: "second done".into(),
+                    ..Default::default()
+                },
+            ])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let session_id = agent.session_id().to_string();
+        agent.run("first prompt").await.unwrap();
+        agent.run("second prompt").await.unwrap();
+
+        let session_path = root
+            .join(".dcode/sessions")
+            .join(format!("{session_id}.json"));
+        let saved: Value = serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
+        let users = saved["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0]["content"], "first prompt");
+        assert_eq!(users[1]["content"], "second prompt");
+        assert_eq!(saved["id"], session_id);
+
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut resumed = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+                text: "third done".into(),
+                ..Default::default()
+            }])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        assert!(matches!(
+            resumed.slash(&format!("/resume {session_id}")),
+            SlashOutcome::Handled(_)
+        ));
+        assert_eq!(resumed.session_id(), session_id);
+        resumed.run("third prompt").await.unwrap();
+
+        let saved: Value = serde_json::from_slice(&std::fs::read(&session_path).unwrap()).unwrap();
+        let user_count = saved["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count();
+        assert_eq!(user_count, 3);
+        assert_eq!(saved["prompt"], "third prompt");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn resume_latest_restores_session_identity_and_continues_its_checkpoint() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

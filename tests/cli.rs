@@ -27,6 +27,18 @@ fn harness_examples_pass() {
 }
 
 #[test]
+fn run_help_documents_shared_session_mode() {
+    let out = bin()
+        .args(["run", "--help"])
+        .output()
+        .expect("show run help");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("--session"), "run help: {text}");
+    assert!(text.contains("latest"), "run help: {text}");
+}
+
+#[test]
 fn init_scaffolds_workspace() {
     let root = std::env::temp_dir().join(format!("dcode_init_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
