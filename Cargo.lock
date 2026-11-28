@@ -355,6 +355,7 @@ dependencies = [
  "dcode-client",
  "dcode-core",
  "dcode-tools",
+ "futures-util",
  "serde_json",
  "tokio",
 ]

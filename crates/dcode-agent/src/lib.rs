@@ -2,8 +2,10 @@ use anyhow::{anyhow, Result};
 use dcode_client::{ApiProtocol, HttpTransport, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, AutoApprover, Config, Risk, Usage};
 use dcode_tools::ToolRegistry;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -12,6 +14,27 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::mpsc;
 use tokio::sync::{mpsc::UnboundedSender, watch};
+
+async fn run_concurrently<I, Fut, T>(futures: I) -> Vec<T>
+where
+    I: IntoIterator<Item = Fut>,
+    Fut: Future<Output = T>,
+{
+    let mut pending = FuturesUnordered::new();
+    let mut count = 0;
+    for (index, future) in futures.into_iter().enumerate() {
+        pending.push(async move { (index, future.await) });
+        count += 1;
+    }
+
+    let mut results = std::iter::repeat_with(|| None)
+        .take(count)
+        .collect::<Vec<Option<T>>>();
+    while let Some((index, result)) = pending.next().await {
+        results[index] = Some(result);
+    }
+    results.into_iter().map(Option::unwrap).collect()
+}
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -885,12 +908,12 @@ impl Agent {
             let mut out = String::new();
             for chunk in prompts.chunks(limit) {
                 let mut children: Vec<Agent> = chunk.iter().map(|_| self.child_agent()).collect();
-                let mut futures = Vec::new();
-                for (child, prompt) in children.iter_mut().zip(chunk.iter()) {
-                    futures.push(Box::pin(child.run(prompt.as_str())));
-                }
-                for (index, future) in futures.into_iter().enumerate() {
-                    match future.await {
+                let futures = children
+                    .iter_mut()
+                    .zip(chunk.iter())
+                    .map(|(child, prompt)| child.run(prompt.as_str()));
+                for (index, result) in run_concurrently(futures).await.into_iter().enumerate() {
+                    match result {
                         Ok(text) => {
                             if index > 0 {
                                 out.push_str(" | ")
@@ -1449,6 +1472,22 @@ fn compact_args(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn parallel_children_run_concurrently_and_keep_input_order() {
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let futures = (0..3).map(|index| {
+            let barrier = barrier.clone();
+            async move {
+                barrier.wait().await;
+                index
+            }
+        });
+        let results = tokio::time::timeout(Duration::from_secs(1), run_concurrently(futures))
+            .await
+            .expect("all children should be polled concurrently");
+        assert_eq!(results, vec![0, 1, 2]);
+    }
 
     #[test]
     fn base64_encodes_expected_bytes() {

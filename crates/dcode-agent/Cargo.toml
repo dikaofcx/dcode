@@ -9,4 +9,5 @@ dcode-client = { path = "../dcode-client" }
 dcode-core = { path = "../dcode-core" }
 dcode-tools = { path = "../dcode-tools" }
 serde_json = "1"
-tokio = { version = "1", features = ["fs", "sync", "time"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
