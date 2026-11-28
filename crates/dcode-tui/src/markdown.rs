@@ -62,7 +62,10 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         if let Some(rest) = line.strip_prefix("> ") {
             let mut spans = vec![Span::styled("▎ ", Style::new().fg(Color::DarkGray))];
             spans.extend(inline(rest).into_iter().map(|s| {
-                Span::styled(s.content, s.style.patch(Style::new().fg(Color::Gray).italic()))
+                Span::styled(
+                    s.content,
+                    s.style.patch(Style::new().fg(Color::Gray).italic()),
+                )
             }));
             out.push(Line::from(spans));
             continue;
@@ -145,9 +148,7 @@ fn inline(text: &str) -> Vec<Span<'static>> {
                     flush(&mut spans, &mut buffer, style);
                     spans.push(Span::styled(
                         text[label_start..label_end].to_string(),
-                        Style::new()
-                            .fg(Color::LightBlue)
-                            .underlined(),
+                        Style::new().fg(Color::LightBlue).underlined(),
                     ));
                     i = url_start + end + 1;
                     continue;

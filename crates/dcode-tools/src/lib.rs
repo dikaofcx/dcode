@@ -1,8 +1,8 @@
 pub mod integrations;
 
 use anyhow::{anyhow, Result};
-use integrations::Integrations;
 use dcode_core::{cap, Config, Risk};
+use integrations::Integrations;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +24,9 @@ impl ToolRegistry {
 
     pub fn risk(&self, name: &str) -> Risk {
         match name {
-            "delete_file" | "run_command" | "git_commit" | "mcp_call" | "lsp_rename" => Risk::Destructive,
+            "delete_file" | "run_command" | "git_commit" | "mcp_call" | "lsp_rename" => {
+                Risk::Destructive
+            }
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" => Risk::Write,
             _ => Risk::Safe,
@@ -33,43 +35,228 @@ impl ToolRegistry {
 
     pub fn schemas() -> Vec<Value> {
         vec![
-            tool("read_file", "Read a UTF-8 text file in the workspace.", p(&[("path", "string")]), &["path"]),
-            tool("read_many", "Read several text files at once.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
-            tool("write_file", "Create or overwrite a file.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
-            tool("append_file", "Append text to a file.", json!({"path": {"type": "string"}, "text": {"type": "string"}}), &["path", "text"]),
-            tool("edit_file", "Replace the first occurrence of text. Read the file first.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]),
-            tool("create_dir", "Create a directory (and parents).", p(&[("path", "string")]), &["path"]),
-            tool("delete_file", "Delete a file in the workspace.", p(&[("path", "string")]), &["path"]),
-            tool("copy_file", "Copy a file inside the workspace.", json!({"src": {"type": "string"}, "dst": {"type": "string"}}), &["src", "dst"]),
-            tool("move_file", "Move or rename a file inside the workspace.", json!({"src": {"type": "string"}, "dst": {"type": "string"}}), &["src", "dst"]),
-            tool("list_files", "List a directory (default: workspace root).", p(&[("path", "string")]), &[]),
-            tool("search", "Find lines containing a substring in text files.", json!({"pattern": {"type": "string"}, "path": {"type": "string"}}), &["pattern"]),
-            tool("file_info", "Show size and kind of a file.", p(&[("path", "string")]), &["path"]),
-            tool("run_command", "Run a shell command in the workspace. Needs approval.", p(&[("command", "string")]), &["command"]),
-            tool("git_status", "Show short git status for the workspace.", json!({}), &[]),
-            tool("git_diff", "Show git diff stat for the workspace.", json!({}), &[]),
-            tool("git_log", "Show recent commits.", json!({"n": {"type": "integer"}}), &[]),
-            tool("git_branch", "Show the current branch and local branches.", json!({}), &[]),
-            tool("git_show", "Show a commit summary.", json!({"ref": {"type": "string"}}), &[]),
-            tool("git_stage", "Stage workspace files.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
-            tool("git_unstage", "Unstage workspace files.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
-            tool("git_commit", "Create a commit from staged changes.", p(&[("message", "string")]), &["message"]),
-            tool("env_info", "Show workspace, model and policy settings.", json!({}), &[]),
-            tool("web_fetch", "Fetch an http/https URL and strip HTML to text.", p(&[("url", "string")]), &["url"]),
-            tool("browser_open", "Render a URL in headless Chrome and return stripped DOM text.", json!({"url": {"type": "string"}}), &["url"]),
-            tool("web_search", "Search the web via DuckDuckGo Instant Answer.", p(&[("query", "string")]), &["query"]),
-            tool("mcp_tools", "List tools from configured MCP servers.", json!({"server": {"type": "string"}}), &[]),
-            tool("mcp_call", "Call a tool on a configured MCP server. Needs approval.", json!({"server": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}), &["server", "tool"]),
-            tool("lsp_definition", "Find a symbol definition via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
-            tool("lsp_references", "Find symbol references via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
-            tool("lsp_symbols", "List document/workspace symbols via configured LSP server.", json!({"path": {"type": "string"}, "query": {"type": "string"}}), &[]),
-            tool("lsp_hover", "Hover docs for a symbol via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
-            tool("lsp_completion", "Completion candidates at a position via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
-            tool("lsp_diagnostics", "Pull diagnostics for a file via configured LSP server.", json!({"path": {"type": "string"}}), &["path"]),
-            tool("lsp_rename", "Compute a workspace edit for renaming a symbol. Does not apply edits.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}), &["path", "line", "character", "new_name"]),
-            tool("semantic_search", "Rank workspace files by query terms and return matching snippets.", json!({"query": {"type": "string"}, "limit": {"type": "integer"}}), &["query"]),
-            tool("parallel", "Run several read-only child agents concurrently.", json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}), &["prompts"]),
-            tool("delegate", "Run a read-only child agent for an isolated subtask.", p(&[("prompt", "string")]), &["prompt"]),
+            tool(
+                "read_file",
+                "Read a UTF-8 text file in the workspace.",
+                p(&[("path", "string")]),
+                &["path"],
+            ),
+            tool(
+                "read_many",
+                "Read several text files at once.",
+                json!({"paths": {"type": "array", "items": {"type": "string"}}}),
+                &["paths"],
+            ),
+            tool(
+                "write_file",
+                "Create or overwrite a file.",
+                json!({"path": {"type": "string"}, "content": {"type": "string"}}),
+                &["path", "content"],
+            ),
+            tool(
+                "append_file",
+                "Append text to a file.",
+                json!({"path": {"type": "string"}, "text": {"type": "string"}}),
+                &["path", "text"],
+            ),
+            tool(
+                "edit_file",
+                "Replace the first occurrence of text. Read the file first.",
+                json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}),
+                &["path", "old", "new"],
+            ),
+            tool(
+                "create_dir",
+                "Create a directory (and parents).",
+                p(&[("path", "string")]),
+                &["path"],
+            ),
+            tool(
+                "delete_file",
+                "Delete a file in the workspace.",
+                p(&[("path", "string")]),
+                &["path"],
+            ),
+            tool(
+                "copy_file",
+                "Copy a file inside the workspace.",
+                json!({"src": {"type": "string"}, "dst": {"type": "string"}}),
+                &["src", "dst"],
+            ),
+            tool(
+                "move_file",
+                "Move or rename a file inside the workspace.",
+                json!({"src": {"type": "string"}, "dst": {"type": "string"}}),
+                &["src", "dst"],
+            ),
+            tool(
+                "list_files",
+                "List a directory (default: workspace root).",
+                p(&[("path", "string")]),
+                &[],
+            ),
+            tool(
+                "search",
+                "Find lines containing a substring in text files.",
+                json!({"pattern": {"type": "string"}, "path": {"type": "string"}}),
+                &["pattern"],
+            ),
+            tool(
+                "file_info",
+                "Show size and kind of a file.",
+                p(&[("path", "string")]),
+                &["path"],
+            ),
+            tool(
+                "run_command",
+                "Run a shell command in the workspace. Needs approval.",
+                p(&[("command", "string")]),
+                &["command"],
+            ),
+            tool(
+                "git_status",
+                "Show short git status for the workspace.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "git_diff",
+                "Show git diff stat for the workspace.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "git_log",
+                "Show recent commits.",
+                json!({"n": {"type": "integer"}}),
+                &[],
+            ),
+            tool(
+                "git_branch",
+                "Show the current branch and local branches.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "git_show",
+                "Show a commit summary.",
+                json!({"ref": {"type": "string"}}),
+                &[],
+            ),
+            tool(
+                "git_stage",
+                "Stage workspace files.",
+                json!({"paths": {"type": "array", "items": {"type": "string"}}}),
+                &["paths"],
+            ),
+            tool(
+                "git_unstage",
+                "Unstage workspace files.",
+                json!({"paths": {"type": "array", "items": {"type": "string"}}}),
+                &["paths"],
+            ),
+            tool(
+                "git_commit",
+                "Create a commit from staged changes.",
+                p(&[("message", "string")]),
+                &["message"],
+            ),
+            tool(
+                "env_info",
+                "Show workspace, model and policy settings.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "web_fetch",
+                "Fetch an http/https URL and strip HTML to text.",
+                p(&[("url", "string")]),
+                &["url"],
+            ),
+            tool(
+                "browser_open",
+                "Render a URL in headless Chrome and return stripped DOM text.",
+                json!({"url": {"type": "string"}}),
+                &["url"],
+            ),
+            tool(
+                "web_search",
+                "Search the web via DuckDuckGo Instant Answer.",
+                p(&[("query", "string")]),
+                &["query"],
+            ),
+            tool(
+                "mcp_tools",
+                "List tools from configured MCP servers.",
+                json!({"server": {"type": "string"}}),
+                &[],
+            ),
+            tool(
+                "mcp_call",
+                "Call a tool on a configured MCP server. Needs approval.",
+                json!({"server": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}),
+                &["server", "tool"],
+            ),
+            tool(
+                "lsp_definition",
+                "Find a symbol definition via configured LSP server.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}),
+                &["path", "line", "character"],
+            ),
+            tool(
+                "lsp_references",
+                "Find symbol references via configured LSP server.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}),
+                &["path", "line", "character"],
+            ),
+            tool(
+                "lsp_symbols",
+                "List document/workspace symbols via configured LSP server.",
+                json!({"path": {"type": "string"}, "query": {"type": "string"}}),
+                &[],
+            ),
+            tool(
+                "lsp_hover",
+                "Hover docs for a symbol via configured LSP server.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}),
+                &["path", "line", "character"],
+            ),
+            tool(
+                "lsp_completion",
+                "Completion candidates at a position via configured LSP server.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}),
+                &["path", "line", "character"],
+            ),
+            tool(
+                "lsp_diagnostics",
+                "Pull diagnostics for a file via configured LSP server.",
+                json!({"path": {"type": "string"}}),
+                &["path"],
+            ),
+            tool(
+                "lsp_rename",
+                "Compute a workspace edit for renaming a symbol. Does not apply edits.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}),
+                &["path", "line", "character", "new_name"],
+            ),
+            tool(
+                "semantic_search",
+                "Rank workspace files by query terms and return matching snippets.",
+                json!({"query": {"type": "string"}, "limit": {"type": "integer"}}),
+                &["query"],
+            ),
+            tool(
+                "parallel",
+                "Run several read-only child agents concurrently.",
+                json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}),
+                &["prompts"],
+            ),
+            tool(
+                "delegate",
+                "Run a read-only child agent for an isolated subtask.",
+                p(&[("prompt", "string")]),
+                &["prompt"],
+            ),
         ]
     }
 
@@ -174,7 +361,11 @@ impl ToolRegistry {
                 let mut hits = Vec::new();
                 walk(&root, &root, pattern, &mut hits, 0);
                 hits.truncate(200);
-                Ok(if hits.is_empty() { "no matches".into() } else { hits.join("\n") })
+                Ok(if hits.is_empty() {
+                    "no matches".into()
+                } else {
+                    hits.join("\n")
+                })
             }
             "file_info" => {
                 let path = self.safe_path(str_arg(args, "path")?)?;
@@ -195,7 +386,18 @@ impl ToolRegistry {
                     let ws = &self.workspace;
                     command = tokio::process::Command::new("/usr/bin/bwrap");
                     command
-                        .args(["--ro-bind", "/", "/", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc", "--bind"])
+                        .args([
+                            "--ro-bind",
+                            "/",
+                            "/",
+                            "--tmpfs",
+                            "/tmp",
+                            "--dev",
+                            "/dev",
+                            "--proc",
+                            "/proc",
+                            "--bind",
+                        ])
                         .arg(ws)
                         .arg(ws)
                         .args(["--unshare-all", "--die-with-parent", "--chdir"])
@@ -206,7 +408,9 @@ impl ToolRegistry {
                 }
                 let out = match tokio::time::timeout(timeout, command.output()).await {
                     Ok(result) => result?,
-                    Err(_) => return Err(anyhow!("command timed out after {}s", timeout.as_secs())),
+                    Err(_) => {
+                        return Err(anyhow!("command timed out after {}s", timeout.as_secs()))
+                    }
                 };
                 let mut s = format!("exit code: {}\n", out.status.code().unwrap_or(-1));
                 s.push_str(&String::from_utf8_lossy(&out.stdout));
@@ -228,7 +432,11 @@ impl ToolRegistry {
                 let mut out = String::from("current: ");
                 out.push_str(&self.git(&["branch", "--show-current"]).await?);
                 out.push_str("\nbranches:\n");
-                out.push_str(&self.git(&["branch", "--list", "--format=%(refname:short)"]).await?);
+                out.push_str(
+                    &self
+                        .git(&["branch", "--list", "--format=%(refname:short)"])
+                        .await?,
+                );
                 Ok(cap(&out, 10000))
             }
             "git_show" => {
@@ -236,8 +444,13 @@ impl ToolRegistry {
                 if reference.contains(' ') {
                     return Err(anyhow!("invalid ref"));
                 }
-                self.git_argv(vec!["show".into(), "--stat".into(), "--oneline".into(), reference.into()])
-                    .await
+                self.git_argv(vec![
+                    "show".into(),
+                    "--stat".into(),
+                    "--oneline".into(),
+                    reference.into(),
+                ])
+                .await
             }
             "git_stage" | "git_unstage" => {
                 let paths = args
@@ -294,7 +507,8 @@ impl ToolRegistry {
     }
 
     async fn git(&self, args: &[&str]) -> Result<String> {
-        self.git_argv(args.iter().map(|s| s.to_string()).collect()).await
+        self.git_argv(args.iter().map(|s| s.to_string()).collect())
+            .await
     }
 
     async fn git_argv(&self, args: Vec<String>) -> Result<String> {
@@ -359,7 +573,9 @@ fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: u
     if depth > 8 || hits.len() >= 200 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name == "target" {
@@ -441,7 +657,10 @@ mod tests {
             sandbox_commands: false,
         };
         let registry = ToolRegistry::new(PathBuf::from("/ws"), config);
-        assert_eq!(registry.safe_path("a/../b.rs").unwrap(), PathBuf::from("/ws/b.rs"));
+        assert_eq!(
+            registry.safe_path("a/../b.rs").unwrap(),
+            PathBuf::from("/ws/b.rs")
+        );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
         assert_eq!(ToolRegistry::schemas().len(), 37);

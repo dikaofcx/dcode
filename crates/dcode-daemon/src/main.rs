@@ -74,19 +74,28 @@ async fn main() -> Result<()> {
                 CommandOutcome::Quit => ("quit", "bye".into()),
                 CommandOutcome::NotSlash => ("error", "not a slash command".into()),
             };
-            println!("{}", json!({"id": id, "ok": true, "kind": kind, "text": text}));
+            println!(
+                "{}",
+                json!({"id": id, "ok": true, "kind": kind, "text": text})
+            );
             if kind == "quit" {
                 break;
             }
             continue;
         }
         let Some(prompt) = request.get("prompt").and_then(Value::as_str) else {
-            println!("{}", json!({"id": id, "ok": false, "error": "prompt or slash required"}));
+            println!(
+                "{}",
+                json!({"id": id, "ok": false, "error": "prompt or slash required"})
+            );
             continue;
         };
         match session.prompt(prompt).await {
             Ok(text) => println!("{}", json!({"id": id, "ok": true, "text": text})),
-            Err(error) => println!("{}", json!({"id": id, "ok": false, "error": error.to_string()})),
+            Err(error) => println!(
+                "{}",
+                json!({"id": id, "ok": false, "error": error.to_string()})
+            ),
         }
     }
     Ok(())

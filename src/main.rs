@@ -6,11 +6,11 @@ use dcode_client::{ApiProtocol, HttpTransport};
 use dcode_core::opencode::OpenCode;
 use dcode_core::{AgentEvent, Approval, Approver, Config};
 use std::io::{self, BufRead, Read, Write};
+use std::path::PathBuf;
 use std::process::{Command as ProcCommand, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::path::PathBuf;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 // Piping into `head` must not panic on a closed stdout.
@@ -32,7 +32,11 @@ macro_rules! println {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "dcode", version, about = "dcode — coding agent by dikaofcx (t.me/dikaacode)")]
+#[command(
+    name = "dcode",
+    version,
+    about = "dcode — coding agent by dikaofcx (t.me/dikaacode)"
+)]
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
@@ -171,10 +175,28 @@ async fn main() -> Result<()> {
             let (model, base, key) = config.resolve(&reference);
             println!("requested: {reference}");
             println!("resolved model: {model}");
-            println!("resolved base url: {}", if base.is_empty() { "(unset)" } else { &base });
-            println!("api key source: {}", if key.is_empty() { "(none)" } else { "opencode config" });
+            println!(
+                "resolved base url: {}",
+                if base.is_empty() { "(unset)" } else { &base }
+            );
+            println!(
+                "api key source: {}",
+                if key.is_empty() {
+                    "(none)"
+                } else {
+                    "opencode config"
+                }
+            );
         }
-        Some(Command::Harness { file, out, filter, jobs, retries, only_failed, baseline }) => {
+        Some(Command::Harness {
+            file,
+            out,
+            filter,
+            jobs,
+            retries,
+            only_failed,
+            baseline,
+        }) => {
             let suite = dcode_harness::load_suite(file)?;
             let mut config = make_config(&args, workspace, &opencode)?;
             config.api_key = "harness".into();
@@ -268,9 +290,9 @@ fn make_config(
         .clone()
         .or_else(|| std::env::var("DCODE_MODEL").ok())
         .or_else(|| {
-            opencode.as_ref().map(|o| {
-                format!("{}/{}", o.default_provider, o.default_model)
-            })
+            opencode
+                .as_ref()
+                .map(|o| format!("{}/{}", o.default_provider, o.default_model))
         })
         .unwrap_or_else(|| "gpt-4o-mini".into());
 
@@ -432,7 +454,8 @@ async fn apply_slash<F: Fn(String)>(
             };
             text.push_str(&format!(
                 "\nactive model: {}\nbase url: {}",
-                agent.model(), agent.base_url()
+                agent.model(),
+                agent.base_url()
             ));
             notify(text);
             Ok(true)
@@ -644,7 +667,10 @@ fn run_bench(sessions: usize, runs: usize) -> Result<()> {
         }
     );
     println!("time to first prompt: median {median:.1} ms · mean {mean:.1} ms");
-    println!("samples: {:?}", samples.iter().map(|s| s.round() as u64).collect::<Vec<_>>());
+    println!(
+        "samples: {:?}",
+        samples.iter().map(|s| s.round() as u64).collect::<Vec<_>>()
+    );
     Ok(())
 }
 
@@ -658,7 +684,11 @@ fn print_event(event: AgentEvent) {
         AgentEvent::ToolStart { name, args } => eprintln!("  · {name} {args}"),
         AgentEvent::ToolEnd { name, output, ok } => {
             let first = output.lines().next().unwrap_or("");
-            eprintln!("    [{}] {name}: {}", if ok { "ok" } else { "failed" }, first);
+            eprintln!(
+                "    [{}] {name}: {}",
+                if ok { "ok" } else { "failed" },
+                first
+            );
         }
         AgentEvent::ApprovalRequired { description, .. } => eprintln!("\napproval: {description}"),
         AgentEvent::Usage(usage) => eprintln!(

@@ -14,13 +14,7 @@ fn content_text(content: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|part| {
-                if part.get("type").and_then(Value::as_str) == Some("text") {
-                    part.get("text").and_then(Value::as_str)
-                } else {
-                    part.get("text").and_then(Value::as_str)
-                }
-            })
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -29,7 +23,9 @@ fn content_text(content: &Value) -> String {
 
 /// Data URLs shaped like `data:image/png;base64,AAAA` become (mime, base64).
 fn content_images(content: &Value) -> Vec<(String, String)> {
-    let Value::Array(parts) = content else { return Vec::new() };
+    let Value::Array(parts) = content else {
+        return Vec::new();
+    };
     parts
         .iter()
         .filter_map(|part| {
@@ -60,7 +56,9 @@ impl FromStr for ApiProtocol {
             "openai" | "open-ai" | "" => Ok(Self::OpenAI),
             "anthropic" | "claude" => Ok(Self::Anthropic),
             "google" | "gemini" => Ok(Self::Google),
-            other => Err(anyhow!("unknown protocol: {other} (openai|anthropic|google)")),
+            other => Err(anyhow!(
+                "unknown protocol: {other} (openai|anthropic|google)"
+            )),
         }
     }
 }
@@ -200,7 +198,10 @@ impl HttpTransport {
         let mut system = String::new();
         let mut converted = Vec::new();
         for message in messages {
-            let role = message.get("role").and_then(Value::as_str).unwrap_or("user");
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
             match role {
                 "system" => {
                     if !system.is_empty() {
@@ -274,14 +275,20 @@ impl HttpTransport {
 
     fn google_url(&self) -> String {
         let base = self.base_url.trim_end_matches('/');
-        format!("{}/models/{}:streamGenerateContent?alt=sse", base, self.model)
+        format!(
+            "{}/models/{}:streamGenerateContent?alt=sse",
+            base, self.model
+        )
     }
 
     fn google_body(&self, messages: &[Value], tools: &[Value]) -> Value {
         let mut system = String::new();
         let mut contents = Vec::new();
         for message in messages {
-            let role = message.get("role").and_then(Value::as_str).unwrap_or("user");
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
             match role {
                 "system" => {
                     system.push_str(message.get("content").and_then(Value::as_str).unwrap_or(""));
@@ -404,11 +411,8 @@ fn handle_openai(
     }
     if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
         for tc in tcs {
-            let idx = tc
-                .get("index")
-                .and_then(|i| i.as_u64())
-                .unwrap_or(0) as usize;
-            let entry = calls.entry(idx).or_insert_with(ToolCall::default);
+            let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+            let entry = calls.entry(idx).or_default();
             if let Some(id) = tc.get("id").and_then(|i| i.as_str()) {
                 if !id.is_empty() {
                     entry.id = id.to_string();
@@ -448,11 +452,8 @@ fn handle_anthropic(
         "content_block_start" => {
             let block = v.get("content_block").unwrap_or(&Value::Null);
             if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
-                let idx = v
-                    .get("index")
-                    .and_then(|i| i.as_u64())
-                    .unwrap_or(0) as usize;
-                let entry = calls.entry(idx).or_insert_with(ToolCall::default);
+                let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                let entry = calls.entry(idx).or_default();
                 entry.id = block
                     .get("id")
                     .and_then(|i| i.as_str())
@@ -477,11 +478,8 @@ fn handle_anthropic(
                     }
                 }
                 "input_json_delta" => {
-                    let idx = v
-                        .get("index")
-                        .and_then(|i| i.as_u64())
-                        .unwrap_or(0) as usize;
-                    let entry = calls.entry(idx).or_insert_with(ToolCall::default);
+                    let idx = v.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                    let entry = calls.entry(idx).or_default();
                     if let Some(partial) = delta.get("partial_json").and_then(|p| p.as_str()) {
                         if entry.arguments == "{}" || entry.arguments.is_empty() {
                             entry.arguments.clear();
@@ -528,7 +526,7 @@ fn handle_google(
         }
         if let Some(call) = part.get("functionCall") {
             let idx = calls.len();
-            let entry = calls.entry(idx).or_insert_with(ToolCall::default);
+            let entry = calls.entry(idx).or_default();
             entry.name = call
                 .get("name")
                 .and_then(|n| n.as_str())
@@ -618,8 +616,14 @@ mod tests {
 
     #[test]
     fn protocol_parses_and_displays() {
-        assert_eq!("anthropic".parse::<ApiProtocol>().unwrap(), ApiProtocol::Anthropic);
-        assert_eq!("Gemini".parse::<ApiProtocol>().unwrap(), ApiProtocol::Google);
+        assert_eq!(
+            "anthropic".parse::<ApiProtocol>().unwrap(),
+            ApiProtocol::Anthropic
+        );
+        assert_eq!(
+            "Gemini".parse::<ApiProtocol>().unwrap(),
+            ApiProtocol::Google
+        );
         assert!("nope".parse::<ApiProtocol>().is_err());
         assert_eq!(ApiProtocol::OpenAI.to_string(), "openai");
     }
@@ -644,7 +648,10 @@ mod tests {
         ]);
         assert_eq!(
             content_images(&content),
-            vec![("image/png".into(), "QUJD".into()), ("image/jpeg".into(), "REVG".into())]
+            vec![
+                ("image/png".into(), "QUJD".into()),
+                ("image/jpeg".into(), "REVG".into())
+            ]
         );
         assert!(content_images(&serde_json::json!("plain")).is_empty());
     }

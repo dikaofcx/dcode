@@ -1,0 +1,36 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          stage="dcode-${version}-x86_64-unknown-linux-gnu"
+          mkdir -p "dist/$stage"
+          cp target/release/dcode target/release/dcode-daemon "dist/$stage/"
+          cp README.md LICENSE changelog/CHANGELOG.md "dist/$stage/"
+          cp -r docs "dist/$stage/"
+          tar -C dist -czf "dist/$stage.tar.gz" "$stage"
+          sha256sum "dist/$stage.tar.gz" > "dist/$stage.tar.gz.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256               --title "$GITHUB_REF_NAME" --notes-file changelog/CHANGELOG.md
+          fi

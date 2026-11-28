@@ -81,7 +81,10 @@ impl SessionBuilder {
         });
         let (events, receiver) = mpsc::unbounded_channel();
         let agent = Agent::new(self.config, transport, approver, events);
-        Ok(Session { agent, events: receiver })
+        Ok(Session {
+            agent,
+            events: receiver,
+        })
     }
 }
 

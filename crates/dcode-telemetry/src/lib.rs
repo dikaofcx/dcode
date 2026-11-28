@@ -30,7 +30,9 @@ pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
         if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
             report.malformed += 1;
             continue;
@@ -40,8 +42,14 @@ pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
             *report.models.entry(model.to_string()).or_default() += 1;
         }
         if let Some(usage) = value.get("usage") {
-            report.prompt_tokens += usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0);
-            report.completion_tokens += usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
+            report.prompt_tokens += usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            report.completion_tokens += usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             report.calls += usage.get("calls").and_then(Value::as_u64).unwrap_or(0);
         }
     }
@@ -57,8 +65,16 @@ mod tests {
         let root = std::env::temp_dir().join(format!("dcode_tel_{}", std::process::id()));
         let dir = root.join(".dcode").join("sessions");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.json"), r#"{"model":"m1","usage":{"prompt_tokens":3,"completion_tokens":4,"calls":2}}"#).unwrap();
-        std::fs::write(dir.join("b.json"), r#"{"model":"m1","usage":{"prompt_tokens":5,"completion_tokens":6,"calls":1}}"#).unwrap();
+        std::fs::write(
+            dir.join("a.json"),
+            r#"{"model":"m1","usage":{"prompt_tokens":3,"completion_tokens":4,"calls":2}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.json"),
+            r#"{"model":"m1","usage":{"prompt_tokens":5,"completion_tokens":6,"calls":1}}"#,
+        )
+        .unwrap();
         std::fs::write(dir.join("bad.json"), "not json").unwrap();
         let report = summarize(&root).unwrap();
         assert_eq!(report.sessions, 2);

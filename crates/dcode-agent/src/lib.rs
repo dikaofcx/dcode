@@ -1,21 +1,21 @@
 use anyhow::Result;
 use dcode_client::{ApiProtocol, HttpTransport, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, AutoApprover, Config, Risk, Usage};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command as TokioCommand;
-use tokio::sync::mpsc;
 use dcode_tools::ToolRegistry;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
-use std::process::Stdio;
 use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command as TokioCommand;
+use tokio::sync::mpsc;
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let a = chunk[0] as u32;
         let b = *chunk.get(1).unwrap_or(&0) as u32;
@@ -23,8 +23,16 @@ fn base64_encode(bytes: &[u8]) -> String {
         let triple = (a << 16) | (b << 8) | c;
         out.push(TABLE[((triple >> 18) & 63) as usize] as char);
         out.push(TABLE[((triple >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(triple & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -82,7 +90,10 @@ impl Agent {
         if !skills.is_empty() {
             system.push_str("\n\n## Available skills\n");
             for (name, body) in &skills {
-                let summary = body.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+                let summary = body
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("");
                 system.push_str(&format!("- {name}: {}\n", cap(summary, 160)));
             }
             system.push_str("Use /skill <name> to load the full workflow before the task.");
@@ -155,7 +166,9 @@ impl Agent {
         self.transport.set_model(model);
         self.transport
             .set_credentials(&self.config.base_url, &self.config.api_key);
-        let _ = self.events.send(AgentEvent::ModelChanged(model.to_string()));
+        let _ = self
+            .events
+            .send(AgentEvent::ModelChanged(model.to_string()));
     }
 
     pub fn slash(&mut self, input: &str) -> SlashOutcome {
@@ -446,7 +459,9 @@ impl Agent {
     fn user_content(&self, prompt: &str) -> Value {
         let mut images = Vec::new();
         for token in prompt.split_whitespace() {
-            let rel = token.trim_start_matches('@').trim_end_matches([',', '.', ':', ';']);
+            let rel = token
+                .trim_start_matches('@')
+                .trim_end_matches([',', '.', ':', ';']);
             let ext = Path::new(rel)
                 .extension()
                 .and_then(|e| e.to_str())
@@ -459,9 +474,15 @@ impl Agent {
                 "webp" => "image/webp",
                 _ => continue,
             };
-            let Ok(path) = self.tools.safe_path(rel) else { continue };
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            if bytes.len() > 4_000_000 { continue }
+            let Ok(path) = self.tools.safe_path(rel) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            if bytes.len() > 4_000_000 {
+                continue;
+            }
             images.push(json!({
                 "type": "image_url",
                 "image_url": {"url": format!("data:{mime};base64,{}", base64_encode(&bytes))}
@@ -479,7 +500,8 @@ impl Agent {
         self.last_prompt = prompt.to_string();
         let _ = self.cancel.send(false);
         let content = self.user_content(prompt);
-        self.history.push(json!({"role": "user", "content": content}));
+        self.history
+            .push(json!({"role": "user", "content": content}));
         self.hook("user_prompt", &json!({"prompt": prompt})).await;
         let schemas = ToolRegistry::schemas();
         let mut last_text = String::new();
@@ -601,7 +623,10 @@ impl Agent {
                     return Err(anyhow::anyhow!(message));
                 }
 
-                if !self.hook("before_tool", &json!({"tool": &tc.name, "args": &args})).await {
+                if !self
+                    .hook("before_tool", &json!({"tool": &tc.name, "args": &args}))
+                    .await
+                {
                     let output = "tool blocked by before_tool hook".to_string();
                     let _ = self.events.send(AgentEvent::ToolEnd {
                         name: tc.name.clone(),
@@ -616,7 +641,11 @@ impl Agent {
                     continue;
                 }
                 let (output, ok) = self.dispatch(&tc.name, &args, &display).await;
-                self.hook("after_tool", &json!({"tool": &tc.name, "output": cap(&output, 2000)})).await;
+                self.hook(
+                    "after_tool",
+                    &json!({"tool": &tc.name, "output": cap(&output, 2000)}),
+                )
+                .await;
                 self.tools_used += 1;
                 let _ = self.events.send(AgentEvent::ToolEnd {
                     name: tc.name.clone(),
@@ -640,19 +669,37 @@ impl Agent {
     fn child_agent(&self) -> Agent {
         let mut child_config = self.config.clone();
         child_config.plan_mode = false;
-        child_config.max_steps = child_config.max_steps.min(6).max(1);
+        child_config.max_steps = child_config.max_steps.clamp(1, 6);
         child_config.auto_approve = true;
         child_config.persist_sessions = false;
         child_config.summarize = false;
         child_config.hooks.clear();
         child_config.mcp_servers.clear();
         child_config.lsp_servers.clear();
-        child_config.denied.extend([
-            "delegate", "parallel", "write_file", "append_file", "edit_file", "delete_file",
-            "create_dir", "copy_file", "move_file", "run_command", "git_commit", "git_stage",
-            "git_unstage", "mcp_call", "lsp_rename",
-        ].map(str::to_string));
-        let protocol = child_config.protocol.parse::<ApiProtocol>().unwrap_or_default();
+        child_config.denied.extend(
+            [
+                "delegate",
+                "parallel",
+                "write_file",
+                "append_file",
+                "edit_file",
+                "delete_file",
+                "create_dir",
+                "copy_file",
+                "move_file",
+                "run_command",
+                "git_commit",
+                "git_stage",
+                "git_unstage",
+                "mcp_call",
+                "lsp_rename",
+            ]
+            .map(str::to_string),
+        );
+        let protocol = child_config
+            .protocol
+            .parse::<ApiProtocol>()
+            .unwrap_or_default();
         let transport = Box::new(HttpTransport::with_protocol(
             child_config.base_url.clone(),
             child_config.api_key.clone(),
@@ -677,7 +724,11 @@ impl Agent {
 
         // Isolated child agent: read-only tools, its own transport, no recursion.
         if name == "delegate" {
-            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("").trim();
+            let prompt = args
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if prompt.is_empty() {
                 return ("delegate refused: empty prompt".into(), false);
             }
@@ -692,12 +743,22 @@ impl Agent {
             let prompts: Vec<String> = args
                 .get("prompts")
                 .and_then(Value::as_array)
-                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             if prompts.is_empty() {
                 return ("parallel refused: no prompts".into(), false);
             }
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as usize;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(4)
+                .clamp(1, 8) as usize;
             let mut out = String::new();
             for chunk in prompts.chunks(limit) {
                 let mut children: Vec<Agent> = chunk.iter().map(|_| self.child_agent()).collect();
@@ -708,11 +769,18 @@ impl Agent {
                 for (index, future) in futures.into_iter().enumerate() {
                     match future.await {
                         Ok(text) => {
-                            if index > 0 { out.push_str(" | ") }
-                            out.push_str(&format!("[{index}] {}", cap(&text, 6000).replace('\n', " ")));
+                            if index > 0 {
+                                out.push_str(" | ")
+                            }
+                            out.push_str(&format!(
+                                "[{index}] {}",
+                                cap(&text, 6000).replace('\n', " ")
+                            ));
                         }
                         Err(error) => {
-                            if index > 0 { out.push_str(" | ") }
+                            if index > 0 {
+                                out.push_str(" | ")
+                            }
                             out.push_str(&format!("[{index}] error: {error}"));
                         }
                     }
@@ -738,7 +806,12 @@ impl Agent {
             if let Some(path) = args.get(key).and_then(Value::as_str) {
                 if matches!(
                     name,
-                    "write_file" | "append_file" | "edit_file" | "delete_file" | "copy_file" | "move_file"
+                    "write_file"
+                        | "append_file"
+                        | "edit_file"
+                        | "delete_file"
+                        | "copy_file"
+                        | "move_file"
                 ) {
                     self.snapshot(path);
                 }
@@ -746,12 +819,9 @@ impl Agent {
         }
 
         let command_prefix = if name == "run_command" {
-            args.get("command").and_then(Value::as_str).map(|cmd| {
-                cmd.split_whitespace()
-                    .take(2)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
+            args.get("command")
+                .and_then(Value::as_str)
+                .map(|cmd| cmd.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
         } else {
             None
         };
@@ -771,7 +841,8 @@ impl Agent {
             && !remembered
         {
             let description = format!("{name} {display}");
-            match self.approver
+            match self
+                .approver
                 .approve_command(&description, command_prefix.as_deref())
                 .await
             {
@@ -819,9 +890,12 @@ impl Agent {
     fn snapshot(&mut self, reference: &str) {
         let path = PathBuf::from(reference);
         if path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return;
         }
@@ -859,7 +933,10 @@ impl Agent {
                 }
             }
         }
-        if self.config.summarize && history_size(&self.history) > self.config.max_chars && self.history.len() > 4 {
+        if self.config.summarize
+            && history_size(&self.history) > self.config.max_chars
+            && self.history.len() > 4
+        {
             let system = self.history[0].clone();
             let tail: Vec<Value> = self.history[self.history.len() - 2..].to_vec();
             let old: Vec<Value> = self.history[1..self.history.len() - 2].to_vec();
@@ -874,7 +951,9 @@ impl Agent {
                         json!({"role": "user", "content": format!("## Conversation summary\n{}", cap(&result.text, 4000))}),
                     ];
                     self.history.extend(tail);
-                    let _ = self.events.send(AgentEvent::Notice("context summarized".into()));
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Notice("context summarized".into()));
                     return;
                 }
             }
@@ -900,7 +979,9 @@ impl Agent {
             {
                 Ok(child) => child,
                 Err(e) => {
-                    let _ = self.events.send(AgentEvent::Notice(format!("hook failed: {e}")));
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Notice(format!("hook failed: {e}")));
                     allowed = false;
                     continue;
                 }
@@ -915,20 +996,26 @@ impl Agent {
                     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
                     text.push_str(&String::from_utf8_lossy(&output.stderr));
                     if !text.trim().is_empty() {
-                        let _ = self
-                            .events
-                            .send(AgentEvent::Notice(format!("hook[{event}]: {}", cap(text.trim(), 800))));
+                        let _ = self.events.send(AgentEvent::Notice(format!(
+                            "hook[{event}]: {}",
+                            cap(text.trim(), 800)
+                        )));
                     }
                     if event == "before_tool" && !output.status.success() {
                         allowed = false;
                     }
                 }
                 Ok(Err(e)) => {
-                    let _ = self.events.send(AgentEvent::Notice(format!("hook error: {e}")));
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Notice(format!("hook error: {e}")));
                     allowed = false;
                 }
                 Err(_) => {
-                    let _ = self.events.send(AgentEvent::Notice(format!("hook timed out: {}", hook.command)));
+                    let _ = self.events.send(AgentEvent::Notice(format!(
+                        "hook timed out: {}",
+                        hook.command
+                    )));
                     allowed = false;
                 }
             }
@@ -943,9 +1030,12 @@ impl Agent {
         };
         let path = PathBuf::from(&rel);
         if path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return format!("undo refused: unsafe path {rel}");
         }
@@ -968,9 +1058,12 @@ impl Agent {
         };
         let path = PathBuf::from(&rel);
         if path.is_absolute()
-            || path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return "export refused: unsafe path".into();
         }
@@ -1105,7 +1198,9 @@ fn load_skills(workspace: &Path) -> Vec<(String, String)> {
             if path.extension().and_then(|e| e.to_str()) != Some("md") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let name = path
                 .file_stem()
                 .and_then(|n| n.to_str())
@@ -1206,7 +1301,10 @@ mod tests {
     #[test]
     fn skills_and_memory_load_from_workspace() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("dcode_skills_{id}"));
         let dir = root.join(".dcode").join("skills");
         std::fs::create_dir_all(&dir).unwrap();

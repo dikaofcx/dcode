@@ -151,9 +151,19 @@ impl Usage {
 pub enum AgentEvent {
     Delta(String),
     Step(usize),
-    ToolStart { name: String, args: String },
-    ToolEnd { name: String, output: String, ok: bool },
-    ApprovalRequired { description: String, key: Option<String> },
+    ToolStart {
+        name: String,
+        args: String,
+    },
+    ToolEnd {
+        name: String,
+        output: String,
+        ok: bool,
+    },
+    ApprovalRequired {
+        description: String,
+        key: Option<String>,
+    },
     Usage(Usage),
     Notice(String),
     ModelChanged(String),
@@ -219,7 +229,12 @@ mod tests {
         assert!(cap("abcdefghij", 3).starts_with("abc"));
     }
 
-    fn rule(action: &str, tool: Option<&str>, path: Option<&str>, command: Option<&str>) -> crate::settings::PermissionRule {
+    fn rule(
+        action: &str,
+        tool: Option<&str>,
+        path: Option<&str>,
+        command: Option<&str>,
+    ) -> crate::settings::PermissionRule {
         crate::settings::PermissionRule {
             action: action.into(),
             tool: tool.map(str::to_string),
@@ -231,16 +246,32 @@ mod tests {
     #[test]
     fn permission_denies_path_prefix() {
         let mut config = Config::default();
-        config.permissions.push(rule("deny", Some("delete_file"), Some("secret/**"), None));
-        assert_eq!(config.permission("delete_file", &serde_json::json!({"path":"secret/a.txt"})), Some(false));
-        assert_eq!(config.permission("delete_file", &serde_json::json!({"path":"public/a.txt"})), None);
+        config
+            .permissions
+            .push(rule("deny", Some("delete_file"), Some("secret/**"), None));
+        assert_eq!(
+            config.permission("delete_file", &serde_json::json!({"path":"secret/a.txt"})),
+            Some(false)
+        );
+        assert_eq!(
+            config.permission("delete_file", &serde_json::json!({"path":"public/a.txt"})),
+            None
+        );
     }
 
     #[test]
     fn permission_allows_command_prefix() {
         let mut config = Config::default();
-        config.permissions.push(rule("allow", Some("run_command"), None, Some("cargo *")));
-        assert_eq!(config.permission("run_command", &serde_json::json!({"command":"cargo test"})), Some(true));
-        assert_eq!(config.permission("run_command", &serde_json::json!({"command":"rm -rf x"})), None);
+        config
+            .permissions
+            .push(rule("allow", Some("run_command"), None, Some("cargo *")));
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo test"})),
+            Some(true)
+        );
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"rm -rf x"})),
+            None
+        );
     }
 }

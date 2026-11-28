@@ -33,9 +33,9 @@ fn host_allowed(url: &str, allowed: &[String]) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
-    allowed
-        .iter()
-        .any(|pattern| host == pattern || host.ends_with(&format!(".{}", pattern.trim_start_matches('.'))))
+    allowed.iter().any(|pattern| {
+        host == pattern || host.ends_with(&format!(".{}", pattern.trim_start_matches('.')))
+    })
 }
 
 fn strip_html(input: &str) -> String {
@@ -92,35 +92,64 @@ impl Integrations {
         let resp = self.http.get(url).send().await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
-        let bytes = if bytes.len() > 200_000 { &bytes[..200_000] } else { &bytes };
+        let bytes = if bytes.len() > 200_000 {
+            &bytes[..200_000]
+        } else {
+            &bytes
+        };
         let text = String::from_utf8_lossy(bytes);
         let text = if status.as_u16() == 200 {
             strip_html(&text)
         } else {
             text.to_string()
         };
-        Ok(format!("url: {url}\nstatus: {status}\n{}", dcode_core::cap(&text, 20_000)))
+        Ok(format!(
+            "url: {url}\nstatus: {status}\n{}",
+            dcode_core::cap(&text, 20_000)
+        ))
     }
 
     pub async fn browser_open(&self, config: &Config, args: &Value) -> Result<String> {
-        let url = args.get("url").and_then(Value::as_str).ok_or_else(|| anyhow!("url required"))?;
+        let url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("url required"))?;
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(anyhow!("only http/https URLs allowed"));
         }
         if !host_allowed(url, &config.web_allow_hosts) {
             return Err(anyhow!("host not in web_allow_hosts"));
         }
-        let chrome = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-            .into_iter()
-            .find(|path| Path::new(path).exists())
-            .ok_or_else(|| anyhow!("no headless browser installed"))?;
+        let chrome = [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .ok_or_else(|| anyhow!("no headless browser installed"))?;
         let out = Command::new(chrome)
-            .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--virtual-time-budget=5000", "--dump-dom", url])
+            .args([
+                "--headless=new",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--virtual-time-budget=5000",
+                "--dump-dom",
+                url,
+            ])
             .output()?;
         if !out.status.success() {
-            return Err(anyhow!("browser exit {:?}: {}", out.status.code(), cap(&String::from_utf8_lossy(&out.stderr), 1000)));
+            return Err(anyhow!(
+                "browser exit {:?}: {}",
+                out.status.code(),
+                cap(&String::from_utf8_lossy(&out.stderr), 1000)
+            ));
         }
-        Ok(cap(&strip_html(&String::from_utf8_lossy(&out.stdout)), 20_000))
+        Ok(cap(
+            &strip_html(&String::from_utf8_lossy(&out.stdout)),
+            20_000,
+        ))
     }
 
     pub async fn web_search(&self, args: &Value) -> Result<String> {
@@ -170,7 +199,14 @@ impl Integrations {
             .iter()
             .find(|s| s.name == name)
             .ok_or_else(|| anyhow!("no MCP server: {name}"))?;
-        let mut conn = RpcConn::spawn(&server.command, &server.args, &server.env, &config.workspace, Framing::Newline).await?;
+        let mut conn = RpcConn::spawn(
+            &server.command,
+            &server.args,
+            &server.env,
+            &config.workspace,
+            Framing::Newline,
+        )
+        .await?;
         conn.request(
             "initialize",
             json!({
@@ -199,14 +235,22 @@ impl Integrations {
                 return Ok("no MCP servers configured".into());
             }
             let names: Vec<&str> = config.mcp_servers.iter().map(|s| s.name.as_str()).collect();
-            let mut out = format!("MCP servers: {}\nuse /mcp or mcp_call with a server name", names.join(", "));
+            let mut out = format!(
+                "MCP servers: {}\nuse /mcp or mcp_call with a server name",
+                names.join(", ")
+            );
             for name in names {
                 self.mcp_connection(config, name).await?;
                 let map = self.mcp.lock().await;
                 if let Some((_, tools)) = map.get(name) {
                     for tool in tools {
                         let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("?");
-                        out.push_str(&format!("\n{name}.{tool_name}: {}", tool.get("description").and_then(Value::as_str).unwrap_or("")));
+                        out.push_str(&format!(
+                            "\n{name}.{tool_name}: {}",
+                            tool.get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                        ));
                     }
                 }
             }
@@ -242,10 +286,7 @@ impl Integrations {
             .get_mut(server)
             .ok_or_else(|| anyhow!("MCP server disconnected: {server}"))?;
         let result = conn
-            .request(
-                "tools/call",
-                json!({"name": tool, "arguments": arguments}),
-            )
+            .request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await?;
         let text = result
             .get("content")
@@ -279,7 +320,14 @@ impl Integrations {
                 return Ok(name);
             }
         }
-        let mut conn = RpcConn::spawn(&server.command, &server.args, &HashMap::new(), &config.workspace, Framing::Lsp).await?;
+        let mut conn = RpcConn::spawn(
+            &server.command,
+            &server.args,
+            &HashMap::new(),
+            &config.workspace,
+            Framing::Lsp,
+        )
+        .await?;
         let root = format!("file://{}", config.workspace.display());
         conn.request(
             "initialize",
@@ -367,8 +415,12 @@ impl Integrations {
                 .ok_or_else(|| anyhow!("no LSP servers configured"))?;
             let name = server.name.clone();
             let mut map = self.lsp.lock().await;
-            let conn = map.get_mut(&name).ok_or_else(|| anyhow!("LSP not initialized"))?;
-            let result = conn.request("workspace/symbol", json!({"query": query})).await?;
+            let conn = map
+                .get_mut(&name)
+                .ok_or_else(|| anyhow!("LSP not initialized"))?;
+            let result = conn
+                .request("workspace/symbol", json!({"query": query}))
+                .await?;
             return Ok(cap(&result.to_string(), 12_000));
         }
         let path = safe_join(&config.workspace, rel)?;
@@ -376,13 +428,25 @@ impl Integrations {
         let mut map = self.lsp.lock().await;
         let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
         let result = conn
-            .request("textDocument/documentSymbol", json!({"textDocument": {"uri": uri}}))
+            .request(
+                "textDocument/documentSymbol",
+                json!({"textDocument": {"uri": uri}}),
+            )
             .await?;
         Ok(cap(&result.to_string(), 12_000))
     }
 
-    async fn lsp_position(&self, config: &Config, args: &Value, method: &str, extra: Value) -> Result<Value> {
-        let rel = args.get("path").and_then(Value::as_str).ok_or_else(|| anyhow!("path required"))?;
+    async fn lsp_position(
+        &self,
+        config: &Config,
+        args: &Value,
+        method: &str,
+        extra: Value,
+    ) -> Result<Value> {
+        let rel = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path required"))?;
         let path = safe_join(&config.workspace, rel)?;
         let line = args.get("line").and_then(Value::as_u64).unwrap_or(0);
         let character = args.get("character").and_then(Value::as_u64).unwrap_or(0);
@@ -399,34 +463,63 @@ impl Integrations {
     }
 
     pub async fn lsp_hover(&self, config: &Config, args: &Value) -> Result<String> {
-        let result = self.lsp_position(config, args, "textDocument/hover", json!({})).await?;
+        let result = self
+            .lsp_position(config, args, "textDocument/hover", json!({}))
+            .await?;
         Ok(cap(&result.to_string(), 8_000))
     }
 
     pub async fn lsp_completion(&self, config: &Config, args: &Value) -> Result<String> {
-        let result = self.lsp_position(config, args, "textDocument/completion", json!({})).await?;
+        let result = self
+            .lsp_position(config, args, "textDocument/completion", json!({}))
+            .await?;
         Ok(cap(&result.to_string(), 12_000))
     }
 
     pub async fn lsp_diagnostics(&self, config: &Config, args: &Value) -> Result<String> {
-        let rel = args.get("path").and_then(Value::as_str).ok_or_else(|| anyhow!("path required"))?;
+        let rel = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path required"))?;
         let path = safe_join(&config.workspace, rel)?;
         let (name, uri) = self.lsp_open(config, &path).await?;
         let mut map = self.lsp.lock().await;
         let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
-        let result = conn.request("textDocument/diagnostic", json!({"textDocument": {"uri": uri}})).await?;
+        let result = conn
+            .request(
+                "textDocument/diagnostic",
+                json!({"textDocument": {"uri": uri}}),
+            )
+            .await?;
         Ok(cap(&result.to_string(), 16_000))
     }
 
     pub async fn lsp_rename(&self, config: &Config, args: &Value) -> Result<String> {
-        let new_name = args.get("new_name").and_then(Value::as_str).ok_or_else(|| anyhow!("new_name required"))?;
-        let result = self.lsp_position(config, args, "textDocument/rename", json!({"newName": new_name})).await?;
+        let new_name = args
+            .get("new_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("new_name required"))?;
+        let result = self
+            .lsp_position(
+                config,
+                args,
+                "textDocument/rename",
+                json!({"newName": new_name}),
+            )
+            .await?;
         Ok(cap(&result.to_string(), 16_000))
     }
 
     pub async fn semantic_search(&self, config: &Config, args: &Value) -> Result<String> {
-        let query = args.get("query").and_then(Value::as_str).ok_or_else(|| anyhow!("query required"))?;
-        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8).min(30) as usize;
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("query required"))?;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(8)
+            .min(30) as usize;
         let terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|t| t.len() > 1)
@@ -435,23 +528,36 @@ impl Integrations {
         if terms.is_empty() {
             return Err(anyhow!("query has no usable terms"));
         }
-        let root = config.workspace.canonicalize().unwrap_or_else(|_| config.workspace.clone());
+        let root = config
+            .workspace
+            .canonicalize()
+            .unwrap_or_else(|_| config.workspace.clone());
         let mut hits: Vec<(usize, String, String)> = Vec::new();
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = tokio::fs::read_dir(&dir).await else { continue };
+            let Ok(entries) = tokio::fs::read_dir(&dir).await else {
+                continue;
+            };
             let mut entries = entries;
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
-                let Ok(meta) = entry.metadata().await else { continue };
+                let Ok(meta) = entry.metadata().await else {
+                    continue;
+                };
                 if meta.is_dir() {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue }
+                    if name.starts_with('.') || name == "target" || name == "node_modules" {
+                        continue;
+                    }
                     stack.push(path);
                     continue;
                 }
-                if meta.len() > 512_000 { continue }
-                let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+                if meta.len() > 512_000 {
+                    continue;
+                }
+                let Ok(text) = tokio::fs::read_to_string(&path).await else {
+                    continue;
+                };
                 let lower = text.to_ascii_lowercase();
                 let mut score = 0usize;
                 for term in &terms {
@@ -460,8 +566,14 @@ impl Integrations {
                 if lower.contains(&query.to_ascii_lowercase()) {
                     score += 10;
                 }
-                if score == 0 { continue }
-                let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+                if score == 0 {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
                 let snippet = text
                     .lines()
                     .find(|line| terms.iter().any(|t| line.to_ascii_lowercase().contains(t)))
@@ -485,7 +597,9 @@ impl Integrations {
 fn safe_join(workspace: &Path, rel: &str) -> Result<PathBuf> {
     let path = workspace.join(rel);
     let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-    let root = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+    let root = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
     if !canonical.starts_with(&root) {
         return Err(anyhow!("path escapes workspace"));
     }

@@ -169,13 +169,25 @@ pub fn load(workspace: &Path) -> Result<Settings> {
     let mut plugin_dirs = vec![config_path().parent().map(|p| p.join("plugins"))];
     plugin_dirs.push(Some(workspace.join(".dcode").join("plugins")));
     for dir in plugin_dirs.into_iter().flatten() {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        let mut files: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")).collect();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut files: Vec<_> = entries
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
         files.sort();
         for path in files {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let Ok(plugin) = serde_json::from_str::<PluginConfig>(&text) else { continue };
-            if plugin.enabled == Some(false) { continue }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(plugin) = serde_json::from_str::<PluginConfig>(&text) else {
+                continue;
+            };
+            if plugin.enabled == Some(false) {
+                continue;
+            }
             settings.instructions.extend(plugin.instructions);
             settings.mcp_servers.extend(plugin.mcp_servers);
             settings.lsp_servers.extend(plugin.lsp_servers);

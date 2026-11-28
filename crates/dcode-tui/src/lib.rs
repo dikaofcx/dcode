@@ -190,6 +190,7 @@ pub async fn run(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ui_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     events: &mut UnboundedReceiver<AgentEvent>,
@@ -347,7 +348,11 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
             " workspace ",
             Style::new().fg(Color::Black).bg(theme.accent).bold(),
         )),
-        styled(&truncate(&app.workspace, 26), Color::Gray, Modifier::empty()),
+        styled(
+            &truncate(&app.workspace, 26),
+            Color::Gray,
+            Modifier::empty(),
+        ),
         Line::from(""),
         styled(" sessions ", theme.accent, Modifier::BOLD),
     ];
@@ -376,9 +381,21 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
     ));
     lines.push(Line::from(""));
     lines.push(styled(" keys ", theme.accent, Modifier::BOLD));
-    lines.push(styled("  ⏎ send   y/n allow", Color::DarkGray, Modifier::empty()));
-    lines.push(styled("  ↑↓ scroll  F1 help", Color::DarkGray, Modifier::empty()));
-    lines.push(styled("  Ctrl+C cancel/quit", Color::DarkGray, Modifier::empty()));
+    lines.push(styled(
+        "  ⏎ send   y/n allow",
+        Color::DarkGray,
+        Modifier::empty(),
+    ));
+    lines.push(styled(
+        "  ↑↓ scroll  F1 help",
+        Color::DarkGray,
+        Modifier::empty(),
+    ));
+    lines.push(styled(
+        "  Ctrl+C cancel/quit",
+        Color::DarkGray,
+        Modifier::empty(),
+    ));
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::new().bg(theme.bg))
@@ -422,15 +439,17 @@ fn render_suggestions(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: 
 
 fn render_help(frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
     let mut lines = vec![styled(" dcode help ", theme.accent, Modifier::BOLD)];
-    let half = (COMMANDS.len() + 1) / 2;
-    for i in 0..half {
-        let (name, hint) = COMMANDS[i];
+    let half = COMMANDS.len().div_ceil(2);
+    for (i, (name, hint)) in COMMANDS.iter().take(half).enumerate() {
         let mut spans = vec![
             Span::styled(format!("  {name:<18}"), Style::new().fg(theme.tool)),
             Span::styled(format!("{hint:<20}"), Style::new().fg(Color::Gray)),
         ];
         if let Some((rname, rhint)) = COMMANDS.get(i + half) {
-            spans.push(Span::styled(format!(" {rname:<18}"), Style::new().fg(theme.tool)));
+            spans.push(Span::styled(
+                format!(" {rname:<18}"),
+                Style::new().fg(theme.tool),
+            ));
             spans.push(Span::styled(*rhint, Style::new().fg(Color::Gray)));
         }
         lines.push(Line::from(spans));
@@ -463,7 +482,9 @@ fn handle_key(
     approvals: &UnboundedSender<Approval>,
     cancel: &watch::Sender<bool>,
 ) {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d')) {
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('d'))
+    {
         if app.busy {
             let _ = cancel.send(true);
             app.status = "cancelling…".into();
@@ -526,11 +547,10 @@ fn handle_key(
         }
         KeyCode::Char(c)
             if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
+                && !key.modifiers.contains(KeyModifiers::ALT)
+                && app.waiting.is_none() =>
         {
-            if app.waiting.is_none() {
-                app.input.push(c);
-            }
+            app.input.push(c);
         }
         _ => {}
     }
@@ -552,7 +572,11 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
                 Modifier::empty(),
             ));
         }
-        AgentEvent::ToolEnd { name: _, output, ok } => {
+        AgentEvent::ToolEnd {
+            name: _,
+            output,
+            ok,
+        } => {
             let color = if ok { Color::DarkGray } else { theme.error };
             let first = output.lines().next().unwrap_or("");
             let first: String = first.chars().take(48).collect();
@@ -593,8 +617,11 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
         AgentEvent::Error(message) => {
             app.busy = false;
             flush_pending(app);
-            app.transcript
-                .push(styled(&format!("error: {message}"), theme.error, Modifier::empty()));
+            app.transcript.push(styled(
+                &format!("error: {message}"),
+                theme.error,
+                Modifier::empty(),
+            ));
             app.status = "error".into();
         }
     }
@@ -670,4 +697,3 @@ fn context_pct(usage: &Usage) -> u16 {
     let total = usage.prompt_tokens + usage.completion_tokens;
     ((total as f64 / 128_000.0) * 100.0).clamp(0.0, 100.0) as u16
 }
-

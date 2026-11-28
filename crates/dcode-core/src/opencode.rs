@@ -27,12 +27,20 @@ impl OpenCode {
     pub fn resolve(&self, reference: &str) -> (String, String, String) {
         if let Some((provider, model)) = reference.split_once('/') {
             if let Some(info) = self.providers.get(provider) {
-                let model = info.aliases.get(model).cloned().unwrap_or_else(|| model.to_string());
+                let model = info
+                    .aliases
+                    .get(model)
+                    .cloned()
+                    .unwrap_or_else(|| model.to_string());
                 return (model, info.base_url.clone(), info.api_key.clone());
             }
         }
         if let Some(info) = self.providers.get(&self.default_provider) {
-            return (reference.to_string(), info.base_url.clone(), info.api_key.clone());
+            return (
+                reference.to_string(),
+                info.base_url.clone(),
+                info.api_key.clone(),
+            );
         }
         (reference.to_string(), String::new(), String::new())
     }
@@ -71,7 +79,9 @@ pub fn load() -> Result<Option<OpenCode>> {
         for (name, def) in custom {
             let settings = def.get("settings").unwrap_or(&Value::Null);
             let info = ProviderInfo {
-                base_url: json_str(settings, "baseURL").unwrap_or_default().to_string(),
+                base_url: json_str(settings, "baseURL")
+                    .unwrap_or_default()
+                    .to_string(),
                 api_key: resolve_secret(json_str(settings, "apiKey").unwrap_or_default(), dir),
                 aliases: model_aliases(def.get("models"), true),
             };

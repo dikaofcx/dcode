@@ -32,11 +32,14 @@ fn present(binary: &str) -> bool {
 }
 
 pub fn check(workspace: &Path) -> DoctorReport {
-    let probe = workspace.join(".dcode").join(format!(".doctor-{}", std::process::id()));
+    let probe = workspace
+        .join(".dcode")
+        .join(format!(".doctor-{}", std::process::id()));
     let writable = std::fs::create_dir_all(probe.parent().unwrap_or(Path::new("."))).is_ok()
         && std::fs::write(&probe, b"ok").is_ok();
     let _ = std::fs::remove_file(&probe);
-    let telemetry = dcode_telemetry::summarize(workspace).unwrap_or_else(|_| TelemetryReport::default());
+    let telemetry =
+        dcode_telemetry::summarize(workspace).unwrap_or_else(|_| TelemetryReport::default());
     DoctorReport {
         workspace: workspace.to_path_buf(),
         writable,
