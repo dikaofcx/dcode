@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 54 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 55 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -47,7 +47,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 43 workspace-confined tools
+- `dcode-tools` — 55 workspace-confined tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -65,11 +65,11 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Agent loop | streaming, retry with backoff, loop detection, cooperative cancellation propagated to child agents; independent local reads in one tool batch run concurrently (max 8) |
 | Context | model summarization, tool-output trimming, `/compact`, `/context` |
 | Planning | `--plan` and `/plan <task>` before execution |
-| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and stop when the parent is cancelled |
+| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and can be adopted as staged changes after review |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
-| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; `/verify` caps a run at 3 check/test calls and 8 model steps |
+| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; changed work gets a policy-controlled `check`, one focused repair attempt on failure, and a recheck after repair; unsupported or failed checks stay explicit, and `/verify` keeps its 3-call, 8-step cap |
 | Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed |
-| Git | status, diff, log, branch, show, stage, unstage, commit |
+| Git | status, diff, log, branch, show, stage, unstage, commit, worktree management and guarded delegate adoption |
 | Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
 | LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, fixes, formatting, rename |
@@ -80,7 +80,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 35 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 97 unit/integration tests, 11 scripted harness cases, CI |
 
 ## Install
 
@@ -153,7 +153,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 
 ## Tools
 
-50 workspace-confined tools:
+55 workspace-confined tools:
 
 - **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
   `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
@@ -161,7 +161,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Patch (1):** `apply_patch`
 - **Shell (1):** `run_command`
 - **Verify (2):** `run_tests`, `check`
-- **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
+- **Background (5):** `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
 - **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - **Environment (1):** `env_info`
@@ -384,7 +384,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    54 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    55 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

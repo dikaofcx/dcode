@@ -47,7 +47,9 @@ fn color(index: u8) -> Option<Color> {
 
 pub(super) fn lines() -> Vec<Line<'static>> {
     PIXELS
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let top = pair[0].as_bytes();
             let bottom = pair[1].as_bytes();

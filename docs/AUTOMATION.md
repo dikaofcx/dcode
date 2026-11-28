@@ -52,6 +52,7 @@ The agent can start long-running commands without blocking the loop:
 ```text
 run_background {"command": "npm run dev"}
 process_output {"id": "bg-..."}
+process_wait {"id": "bg-...", "timeout_ms": 60000, "tail": 50000}
 process_list {}
 process_kill {"id": "bg-..."}
 ```

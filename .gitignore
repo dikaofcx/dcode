@@ -1,10 +1,13 @@
 /target
 /.dcode/sessions/
 /.dcode/batches/
+/.dcode/worktrees/
+/.dcode/delegates/
 /.dcode/export.md
 /.dcode/checkpoints/
 /.dcode/index.json
 /.dcode/processes/
 /dist
+/_site
 __pycache__/
 *.pyc

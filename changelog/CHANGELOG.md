@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.16
+
+- Added `process_wait` for bounded background-process completion waits, with a configurable log tail (20 KB default, 50 KB maximum); timeout and cancellation leave the process running.
+- A failed automatic project check now prompts one focused repair attempt and, after workspace changes, one policy-controlled recheck; recovery remains bounded and never bypasses approvals or hooks.
+- Reviewed isolated delegate diffs can now be adopted as staged parent changes; adoption validates the managed worktree and unchanged clean base, and never commits automatically.
 - Shared batch runs now persist a prompt cursor and results; `--resume-batch` continues safely, while interrupted prompts require explicit `--retry-interrupted`.
 - `dcode run --session` can share context and persist checkpoints across batch prompts, or resume a saved session with `--session latest` / `--session <id>`; isolated batches remain the default.
 - The JSONL daemon can stream live agent events, accept request-scoped interactive approvals, and cooperatively cancel a running prompt while preserving one-prompt-at-a-time history safety; Python SDK helpers expose the flow.

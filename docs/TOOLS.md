@@ -1,12 +1,12 @@
 # Tools
 
-54 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
+55 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
 are workspace-confined unless explicitly networked.
 
 - Files (14): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Patch (1): `apply_patch`
 - Shell (1): `run_command`
-- Background (4): `run_background`, `process_output`, `process_list`, `process_kill`
+- Background (5): `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
 - Verify (2): `run_tests`, `check`
 - Git (9): `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`, `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - Environment (1): `env_info`
@@ -19,6 +19,25 @@ are workspace-confined unless explicitly networked.
 
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
+
+`process_wait` waits for one session process to exit, up to 10 seconds by default
+and 60 seconds maximum. It returns the exit status and a bounded log tail; pass
+`tail` to choose the returned log size (20,000 bytes by default, capped at
+50,000). A timeout or cancellation leaves the process running, and it never
+restarts it.
+
+## Isolated delegate results
+
+After `delegate` returns an isolated worktree and branch, review its summary and
+diff first. The parent can then call
+`git_worktree(action="adopt", branch="dcode/agent-<id>")` to apply the
+complete delegate diff to the parent index. Adoption is destructive and follows
+the normal approval policy. It only accepts recorded DCode delegate worktrees,
+requires the parent source tree to be otherwise clean (generated DCode worktree
+records are ignored) and its `HEAD` to match the recorded base, stages the
+result without committing, and leaves the child worktree in place for
+inspection or cleanup. If the parent has advanced, adoption refuses;
+review the branches and re-delegate from the current base instead.
 
 ## Safe batching and verification
 
@@ -36,6 +55,17 @@ written atomically under `.dcode/sessions`; if a saved tool call has no result,
 resume marks its outcome unknown and does not replay it automatically. Set
 `save_sessions` to `false` to disable local persistence; the headless daemon
 respects that setting and returns the active session ID with prompt responses.
+
+For ordinary prompts, a successful workspace mutation creates verification debt.
+If the agent reaches a final answer without a later passing `check` or
+`run_tests`, DCode makes a bounded `check` attempt through the normal policy,
+approval, and hook path. If that automatic check fails, the model gets one focused
+repair attempt; if it changes the workspace, DCode makes one recheck through the
+same path. Repair tools still use the normal permissions, approvals, hooks, and
+sandbox. Failed, unavailable, or declined checks remain explicit, and when no
+supported check commands are detected DCode reports that without trying to run a
+missing check. The agent does not claim an unconfirmed check passed. Explicit
+`/verify` keeps its existing three-call budget instead of this automatic recovery.
 
 The daemon accepts `{"stream":true}` to forward live agent events and
 `{"interactive_approval":true}` to request client decisions for risky actions.

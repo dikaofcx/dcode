@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
 
 pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
@@ -107,6 +108,38 @@ struct Background {
     started: Instant,
 }
 
+fn tail_text(text: &str, max_bytes: usize) -> String {
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    text[start..].to_string()
+}
+
+async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return String::new();
+    };
+    let Ok(metadata) = file.metadata().await else {
+        return String::new();
+    };
+    let read_bytes = max_bytes.saturating_add(3);
+    let offset = metadata.len().saturating_sub(read_bytes as u64);
+    if file.seek(std::io::SeekFrom::Start(offset)).await.is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::with_capacity(read_bytes);
+    if file
+        .take(read_bytes as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return String::new();
+    }
+    tail_text(&String::from_utf8_lossy(&bytes), max_bytes)
+}
+
 pub struct ToolRegistry {
     pub workspace: PathBuf,
     pub config: Config,
@@ -201,6 +234,36 @@ impl ToolRegistry {
             }
             _ => Risk::Safe,
         }
+    }
+
+    /// Whether a successful call may have changed workspace content.
+    pub fn may_modify_workspace(&self, name: &str, args: &Value) -> bool {
+        if name.starts_with("mcp__") {
+            return true;
+        }
+        match name {
+            "write_file"
+            | "append_file"
+            | "edit_file"
+            | "multi_edit"
+            | "delete_file"
+            | "copy_file"
+            | "move_file"
+            | "create_dir"
+            | "apply_patch"
+            | "apply_workspace_edit"
+            | "lsp_apply_code_action"
+            | "lsp_formatting"
+            | "run_command"
+            | "run_background"
+            | "mcp_call" => true,
+            "git_worktree" => args.get("action").and_then(Value::as_str) == Some("adopt"),
+            _ => false,
+        }
+    }
+
+    pub fn has_project_checks(&self) -> bool {
+        !check_commands(&self.workspace).is_empty()
     }
 
     /// Only these side-effect-free local reads may share a model tool-call batch.
@@ -303,8 +366,8 @@ impl ToolRegistry {
             ),
             tool(
                 "git_worktree",
-                "Create, list, or remove git worktrees for isolated parallel work.",
-                json!({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "path": {"type": "string"}, "branch": {"type": "string"}}),
+                "Create, list, or remove worktrees; adopt a reviewed DCode delegate branch into the parent as staged changes, without committing.",
+                json!({"action": {"type": "string", "enum": ["add", "list", "remove", "adopt"]}, "path": {"type": "string"}, "branch": {"type": "string"}}),
                 &["action"],
             ),
             tool(
@@ -515,6 +578,12 @@ impl ToolRegistry {
                 "process_output",
                 "Read a background process status and log output.",
                 json!({"id": {"type": "string"}, "tail": {"type": "integer"}}),
+                &["id"],
+            ),
+            tool(
+                "process_wait",
+                "Wait up to timeout_ms (default 10000, maximum 60000) for a background process to exit; tail controls returned log bytes (default 20000, maximum 50000). Timeout leaves the process running.",
+                json!({"id": {"type": "string"}, "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000}, "tail": {"type": "integer", "minimum": 0, "maximum": 50000}}),
                 &["id"],
             ),
             tool(
@@ -767,6 +836,7 @@ impl ToolRegistry {
                         let path = path.to_string_lossy().to_string();
                         self.git(&["worktree", "remove", &path, "--force"]).await
                     }
+                    "adopt" => self.adopt_worktree(str_arg(args, "branch")?).await,
                     other => Err(anyhow!("unknown worktree action: {other}")),
                 }
             }
@@ -1047,18 +1117,70 @@ impl ToolRegistry {
                 let log = bg.log.clone();
                 let started = bg.started.elapsed().as_secs();
                 drop(map);
-                let text = tokio::fs::read_to_string(&log).await.unwrap_or_default();
                 let tail = args
                     .get("tail")
                     .and_then(Value::as_u64)
                     .unwrap_or(20_000)
                     .min(50_000) as usize;
-                let text = if text.len() > tail {
-                    text[text.len() - tail..].to_string()
-                } else {
-                    text
-                };
+                let text = read_log_tail(&log, tail).await;
                 Ok(cap(&format!("{id} · {state} · {started}s\n{text}"), 50_000))
+            }
+            "process_wait" => {
+                let id = str_arg(args, "id")?;
+                let timeout_ms = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000)
+                    .clamp(1, 60_000);
+                let tail = args
+                    .get("tail")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20_000)
+                    .min(50_000) as usize;
+                let started = Instant::now();
+                let deadline = started + Duration::from_millis(timeout_ms);
+                let (log, process_started, first_status) = {
+                    let mut map = self.processes.lock().await;
+                    let Some(bg) = map.get_mut(id) else {
+                        return Err(anyhow!("no background process: {id}"));
+                    };
+                    (bg.log.clone(), bg.started, bg.child.try_wait()?)
+                };
+                let exit_code = if let Some(status) = first_status {
+                    Some(status.code())
+                } else {
+                    loop {
+                        let status = {
+                            let mut map = self.processes.lock().await;
+                            let Some(bg) = map.get_mut(id) else {
+                                return Err(anyhow!("no background process: {id}"));
+                            };
+                            bg.child.try_wait()?
+                        };
+                        if let Some(status) = status {
+                            break Some(status.code());
+                        }
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break None;
+                        }
+                        tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
+                    }
+                };
+                let elapsed_secs = process_started.elapsed().as_secs();
+                let log = read_log_tail(&log, tail).await;
+                let timed_out = exit_code.is_none();
+                Ok(json!({
+                    "id": id,
+                    "state": if timed_out { "running" } else { "exited" },
+                    "timed_out": timed_out,
+                    "exit_code": exit_code.flatten(),
+                    "success": exit_code.map(|code| code == Some(0)),
+                    "waited_ms": started.elapsed().as_millis(),
+                    "elapsed_secs": elapsed_secs,
+                    "output": log,
+                })
+                .to_string())
             }
             "process_list" => {
                 let mut map = self.processes.lock().await;
@@ -1200,6 +1322,181 @@ impl ToolRegistry {
         Ok(cap(s.trim(), 4000).to_string())
     }
 
+    async fn checked_git_at(&self, cwd: &Path, args: Vec<String>) -> Result<String> {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(cwd)
+            .output()
+            .await?;
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            return Err(anyhow!("git {}: {}", args.join(" "), text.trim()));
+        }
+        Ok(text.trim().to_string())
+    }
+
+    async fn adopt_worktree(&self, branch: &str) -> Result<String> {
+        let id = branch
+            .strip_prefix("dcode/agent-")
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| anyhow!("only DCode delegate branches can be adopted"))?;
+        let workspace = self.workspace.canonicalize()?;
+        let repo_root = PathBuf::from(
+            self.checked_git_at(
+                &workspace,
+                vec!["rev-parse".into(), "--show-toplevel".into()],
+            )
+            .await?,
+        )
+        .canonicalize()?;
+        let worktrees_dir = repo_root.join(".dcode").join("worktrees");
+        let worktrees_dir = worktrees_dir.canonicalize()?;
+        if !worktrees_dir.starts_with(&repo_root) || workspace.starts_with(&worktrees_dir) {
+            return Err(anyhow!("adoption must run from the parent worktree"));
+        }
+        let metadata_dir = repo_root.join(".dcode").join("delegates").canonicalize()?;
+        if !metadata_dir.starts_with(&repo_root) {
+            return Err(anyhow!("delegate metadata path escapes the repository"));
+        }
+        let metadata_path = metadata_dir.join(format!("{id}.json"));
+        let metadata_path = metadata_path.canonicalize()?;
+        if metadata_path.parent() != Some(metadata_dir.as_path()) {
+            return Err(anyhow!("delegate metadata path is invalid"));
+        }
+        let metadata: Value = serde_json::from_slice(&tokio::fs::read(&metadata_path).await?)?;
+        if metadata.get("version").and_then(Value::as_u64) != Some(1)
+            || metadata.get("branch").and_then(Value::as_str) != Some(branch)
+            || metadata.get("worktree").and_then(Value::as_str)
+                != Some(format!(".dcode/worktrees/{id}").as_str())
+        {
+            return Err(anyhow!(
+                "delegate metadata does not match the requested branch"
+            ));
+        }
+        let base = metadata
+            .get("base")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("delegate metadata has no base commit"))?;
+        if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(anyhow!("delegate metadata has an invalid base commit"));
+        }
+        let worktree = worktrees_dir.join(id).canonicalize()?;
+        if !worktree.starts_with(&worktrees_dir) {
+            return Err(anyhow!(
+                "delegate worktree path escapes its managed directory"
+            ));
+        }
+        let parent_head = self
+            .checked_git_at(&workspace, vec!["rev-parse".into(), "HEAD".into()])
+            .await?;
+        if parent_head != base {
+            return Err(anyhow!(
+                "parent HEAD changed since delegation (expected {base}, found {parent_head}); review or recreate the delegate"
+            ));
+        }
+        let parent_status = self
+            .checked_git_at(
+                &workspace,
+                vec![
+                    "status".into(),
+                    "--porcelain=v1".into(),
+                    "--untracked-files=all".into(),
+                ],
+            )
+            .await?;
+        if parent_status
+            .lines()
+            .any(|line| !is_delegate_artifact_status(line))
+        {
+            return Err(anyhow!("parent worktree must be clean before adoption"));
+        }
+        let worktree_list = self
+            .checked_git_at(
+                &workspace,
+                vec!["worktree".into(), "list".into(), "--porcelain".into()],
+            )
+            .await?;
+        let expected_path = format!("worktree {}", worktree.display());
+        let registered = worktree_list.split("\n\n").any(|block| {
+            block.lines().any(|line| line == expected_path)
+                && block
+                    .lines()
+                    .any(|line| line == format!("branch refs/heads/{branch}"))
+        });
+        if !registered {
+            return Err(anyhow!(
+                "branch is not checked out in its recorded DCode worktree"
+            ));
+        }
+        let actual_branch = self
+            .checked_git_at(
+                &worktree,
+                vec![
+                    "symbolic-ref".into(),
+                    "--quiet".into(),
+                    "--short".into(),
+                    "HEAD".into(),
+                ],
+            )
+            .await?;
+        if actual_branch != branch {
+            return Err(anyhow!(
+                "delegate worktree is checked out on a different branch"
+            ));
+        }
+        self.checked_git_at(
+            &worktree,
+            vec![
+                "merge-base".into(),
+                "--is-ancestor".into(),
+                base.into(),
+                "HEAD".into(),
+            ],
+        )
+        .await?;
+        self.checked_git_at(&worktree, vec!["add".into(), "-A".into()])
+            .await?;
+        let patch = self
+            .checked_git_at_bytes(
+                &worktree,
+                vec![
+                    "diff".into(),
+                    "--binary".into(),
+                    "--full-index".into(),
+                    base.into(),
+                ],
+            )
+            .await?;
+        if patch.is_empty() {
+            return Ok("delegate has no changes to adopt; parent is unchanged".into());
+        }
+        let stat = self
+            .git_stdin(&["apply", "--stat", "--binary", "-"], &patch)
+            .await?;
+        self.git_stdin(&["apply", "--index", "--binary", "-"], &patch)
+            .await?;
+        Ok(format!(
+            "adopted and staged delegate changes (not committed); review with git diff --cached. Worktree retained.\n{stat}"
+        ))
+    }
+
+    async fn checked_git_at_bytes(&self, cwd: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(cwd)
+            .output()
+            .await?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
     /// Write via temp file + rename: a crash mid-write cannot truncate the target.
     async fn atomic_write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.ensure_parent(path).await?;
@@ -1244,6 +1541,22 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+fn is_delegate_artifact_status(line: &str) -> bool {
+    let Some(path) = line.strip_prefix("?? ") else {
+        return false;
+    };
+    let metadata_id = path
+        .strip_prefix(".dcode/delegates/")
+        .and_then(|name| name.strip_suffix(".json"));
+    let worktree_id = path
+        .strip_prefix(".dcode/worktrees/")
+        .map(|name| name.strip_suffix('/').unwrap_or(name));
+    [metadata_id, worktree_id]
+        .into_iter()
+        .flatten()
+        .any(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: usize) {
@@ -1439,15 +1752,27 @@ mod tests {
     }
 
     #[test]
+    fn only_numeric_delegate_artifacts_are_ignored_for_parent_cleanliness() {
+        assert!(is_delegate_artifact_status("?? .dcode/worktrees/123/"));
+        assert!(is_delegate_artifact_status("?? .dcode/delegates/123.json"));
+        assert!(!is_delegate_artifact_status("?? .dcode/worktrees/notes/"));
+        assert!(!is_delegate_artifact_status("?? README.md"));
+        assert!(!is_delegate_artifact_status(" M source.rs"));
+    }
+
+    #[test]
     fn parallel_safe_allowlist_excludes_side_effects_and_remote_tools() {
         let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
         for name in ["read_file", "read_many", "list_files", "git_status"] {
             assert!(registry.is_parallel_safe(name), "{name}");
         }
+        assert_eq!(registry.risk("process_wait"), Risk::Safe);
+        assert!(!registry.may_modify_workspace("process_wait", &json!({"id": "bg-test"})));
         for name in [
             "write_file",
             "delete_file",
             "run_command",
+            "process_wait",
             "run_tests",
             "check",
             "semantic_search",
@@ -1458,6 +1783,18 @@ mod tests {
         ] {
             assert!(!registry.is_parallel_safe(name), "{name}");
         }
+    }
+
+    #[test]
+    fn process_wait_schema_exposes_optional_bounded_tail() {
+        let schema = ToolRegistry::schemas()
+            .into_iter()
+            .find(|schema| schema["function"]["name"] == "process_wait")
+            .expect("process_wait schema");
+        let parameters = &schema["function"]["parameters"];
+        assert_eq!(parameters["required"], json!(["id"]));
+        assert_eq!(parameters["properties"]["tail"]["minimum"], 0);
+        assert_eq!(parameters["properties"]["tail"]["maximum"], 50_000);
     }
 
     #[test]
@@ -1572,7 +1909,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 54);
+        assert_eq!(ToolRegistry::schemas().len(), 55);
     }
 
     #[test]
@@ -1587,6 +1924,26 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[test]
+    fn workspace_mutation_classifier_covers_edits_and_delegate_adoption() {
+        let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
+        for name in [
+            "write_file",
+            "apply_patch",
+            "apply_workspace_edit",
+            "lsp_formatting",
+            "run_command",
+            "mcp__server__mutate",
+        ] {
+            assert!(registry.may_modify_workspace(name, &json!({})), "{name}");
+        }
+        assert!(registry.may_modify_workspace("git_worktree", &json!({"action": "adopt"})));
+        assert!(!registry.may_modify_workspace("git_worktree", &json!({"action": "list"})));
+        for name in ["read_file", "todo", "remember", "check", "run_tests"] {
+            assert!(!registry.may_modify_workspace(name, &json!({})), "{name}");
+        }
     }
 
     #[tokio::test]
@@ -1718,6 +2075,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn managed_delegate_fixture() -> (PathBuf, PathBuf, String, String) {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string();
+        let root = std::env::temp_dir().join(format!("dcode_adopt_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("source.txt"), "base\n").unwrap();
+        std::fs::write(root.join("obsolete.txt"), "remove me\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "initial"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let base = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        let branch = format!("dcode/agent-{id}");
+        let worktree = root.join(".dcode").join("worktrees").join(&id);
+        assert!(std::process::Command::new("git")
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                &worktree.to_string_lossy(),
+                "-b",
+                &branch
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let metadata_dir = root.join(".dcode").join("delegates");
+        std::fs::create_dir_all(&metadata_dir).unwrap();
+        std::fs::write(
+            metadata_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "branch": branch,
+                "worktree": format!(".dcode/worktrees/{id}"),
+                "base": base,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (root, worktree, branch, base)
+    }
+
     #[tokio::test]
     async fn worktree_add_list_remove() {
         let root = std::env::temp_dir().join(format!("dcode_wt_{}", std::process::id()));
@@ -1778,6 +2211,140 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn adopt_delegate_stages_complete_diff_without_committing() {
+        let (root, worktree, branch, base) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(worktree.join("new.txt"), "new file\n").unwrap();
+        std::fs::write(worktree.join("binary.bin"), [0, 1, 127, 128, 255]).unwrap();
+        std::fs::remove_file(worktree.join("obsolete.txt")).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let result = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap();
+        assert!(result.contains("not committed"), "{result}");
+        assert!(result.contains("source.txt"), "{result}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "delegate edit\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "new file\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("binary.bin")).unwrap(),
+            [0, 1, 127, 128, 255]
+        );
+        assert!(!root.join("obsolete.txt").exists());
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), base);
+        assert!(worktree.exists(), "adoption must retain the child worktree");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn adopt_delegate_refuses_dirty_parent_and_stale_base() {
+        let (root, worktree, branch, _) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(root.join("local.txt"), "keep local\n").unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("parent worktree must be clean"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "base\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (root, worktree, branch, _) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(root.join("later.txt"), "parent advanced\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "later.txt"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "parent advanced"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("parent HEAD changed since delegation"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "base\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn adopt_delegate_rejects_unmanaged_branch_name() {
+        let (root, _worktree, _branch, _) = managed_delegate_fixture();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": "main"}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only DCode delegate branches"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
     async fn run_tests_reports_exit_code() {
         let root = std::env::temp_dir().join(format!("dcode_tests_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1826,6 +2393,259 @@ mod tests {
             .unwrap();
         assert!(output.contains("hello"), "output: {output}");
         assert!(output.contains("exited"), "output: {output}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_reports_exit_and_log_output() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "printf done; sleep 0.05"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waited = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 2_000}))
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!(report["state"], "exited");
+        assert_eq!(report["timed_out"], false);
+        assert_eq!(report["exit_code"], 0);
+        assert_eq!(report["success"], true);
+        assert!(report["output"].as_str().unwrap().contains("done"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_returns_requested_log_tail() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_tail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "printf START; head -c 30000 /dev/zero | tr '\\000' x; printf END"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waited = registry
+            .execute(
+                "process_wait",
+                &json!({"id": id, "timeout_ms": 2_000, "tail": 32}),
+            )
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        let output = report["output"].as_str().unwrap();
+        assert!(output.ends_with("END"));
+        assert!(!output.contains("START"));
+        assert!(output.len() <= 32);
+
+        let capped_started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "head -c 60000 /dev/zero | tr '\\000' x; printf END"}),
+            )
+            .await
+            .unwrap();
+        let capped_id = serde_json::from_str::<Value>(&capped_started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let capped_waited = registry
+            .execute(
+                "process_wait",
+                &json!({"id": capped_id, "timeout_ms": 2_000, "tail": 60_000}),
+            )
+            .await
+            .unwrap();
+        let capped_report: Value = serde_json::from_str(&capped_waited).unwrap();
+        let capped_output = capped_report["output"].as_str().unwrap();
+        assert_eq!(capped_output.len(), 50_000);
+        assert!(capped_output.ends_with("END"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_keeps_exit_result_if_kill_removes_process() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_kill_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = std::sync::Arc::new(ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        ));
+        let started = registry
+            .execute("run_background", &json!({"command": "printf raced"}))
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut output = String::new();
+        for _ in 0..100 {
+            output = registry
+                .execute("process_output", &json!({"id": id}))
+                .await
+                .unwrap();
+            if output.contains("exited") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(output.contains("exited"), "output: {output}");
+
+        let guard = registry.processes.lock().await;
+        let wait_registry = std::sync::Arc::clone(&registry);
+        let wait_id = id.clone();
+        let (wait_started_tx, wait_started_rx) = tokio::sync::oneshot::channel();
+        let wait_task = tokio::spawn(async move {
+            let _ = wait_started_tx.send(());
+            wait_registry
+                .execute("process_wait", &json!({"id": wait_id, "timeout_ms": 2_000}))
+                .await
+        });
+        wait_started_rx.await.unwrap();
+        tokio::task::yield_now().await;
+
+        let kill_registry = std::sync::Arc::clone(&registry);
+        let kill_id = id.clone();
+        let (kill_started_tx, kill_started_rx) = tokio::sync::oneshot::channel();
+        let kill_task = tokio::spawn(async move {
+            let _ = kill_started_tx.send(());
+            kill_registry
+                .execute("process_kill", &json!({"id": kill_id}))
+                .await
+        });
+        kill_started_rx.await.unwrap();
+        tokio::task::yield_now().await;
+        drop(guard);
+
+        let waited = wait_task.await.unwrap().unwrap();
+        let _ = kill_task.await.unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!(report["state"], "exited");
+        assert!(report["output"].as_str().unwrap().contains("raced"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_timeout_leaves_process_running_for_later_wait() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_timeout_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "sleep 0.3; printf after-timeout"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let first = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 1}))
+            .await
+            .unwrap();
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["state"], "running");
+        assert_eq!(first["timed_out"], true);
+        let second = registry
+            .execute("process_wait", &json!({"id": id, "timeout_ms": 2_000}))
+            .await
+            .unwrap();
+        let second: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second["state"], "exited");
+        assert!(second["output"].as_str().unwrap().contains("after-timeout"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cancelling_process_wait_does_not_kill_the_child() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute("run_background", &json!({"command": "exec sleep 2"}))
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let args = json!({"id": id, "timeout_ms": 30_000});
+        let wait = registry.execute("process_wait", &args);
+        assert!(tokio::time::timeout(Duration::from_millis(50), wait)
+            .await
+            .is_err());
+        let output = registry
+            .execute("process_output", &json!({"id": id}))
+            .await
+            .unwrap();
+        assert!(output.contains("running"), "output: {output}");
+        registry
+            .execute("process_kill", &json!({"id": id}))
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn log_tail_preserves_unicode_boundaries() {
+        assert_eq!(tail_text("aé中", 4), "é中");
+        let root = std::env::temp_dir().join(format!("dcode_log_tail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("process.log");
+        tokio::fs::write(&log, "aé中").await.unwrap();
+        assert_eq!(read_log_tail(&log, 4).await, "é中");
         let _ = std::fs::remove_dir_all(&root);
     }
 

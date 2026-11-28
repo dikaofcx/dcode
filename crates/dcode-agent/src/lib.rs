@@ -18,6 +18,7 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 const PARALLEL_TOOL_LIMIT: usize = 8;
 const VERIFY_STEP_LIMIT: usize = 8;
 const VERIFY_RUN_LIMIT: usize = 3;
+const AUTO_REPAIR_LIMIT: usize = 1;
 
 async fn run_concurrently<I, Fut, T>(futures: I) -> Vec<T>
 where
@@ -670,12 +671,19 @@ impl Agent {
             }
         }
         let mut last_text = String::new();
-        let run_step_limit = self
+        let mut run_step_limit = self
             .next_run_step_limit
             .take()
             .unwrap_or(self.config.max_steps)
             .min(self.config.max_steps.max(1));
+        let base_run_step_limit = run_step_limit;
         let mut verify_runs_remaining = self.next_verify_runs.take();
+        let mut workspace_changes_pending = false;
+        let mut auto_verification_attempted = false;
+        let mut auto_check_attempts = 0;
+        let mut auto_repair_attempts = 0;
+        let mut auto_repair_step = None;
+        let mut verification_status: Option<String> = None;
 
         if self.config.plan_mode {
             self.config.plan_mode = false;
@@ -710,15 +718,22 @@ impl Agent {
                 .push(json!({"role": "assistant", "content": format!("Plan:\n{}", plan)}));
         }
 
-        for step in 1..=run_step_limit {
+        let mut step = 1;
+        while step <= run_step_limit {
             if *cancel_rx.borrow() {
                 return self.cancelled(prompt).await;
             }
             self.compact().await;
             let _ = self.events.send(AgentEvent::Step(step));
 
-            let result = tokio::select! {
-                response = self.transport.chat(&self.history, &schemas, &self.events) => {
+            let is_auto_repair_step = auto_repair_step == Some(step);
+            let step_schemas: &[Value] = if step > base_run_step_limit && !is_auto_repair_step {
+                &[]
+            } else {
+                &schemas
+            };
+            let mut result = tokio::select! {
+                response = self.transport.chat(&self.history, step_schemas, &self.events) => {
                     match response {
                         Ok(r) => r,
                         Err(e) => {
@@ -733,10 +748,58 @@ impl Agent {
             let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
             last_text = result.text.clone();
 
+            if step > base_run_step_limit && !result.tool_calls.is_empty() && !is_auto_repair_step {
+                let mut final_text = final_with_verification(
+                    &last_text,
+                    verification_status.as_deref(),
+                    auto_verification_attempted,
+                );
+                if !final_text.is_empty() {
+                    final_text.push_str("\n\n");
+                }
+                final_text.push_str(
+                    "The step budget was reached; additional tool calls were not executed.",
+                );
+                let _ = self.events.send(AgentEvent::Done(final_text.clone()));
+                if self.config.persist_sessions {
+                    self.save_session(prompt, &final_text).await?;
+                }
+                return Ok(final_text);
+            }
+
+            let mut automatic_check_id = None;
+            if result.tool_calls.is_empty()
+                && workspace_changes_pending
+                && auto_check_attempts < 1 + AUTO_REPAIR_LIMIT
+                && verify_runs_remaining.is_none()
+            {
+                auto_verification_attempted = true;
+                if self.tools.has_project_checks() {
+                    if step == run_step_limit {
+                        run_step_limit += 1;
+                    }
+                    let id = format!("dcode-auto-check-{step}");
+                    automatic_check_id = Some(id.clone());
+                    auto_check_attempts += 1;
+                    result.tool_calls.push(dcode_core::ToolCall {
+                        id,
+                        name: "check".into(),
+                        arguments: "{}".into(),
+                    });
+                } else {
+                    verification_status = Some("not run: no project checks detected".into());
+                }
+            }
+
             if result.tool_calls.is_empty() {
-                if !result.text.is_empty() {
+                last_text = final_with_verification(
+                    &last_text,
+                    verification_status.as_deref(),
+                    auto_verification_attempted,
+                );
+                if !last_text.is_empty() {
                     self.history
-                        .push(json!({"role": "assistant", "content": result.text}));
+                        .push(json!({"role": "assistant", "content": &last_text}));
                 }
                 self.hook("done", &json!({"final": &last_text})).await;
                 let _ = self.events.send(AgentEvent::Done(last_text.clone()));
@@ -880,9 +943,52 @@ impl Agent {
                         "tool_call_id": &tc.id,
                         "content": cap(&output, 20000),
                     }));
+                    if matches!(tc.name.as_str(), "check" | "run_tests") {
+                        workspace_changes_pending = false;
+                        if ok {
+                            let passed = serde_json::from_str::<Value>(&output)
+                                .ok()
+                                .and_then(|value| value.get("passed").and_then(Value::as_bool))
+                                .unwrap_or(false);
+                            if passed {
+                                verification_status = Some(if auto_repair_attempts > 0 {
+                                    "passed after one automatic repair".into()
+                                } else {
+                                    "passed".into()
+                                });
+                            } else {
+                                verification_status = Some(if auto_repair_attempts > 0 {
+                                    "failed after one automatic repair".into()
+                                } else {
+                                    "failed".into()
+                                });
+                                if automatic_check_id.as_deref() == Some(tc.id.as_str())
+                                    && auto_repair_attempts < AUTO_REPAIR_LIMIT
+                                {
+                                    auto_repair_attempts += 1;
+                                    auto_repair_step = Some(step + 1);
+                                    run_step_limit = run_step_limit.max(step + 2);
+                                    self.history.push(json!({
+                                        "role": "user",
+                                        "content": "The automatic project check failed. Its full output is in the immediately preceding check result. Make one focused attempt to diagnose and fix the failure using approved tools only. Do not claim success unless a later check passes. If you cannot safely fix it, explain why and stop."
+                                    }));
+                                }
+                            }
+                        } else {
+                            verification_status =
+                                Some(format!("not run: {}", cap(&output.replace('\n', " "), 300)));
+                        }
+                    } else if ok && self.tools.may_modify_workspace(&tc.name, &args) {
+                        workspace_changes_pending = true;
+                        verification_status = Some("pending after workspace changes".into());
+                    }
                     self.checkpoint_session(prompt, &last_text).await;
                 }
             }
+            if is_auto_repair_step {
+                auto_repair_step = None;
+            }
+            step += 1;
         }
 
         let message = format!("agent exceeded {run_step_limit} steps");
@@ -909,6 +1015,7 @@ impl Agent {
             "parallel",
             "run_background",
             "process_output",
+            "process_wait",
             "process_list",
             "process_kill",
             "git_commit",
@@ -1118,7 +1225,7 @@ impl Agent {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                let (path, branch) = match create_worktree(&self.config.workspace) {
+                let (path, branch, base) = match create_worktree(&self.config.workspace) {
                     Ok(value) => value,
                     Err(e) => return (format!("worktree failed: {e}"), false),
                 };
@@ -1132,9 +1239,10 @@ impl Agent {
                 };
                 return (
                     format!(
-                        "worktree: {}\nbranch: {}\nresult: {}\n{}",
+                        "worktree: {}\nbranch: {}\nbase: {}\nresult: {}\n{}\nAfter reviewing the diff, the parent may adopt these changes with git_worktree action=adopt and this branch.",
                         path.display(),
                         branch,
+                        base,
                         summary,
                         diff
                     ),
@@ -1668,13 +1776,32 @@ fn load_skills(workspace: &Path) -> Vec<(String, String)> {
     skills
 }
 
-fn create_worktree(root: &Path) -> Result<(PathBuf, String)> {
+fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
+    let repo_root = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(root)
+        .output()?;
+    if !repo_root.status.success() {
+        return Err(anyhow!("not inside a git worktree"));
+    }
+    let repo_root =
+        PathBuf::from(String::from_utf8_lossy(&repo_root.stdout).trim()).canonicalize()?;
+    let base = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()?;
+    if !base.status.success() {
+        return Err(anyhow!("cannot determine the parent base commit"));
+    }
+    let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
+    let worktrees_dir = ensure_managed_dir(&repo_root, &[".dcode", "worktrees"])?;
+    let metadata_dir = ensure_managed_dir(&repo_root, &[".dcode", "delegates"])?;
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().to_string())
+        .map(|d| d.as_nanos().to_string())
         .unwrap_or_else(|_| "0".into());
     let branch = format!("dcode/agent-{id}");
-    let path = root.join(".dcode").join("worktrees").join(&id);
+    let path = worktrees_dir.join(&id);
     let out = std::process::Command::new("git")
         .args(["worktree", "add", &path.to_string_lossy(), "-b", &branch])
         .current_dir(root)
@@ -1682,7 +1809,74 @@ fn create_worktree(root: &Path) -> Result<(PathBuf, String)> {
     if !out.status.success() {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok((path, branch))
+    let metadata_path = metadata_dir.join(format!("{id}.json"));
+    let metadata = serde_json::json!({
+        "version": 1,
+        "branch": branch,
+        "worktree": format!(".dcode/worktrees/{id}"),
+        "base": base,
+    });
+    let write_metadata = (|| -> Result<()> {
+        if ensure_managed_dir(&repo_root, &[".dcode", "delegates"])? != metadata_dir {
+            return Err(anyhow!(
+                "delegate metadata directory changed during creation"
+            ));
+        }
+        let temp = metadata_path.with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::write(&temp, serde_json::to_vec(&metadata)?)?;
+        std::fs::rename(&temp, &metadata_path)?;
+        Ok(())
+    })();
+    if let Err(error) = write_metadata {
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force", &path.to_string_lossy()])
+            .current_dir(root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["branch", "-D", &branch])
+            .current_dir(root)
+            .status();
+        return Err(error);
+    }
+    Ok((path, branch, base))
+}
+
+fn ensure_managed_dir(root: &Path, parts: &[&str]) -> Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for part in parts {
+        if part.is_empty()
+            || Path::new(part).components().count() != 1
+            || *part == "."
+            || *part == ".."
+        {
+            return Err(anyhow!("invalid managed directory component"));
+        }
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let metadata = std::fs::symlink_metadata(&path)?;
+        let canonical = path.canonicalize()?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || canonical != path
+            || !canonical.starts_with(root)
+        {
+            return Err(anyhow!(
+                "managed DCode directory must be a real directory inside the repository: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn worktree_diff(path: &Path) -> String {
@@ -1760,6 +1954,28 @@ fn history_size(history: &[Value]) -> usize {
     serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
 }
 
+fn final_with_verification(text: &str, status: Option<&str>, automatic: bool) -> String {
+    let note = if automatic {
+        Some(format!(
+            "Automatic verification: {}.",
+            status.unwrap_or("not confirmed")
+        ))
+    } else {
+        status
+            .filter(|status| *status != "passed")
+            .map(|status| format!("Verification status: {status}."))
+    };
+    let Some(note) = note else {
+        return text.to_string();
+    };
+    let mut output = text.trim_end().to_string();
+    if !output.is_empty() {
+        output.push_str("\n\n");
+    }
+    output.push_str(&note);
+    output
+}
+
 const HELP: &str = "\
 /help              this list
 /model <id>        switch model (opencode ids supported)
@@ -1823,9 +2039,20 @@ fn compact_args(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
+
     use super::*;
     use dcode_client::ScriptedTransport;
     use dcode_core::AutoApprover;
+
+    struct RejectingApprover;
+
+    #[async_trait::async_trait]
+    impl Approver for RejectingApprover {
+        async fn approve(&self, _description: &str) -> bool {
+            false
+        }
+    }
 
     struct WaitingApprover {
         requested: mpsc::UnboundedSender<()>,
@@ -2206,6 +2433,299 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn auto_verification_script() -> Vec<dcode_core::StreamResult> {
+        vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-before-check".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path": "output.rs", "content": "fn main() {}\n"})
+                        .to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ]
+    }
+
+    fn auto_verification_workspace(name: &str, makefile: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_auto_verify_{name}_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Makefile"), makefile).unwrap();
+        root
+    }
+
+    #[tokio::test]
+    async fn auto_verifies_changes_once_before_final_response() {
+        let root =
+            auto_verification_workspace("pass", "test:\n\t@printf 'checked\\n' >> checks.log\n");
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: passed"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("checks.log")).unwrap(),
+            "checked\n"
+        );
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_auto_check_gets_one_repair_and_recheck() {
+        let root = auto_verification_workspace("repair", "test:\n\t@grep -q fixed output.rs\n");
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"fixed\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The check failure is fixed.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: passed after one automatic repair"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("output.rs")).unwrap(),
+            "fixed\n"
+        );
+        assert!(agent.history.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("user")
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("Make one focused attempt"))
+        }));
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_auto_check_recovery_stops_after_one_attempt() {
+        let root = auto_verification_workspace("repair_limit", "test:\n\t@exit 1\n");
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"still broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "I tried a repair.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: failed after one automatic repair"),
+            "{result}"
+        );
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn automatic_check_does_not_bypass_approval() {
+        let root = auto_verification_workspace(
+            "denied",
+            "test:\n\t@printf 'should not run' > check-ran.txt\n",
+        );
+        let config = Config {
+            workspace: root.clone(),
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Arc::new(RejectingApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: not run: user declined"),
+            "{result}"
+        );
+        assert!(!root.join("check-ran.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn before_tool_hook_can_block_automatic_repair() {
+        let root =
+            auto_verification_workspace("repair_hook", "test:\n\t@touch check-failed\n\t@exit 1\n");
+        let mut config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        config.hooks.push(dcode_core::HookConfig {
+            event: "before_tool".into(),
+            command: "payload=$(cat); if [ -f check-failed ] && printf '%s' \"$payload\" | grep -q 'write_file'; then exit 1; fi".into(),
+            timeout_secs: Some(2),
+        });
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"fixed\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: failed"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("output.rs")).unwrap(),
+            "broken\n"
+        );
+        assert!(std::iter::from_fn(|| receiver.try_recv().ok()).any(|event| {
+            matches!(event, AgentEvent::ToolEnd { name, output, ok: false } if name == "write_file" && output.contains("blocked by before_tool hook"))
+        }));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn cancellation_state_is_reset_before_the_next_prompt() {
         let mut config = Config::default();
@@ -2497,6 +3017,79 @@ mod tests {
         assert!(long.chars().count() <= 81);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn create_worktree_rejects_symlinked_control_directories() {
+        use std::os::unix::fs::symlink;
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_agent_symlink_{id}"));
+        let external = std::env::temp_dir().join(format!("dcode_agent_outside_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("f"), "base").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "f"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "init"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+
+        let dcode = root.join(".dcode");
+        std::fs::create_dir_all(&dcode).unwrap();
+        let external_worktrees = external.join("worktrees");
+        std::fs::create_dir(&external_worktrees).unwrap();
+        symlink(&external_worktrees, dcode.join("worktrees")).unwrap();
+        std::fs::create_dir(dcode.join("delegates")).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external_worktrees)
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::fs::remove_file(dcode.join("worktrees")).unwrap();
+        std::fs::create_dir(dcode.join("worktrees")).unwrap();
+        std::fs::remove_dir(dcode.join("delegates")).unwrap();
+        let external_metadata = external.join("delegates");
+        std::fs::create_dir(&external_metadata).unwrap();
+        symlink(&external_metadata, dcode.join("delegates")).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external_metadata)
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::fs::remove_file(dcode.join("delegates")).unwrap();
+        std::fs::remove_dir_all(&dcode).unwrap();
+        std::fs::remove_dir_all(&external_worktrees).unwrap();
+        std::fs::remove_dir_all(&external_metadata).unwrap();
+        symlink(&external, &dcode).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&external);
+    }
+
     #[test]
     fn isolated_worktree_gets_own_branch_and_diff() {
         let root = std::env::temp_dir().join(format!("dcode_agent_wt_{}", std::process::id()));
@@ -2527,8 +3120,10 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let (path, branch) = create_worktree(&root).unwrap();
+        let (path, branch, base) = create_worktree(&root).unwrap();
         assert!(branch.starts_with("dcode/agent-"));
+        assert!(matches!(base.len(), 40 | 64));
+        assert!(base.bytes().all(|byte| byte.is_ascii_hexdigit()));
         std::fs::write(path.join("f"), "new").unwrap();
         let diff = worktree_diff(&path);
         assert!(diff.contains("new"), "{diff}");

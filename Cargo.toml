@@ -1,6 +1,6 @@
 [package]
 name = "dcode"
-version = "0.2.15"
+version = "0.2.16"
 edition = "2021"
 description = "dcode — a fast, modular coding agent with a TUI and eval harness"
 authors = ["dikaofcx"]
