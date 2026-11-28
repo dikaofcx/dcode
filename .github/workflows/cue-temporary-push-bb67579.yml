@@ -8,7 +8,7 @@ jobs:
   transfer:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify and fast-forward main
+      - name: Verify and publish original commit on new branch
         shell: bash
         env:
           TRANSFER_TOKEN: ${{ github.token }}
@@ -38,4 +38,4 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$RUNNER_TEMP/transfer-askpass"
-          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/main
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-verified-bb67579
