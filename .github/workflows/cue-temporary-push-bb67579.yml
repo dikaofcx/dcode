@@ -1,4 +1,4 @@
-name: temporary verified transfer of tested merge
+name: temporary verified transfer of tested integration
 on:
   push:
     branches: [cue-transfer-bb67579]
@@ -8,33 +8,33 @@ jobs:
   transfer:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify and publish tested commit on new branch
+      - name: Verify and transfer tested integration
         shell: bash
         env:
           TRANSFER_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          base=384d5c1f67027f9b36fc591f41ffb71fe9621fbe
-          original=bb675797d4bb32409057278a3b8ee5d77eb2d259
-          target=a55999f8f1edfe3c29f0c04ba219f139551ba57e
-          tree=2396a95c80fdf5d60fe1ed39f1908a8b678efb45
+          base=43b122e4295681f64f439b68a7f65bdf0274bf61
+          parent=289ba75167b0a86230301dbca79900d8ef85bac1
+          target=6d54bb7edd74799b1db7615a9639c3e0bcd22391
+          tree=6a50d59adcb7bbaada64dab2a0f9381b6b1e3d0a
           bundle="$RUNNER_TEMP/transfer.bundle"
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-merged.bundle" --output "$bundle"
-          echo "5e4552db577c11311da45aaaf24eab7bd65981798aeb53acdd2f608cfdd51fac  $bundle" | sha256sum --check -
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-integrated-6d54bb7.bundle" --output "$bundle"
+          echo "2e85c88a7a0fcef4449f07900d3911c32dffc0593404405b4d6d5a515b17dbc4  $bundle" | sha256sum --check -
           mkdir "$RUNNER_TEMP/transfer-repo"
           cd "$RUNNER_TEMP/transfer-repo"
           git init --quiet
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
+          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main refs/heads/cue-integrated-hardening:refs/remotes/origin/integration
           test "$(git rev-parse refs/remotes/origin/main)" = "$base" || { echo 'main changed; refusing transfer' >&2; exit 1; }
+          test "$(git rev-parse refs/remotes/origin/integration)" = "$parent" || { echo 'integration branch changed; refusing transfer' >&2; exit 1; }
           git bundle verify "$bundle"
-          git fetch --quiet "$bundle" HEAD:refs/heads/verified-transfer
+          git fetch --quiet "$bundle" refs/heads/cue-integrated-ready:refs/heads/verified-transfer
           test "$(git rev-parse refs/heads/verified-transfer)" = "$target"
-          test "$(git rev-parse refs/heads/verified-transfer^{tree})" = "$tree"
-          test "$(git rev-parse refs/heads/verified-transfer^1)" = "$original"
-          test "$(git rev-parse refs/heads/verified-transfer^2)" = "$base"
+          test "$(git rev-parse "$target^{tree}")" = "$tree"
+          test "$(git rev-parse "$target^1")" = "$parent"
+          git diff --quiet "$parent" "$target" -- .github/workflows/ || { echo 'workflow files changed in transfer commit' >&2; exit 1; }
           git merge-base --is-ancestor "$base" "$target"
-          git merge-base --is-ancestor "$original" "$target"
           cat > "$RUNNER_TEMP/transfer-askpass" <<'ASKPASS'
           #!/bin/sh
           case "$1" in
@@ -44,4 +44,4 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$RUNNER_TEMP/transfer-askpass"
-          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-verified-merge-a55999f
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-integrated-hardening
