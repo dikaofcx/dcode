@@ -1,4 +1,5 @@
 pub mod opencode;
+pub mod rewind;
 pub mod settings;
 
 pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule};

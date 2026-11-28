@@ -216,6 +216,14 @@ enum Command {
     },
     /// List saved sessions in this workspace.
     Sessions,
+    /// List or restore per-turn file checkpoints (safe, reversible rewind).
+    Rewind {
+        /// Checkpoint id or `latest`; omit to list.
+        id: Option<String>,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 struct CliApprover;
@@ -528,6 +536,59 @@ async fn main() -> Result<()> {
         Some(Command::Sessions) => {
             for name in Agent::list_sessions(&workspace)? {
                 println!("{name}");
+            }
+        }
+        Some(Command::Rewind { id, json }) => {
+            if let Some(id) = id {
+                let report = dcode_core::rewind::restore(&workspace, id)?;
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "id": report.id,
+                            "restored": report.restored,
+                            "removed": report.removed,
+                            "safety": report.safety,
+                        })
+                    );
+                } else {
+                    println!(
+                        "rewound {} · {} restored · {} removed",
+                        report.id, report.restored, report.removed
+                    );
+                    if let Some(safety) = report.safety {
+                        println!("safety checkpoint: {safety} (dcode rewind {safety} to undo)");
+                    }
+                }
+            } else {
+                let points = dcode_core::rewind::list(&workspace)?;
+                if *json {
+                    let rows: Vec<_> = points
+                        .into_iter()
+                        .map(|p| {
+                            serde_json::json!({
+                                "id": p.id,
+                                "created_at": p.created_at,
+                                "files": p.files,
+                                "complete": p.complete,
+                                "prompt": p.prompt,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&rows)?);
+                } else if points.is_empty() {
+                    println!("no rewind points yet · mutate files in a turn to create one");
+                } else {
+                    for p in points {
+                        println!(
+                            "{} · {} file(s) · {}{}",
+                            p.id,
+                            p.files,
+                            if p.complete { "" } else { "[incomplete] " },
+                            p.prompt
+                        );
+                    }
+                }
             }
         }
         Some(Command::Tui) => {

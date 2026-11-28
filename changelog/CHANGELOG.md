@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.17
+
+- Rewind: every turn now persists a before-image of each mutated file under `.dcode/rewind/`, independent of the process. `dcode rewind` / `/rewind` lists turns; `dcode rewind latest|<id>` restores one, saving a safety checkpoint first so the rewind is itself reversible. Paths outside the workspace are refused, `.dcode/` internals are ignored, and oversized or partial turns are marked incomplete and never partially restored.
+- `/goal <text>` persists an objective in `.dcode/goal.md` and injects it into the system prompt for every turn and resumed session; `/goal` shows it and `/goal clear` removes it.
+- `undo` now distinguishes a file that did not exist (delete it) from a file too large to snapshot (refuse and keep the checkpoint), instead of deleting it by mistake.
+
 ## 0.2.16
 
 - Added `process_wait` for bounded background-process completion waits, with a configurable log tail (20 KB default, 50 KB maximum); timeout and cancellation leave the process running.

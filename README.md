@@ -227,10 +227,28 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 
 `/help`, `/model`, `/models`, `/sessions`, `/resume <id|latest>`, `/rename`, `/fork`,
 `/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
-`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/verify`, `/saveprompt`,
+`/allow`, `/undo`, `/rewind [id|latest]`, `/goal [text|clear]`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/verify`, `/saveprompt`,
 `/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,
 `/permissions`, `/hooks`, `/protocol`, `/plugins`, `/todos`, `/skills`, `/skill`,
 `/memory`, `/image`, `/quit`.
+
+### Goals
+
+`/goal <text>` stores a persistent objective in `.dcode/goal.md` and injects it
+into the system prompt on every turn and every resumed session, so long-running
+work survives restarts. `/goal` shows the active objective and `/goal clear`
+removes it. The file is local, git-ignored, and capped at 4 KB.
+
+### Rewind
+
+Every turn records the before-image of files it mutates under `.dcode/rewind/`.
+`dcode rewind` lists checkpoints, `dcode rewind latest` restores the newest one,
+and `dcode rewind <id>` restores a specific turn. A restore first saves a safety
+checkpoint of the current state, so it is itself reversible. Same commands are
+available in the REPL as `/rewind`, `/rewind latest`, and `/rewind <id>`.
+Checkpoints ignore `.dcode/` internals, refuse paths outside the workspace, and
+cap each file at 2 MB (larger mutations are marked incomplete and never
+partially restored).
 
 ## SDK and daemon
 

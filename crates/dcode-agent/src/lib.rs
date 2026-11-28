@@ -76,13 +76,16 @@ pub struct Agent {
     session_id: String,
     models: Vec<String>,
     recent_calls: Vec<String>,
-    checkpoints: VecDeque<(String, Option<Vec<u8>>)>,
+    checkpoints: VecDeque<(String, Snapshot)>,
+    rewind: Option<dcode_core::rewind::Turn>,
     read_files: HashSet<String>,
     last_prompt: String,
     tools_used: usize,
     cancel: watch::Sender<bool>,
     prompts: std::collections::HashMap<String, String>,
     plan: Option<String>,
+    base_system: String,
+    goal: Option<String>,
     next_run_step_limit: Option<usize>,
     next_verify_runs: Option<usize>,
     parent_cancel: Option<watch::Receiver<bool>>,
@@ -94,6 +97,12 @@ struct ParallelToolCall {
     args: Value,
     display: String,
     label: String,
+}
+
+enum Snapshot {
+    Existing(Vec<u8>),
+    Missing,
+    Unavailable,
 }
 
 /// Result of a `/command` typed at the prompt.
@@ -142,6 +151,11 @@ impl Agent {
             system.push_str("\n\n## Project memory\n");
             system.push_str(&memory);
         }
+        let base_system = system.clone();
+        let goal = load_goal(&config.workspace);
+        if let Some(goal) = &goal {
+            system.push_str(&goal_prompt(goal));
+        }
         Self {
             config: config.clone(),
             transport,
@@ -154,12 +168,15 @@ impl Agent {
             models: Vec::new(),
             recent_calls: Vec::new(),
             checkpoints: VecDeque::new(),
+            rewind: None,
             read_files: HashSet::new(),
             last_prompt: String::new(),
             tools_used: 0,
             cancel: watch::Sender::new(false),
             prompts: std::collections::HashMap::new(),
             plan: None,
+            base_system,
+            goal,
             next_run_step_limit: None,
             next_verify_runs: None,
             parent_cancel: None,
@@ -381,6 +398,7 @@ impl Agent {
                 Handled(format!("allowed: {arg}"))
             }
             "undo" => Handled(self.undo()),
+            "rewind" | "checkpoints" => Handled(self.rewind(arg)),
             "export" => Handled(self.export(arg)),
             "stats" => Handled(format!(
                 "session {} · model {} · steps/calls {} · tools {} · tokens {}/{} · checkpoints {}",
@@ -410,6 +428,7 @@ impl Agent {
                     Retry(arg.to_string())
                 }
             }
+            "goal" => Handled(self.goal_command(arg)),
             "mcp" => Handled(format!(
                 "MCP servers: {}\nuse mcp_tools / mcp_call tools",
                 self.config
@@ -660,6 +679,10 @@ impl Agent {
             .push(json!({"role": "user", "content": content}));
         self.hook("user_prompt", &json!({"prompt": prompt})).await;
         self.checkpoint_session(prompt, "").await;
+        self.rewind = Some(dcode_core::rewind::Turn::new(
+            &self.config.workspace,
+            prompt,
+        ));
         let mut schemas = ToolRegistry::schemas();
         if !self.config.mcp_servers.is_empty() {
             let (mcp_schemas, errors) = self.tools.mcp_schemas().await;
@@ -1424,10 +1447,24 @@ impl Agent {
             return;
         }
         let full = self.config.workspace.join(path);
+        let existed = std::fs::symlink_metadata(&full).is_ok();
         let prior = match std::fs::read(&full) {
-            Ok(bytes) if bytes.len() <= 2_000_000 => Some(bytes),
-            _ => None,
+            Ok(bytes) if bytes.len() <= 2_000_000 => Snapshot::Existing(bytes),
+            Ok(_) => Snapshot::Unavailable,
+            Err(_) if !existed => Snapshot::Missing,
+            Err(_) => Snapshot::Unavailable,
         };
+        if let Some(turn) = self.rewind.as_mut() {
+            let bytes = match &prior {
+                Snapshot::Existing(bytes) => Some(bytes.as_slice()),
+                _ => None,
+            };
+            if let Err(error) = turn.record(reference, bytes, existed) {
+                let _ = self.events.send(AgentEvent::Notice(format!(
+                    "rewind checkpoint skipped for {reference}: {error}"
+                )));
+            }
+        }
         self.checkpoints.push_back((reference.to_string(), prior));
     }
 
@@ -1565,12 +1602,105 @@ impl Agent {
         }
         let full = self.config.workspace.join(path);
         let result = match prior {
-            Some(bytes) => std::fs::write(&full, bytes).map_err(|e| e.to_string()),
-            None => std::fs::remove_file(&full).map_err(|e| e.to_string()),
+            Snapshot::Existing(bytes) => std::fs::write(&full, bytes).map_err(|e| e.to_string()),
+            Snapshot::Missing => std::fs::remove_file(&full).map_err(|e| e.to_string()),
+            Snapshot::Unavailable => {
+                self.checkpoints
+                    .push_back((rel.clone(), Snapshot::Unavailable));
+                return format!("cannot undo {rel}: file exceeds the 2 MB undo limit");
+            }
         };
         match result {
             Ok(()) => format!("undid {rel}"),
             Err(e) => format!("undo failed for {rel}: {e}"),
+        }
+    }
+
+    fn goal_command(&mut self, arg: &str) -> String {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            return match &self.goal {
+                Some(goal) => format!("goal · {goal}"),
+                None => {
+                    "no active goal · /goal <objective> sets one · /goal clear removes it".into()
+                }
+            };
+        }
+        if arg.eq_ignore_ascii_case("clear") || arg.eq_ignore_ascii_case("off") {
+            self.goal = None;
+            let _ = std::fs::remove_file(goal_path(&self.config.workspace));
+            self.apply_goal();
+            return "goal cleared".into();
+        }
+        if arg.len() > 4_000 {
+            return "goal too long · keep it under 4000 chars".into();
+        }
+        let dir = self.config.workspace.join(".dcode");
+        if let Err(error) = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join("goal.md"), format!("{arg}\n")))
+        {
+            return format!("goal save failed: {error}");
+        }
+        self.goal = Some(arg.to_string());
+        self.apply_goal();
+        format!("goal set · {arg}")
+    }
+
+    fn apply_goal(&mut self) {
+        let mut content = self.base_system.clone();
+        if let Some(goal) = &self.goal {
+            content.push_str(&goal_prompt(goal));
+        }
+        if let Some(system) = self.history.first_mut() {
+            system["content"] = json!(content);
+        }
+    }
+
+    fn rewind(&mut self, arg: &str) -> String {
+        let arg = arg.trim();
+        if arg.is_empty() || arg == "list" {
+            let points = match dcode_core::rewind::list(&self.config.workspace) {
+                Ok(points) => points,
+                Err(error) => return format!("rewind list failed: {error}"),
+            };
+            if points.is_empty() {
+                return "no rewind points yet · mutate files in a turn to create one".into();
+            }
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default();
+            let mut out = String::from("rewind points (newest first):");
+            for point in points.into_iter().take(10) {
+                let age = now.saturating_sub(point.created_at);
+                let age = if age < 60 {
+                    format!("{age}s ago")
+                } else if age < 3_600 {
+                    format!("{}m ago", age / 60)
+                } else {
+                    format!("{}h ago", age / 3_600)
+                };
+                out.push_str(&format!(
+                    "\n  {} · {} file(s) · {} · {}{}",
+                    point.id,
+                    point.files,
+                    age,
+                    if point.complete { "" } else { "[incomplete] " },
+                    point.prompt
+                ));
+            }
+            out.push_str("\nuse /rewind <id> or /rewind latest");
+            return out;
+        }
+        match dcode_core::rewind::restore(&self.config.workspace, arg) {
+            Ok(report) => format!(
+                "rewound {} · {} restored · {} removed · undo with /rewind {}",
+                report.id,
+                report.restored,
+                report.removed,
+                report.safety.unwrap_or_else(|| "latest".into())
+            ),
+            Err(error) => format!("rewind failed: {error}"),
         }
     }
 
@@ -1906,6 +2036,25 @@ fn load_memory(workspace: &Path) -> String {
         .to_string()
 }
 
+fn goal_path(workspace: &Path) -> PathBuf {
+    workspace.join(".dcode").join("goal.md")
+}
+
+fn load_goal(workspace: &Path) -> Option<String> {
+    let goal = std::fs::read_to_string(goal_path(workspace)).ok()?;
+    let goal = goal.trim();
+    if goal.is_empty() {
+        return None;
+    }
+    Some(cap(goal, 4_000))
+}
+
+fn goal_prompt(goal: &str) -> String {
+    format!(
+        "\n\n## Active goal\n{goal}\nKeep working toward this goal until it is met or the user changes it."
+    )
+}
+
 fn repair_pending_tool_calls(messages: &mut Vec<Value>) -> usize {
     let mut repaired = Vec::with_capacity(messages.len());
     let mut recovered = 0;
@@ -1993,6 +2142,8 @@ const HELP: &str = "\
 /deny <tool>       block a tool
 /allow <tool>      unblock a tool
 /undo              restore last file snapshot
+/rewind [id|latest] list or restore per-turn checkpoints
+/goal [text|clear]  show, set or clear the persistent goal
 /export [file]     export transcript to markdown
 /stats             usage and session stats
 /context           context size
@@ -2383,6 +2534,57 @@ mod tests {
         assert_eq!(agent.session_id(), "finished");
         assert_eq!(agent.history.len(), 2);
         assert_eq!(agent.history[1]["content"], "done");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_records_rewind_checkpoint_for_mutated_files() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_rewind_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("note.txt"), "before\n").unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.auto_approve = true;
+        config.persist_sessions = false;
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "edit-note".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path": "note.txt", "content": "after\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "note updated".into(),
+                ..Default::default()
+            },
+        ];
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+        agent.run("edit the note").await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("note.txt")).unwrap(),
+            "after\n"
+        );
+        let points = dcode_core::rewind::list(&root).unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].files, 1);
+        let report = dcode_core::rewind::restore(&root, "latest").unwrap();
+        assert_eq!(report.restored, 1);
+        assert_eq!(
+            std::fs::read_to_string(root.join("note.txt")).unwrap(),
+            "before\n"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3151,6 +3353,57 @@ mod tests {
         assert_eq!(skills[0].0, "review");
         assert!(skills[0].1.contains("Check every diff."));
         assert_eq!(load_memory(&root), "keep edits small");
+        std::fs::write(root.join(".dcode").join("goal.md"), "ship the parser\n").unwrap();
+        assert_eq!(load_goal(&root).as_deref(), Some("ship the parser"));
+        assert!(goal_prompt("ship the parser").contains("Active goal"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn goal_slash_persists_updates_system_and_clears() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_goal_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        assert!(matches!(
+            agent.slash("/goal ship the parser"),
+            SlashOutcome::Handled(text) if text.contains("goal set")
+        ));
+        assert_eq!(load_goal(&root).as_deref(), Some("ship the parser"));
+        assert!(agent.history[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Active goal\nship the parser"));
+        assert!(matches!(
+            agent.slash("/goal"),
+            SlashOutcome::Handled(text) if text.contains("ship the parser")
+        ));
+        assert!(matches!(
+            agent.slash("/goal clear"),
+            SlashOutcome::Handled(text) if text == "goal cleared"
+        ));
+        assert!(load_goal(&root).is_none());
+        assert!(!agent.history[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Active goal"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -5,6 +5,8 @@
 /.dcode/delegates/
 /.dcode/export.md
 /.dcode/checkpoints/
+/.dcode/rewind/
+/.dcode/goal.md
 /.dcode/index.json
 /.dcode/processes/
 /dist
