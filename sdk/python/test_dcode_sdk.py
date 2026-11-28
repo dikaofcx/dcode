@@ -70,6 +70,13 @@ class DcodeDaemonTests(unittest.TestCase):
         )
         self.assertEqual(client.request({"prompt": "go", "stream": True})["text"], "finished")
 
+    def test_request_uses_internal_id_when_payload_contains_id(self):
+        client = self.daemon(json.dumps({"id": "1", "ok": True, "pong": True}) + "\n")
+
+        self.assertTrue(client.request({"ping": True, "id": "caller-id"})["pong"])
+        sent = json.loads(client._proc.stdin.getvalue())
+        self.assertEqual(sent, {"ping": True, "id": "1"})
+
 
 if __name__ == "__main__":
     unittest.main()

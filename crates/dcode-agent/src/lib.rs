@@ -4,7 +4,7 @@ use dcode_core::{cap, AgentEvent, Approval, Approver, Config, Risk, ToolCall, Us
 use dcode_tools::ToolRegistry;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -74,11 +74,12 @@ pub struct Agent {
     history: Vec<Value>,
     usage: Usage,
     session_id: String,
+    session_lock: std::sync::Mutex<Option<(String, SessionLock)>>,
     models: Vec<String>,
     recent_calls: Vec<String>,
     checkpoints: VecDeque<(String, Snapshot)>,
     rewind: Option<dcode_core::rewind::Turn>,
-    read_files: HashSet<String>,
+    read_files: HashMap<PathBuf, u64>,
     last_prompt: String,
     tools_used: usize,
     cancel: watch::Sender<bool>,
@@ -103,6 +104,16 @@ enum Snapshot {
     Existing(Vec<u8>),
     Missing,
     Unavailable,
+}
+
+// Explicit unlock also releases the advisory lock when a spawned child briefly
+// inherits the open file description before close-on-exec takes effect.
+struct SessionLock(std::fs::File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// Result of a `/command` typed at the prompt.
@@ -165,11 +176,12 @@ impl Agent {
             history: vec![json!({"role": "system", "content": system})],
             usage: Usage::default(),
             session_id,
+            session_lock: std::sync::Mutex::new(None),
             models: Vec::new(),
             recent_calls: Vec::new(),
             checkpoints: VecDeque::new(),
             rewind: None,
-            read_files: HashSet::new(),
+            read_files: HashMap::new(),
             last_prompt: String::new(),
             tools_used: 0,
             cancel: watch::Sender::new(false),
@@ -325,6 +337,11 @@ impl Agent {
                         "invalid session name".into()
                     });
                 };
+                let requested_id = session_file.trim_end_matches(".json");
+                let pending_lock = match self.acquire_session_lock(requested_id) {
+                    Ok(lock) => lock,
+                    Err(error) => return Handled(format!("cannot resume session: {error}")),
+                };
                 let path = self.session_dir().join(&session_file);
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     return Handled(format!("session not found: {arg}"));
@@ -360,7 +377,10 @@ impl Agent {
                     .cloned()
                     .and_then(|usage| serde_json::from_value(usage).ok())
                     .unwrap_or_default();
-                self.session_id = session_file.trim_end_matches(".json").to_string();
+                if let Err(error) = self.install_session_lock(requested_id, pending_lock) {
+                    return Handled(format!("cannot resume session: {error}"));
+                }
+                self.session_id = requested_id.to_string();
                 Handled(format!("resumed {session_file} · {details}"))
             }
             "tools" => Handled(format!(
@@ -519,17 +539,13 @@ impl Agent {
                 }
             }
             "memory" => {
-                let path = self.config.workspace.join(".dcode").join("memory.md");
                 if let Some(text) = arg.strip_prefix("add ") {
                     if text.trim().is_empty() {
                         Handled("usage: /memory add <text>".into())
                     } else {
-                        let mut body = load_memory(&self.config.workspace);
-                        if !body.is_empty() { body.push('\n') }
-                        body.push_str(text.trim());
-                        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
-                        match std::fs::write(&path, body) {
-                            Ok(_) => Handled("memory updated".into()),
+                        match dcode_core::append_project_memory(&self.config.workspace, text) {
+                            Ok((_, true)) => Handled("memory updated".into()),
+                            Ok((_, false)) => Handled("already remembered".into()),
                             Err(error) => Handled(format!("memory write failed: {error}")),
                         }
                     }
@@ -539,7 +555,7 @@ impl Agent {
                 }
             }
             "image" => Handled("image input: write @path.png (jpg/jpeg/gif/webp) anywhere in your prompt; max 4 MB, workspace only".into()),
-            "web" => Handled(r#"web tools: web_fetch {"url":...} · browser_open {"url":...} · web_search {"query":...}"#.into()),
+            "web" => Handled(r#"web tools: web_fetch {"url":...} · http_request {"url":...} · web_search {"query":...}; browser_open is disabled until safe browser egress is available"#.into()),
             "permissions" => Handled(if self.config.permissions.is_empty() {
                 "no permission rules".into()
             } else {
@@ -1175,13 +1191,13 @@ impl Agent {
                     match call.name.as_str() {
                         "read_file" => {
                             if let Some(path) = call.args.get("path").and_then(Value::as_str) {
-                                self.read_files.insert(path.to_string());
+                                self.remember_read(path);
                             }
                         }
                         "read_many" => {
                             if let Some(paths) = call.args.get("paths").and_then(Value::as_array) {
                                 for path in paths.iter().filter_map(Value::as_str) {
-                                    self.read_files.insert(path.to_string());
+                                    self.remember_read(path);
                                 }
                             }
                         }
@@ -1332,9 +1348,19 @@ impl Agent {
         // An edit must be based on a read performed in this session.
         if name == "edit_file" || name == "multi_edit" {
             if let Some(path) = args.get("path").and_then(Value::as_str) {
-                if !self.read_files.contains(path) {
+                let Ok(normalized) = self.tools.safe_path(path) else {
                     return (
-                        "edit refused: read the file with read_file first".into(),
+                        "edit refused: path is outside workspace or traverses a symlink".into(),
+                        false,
+                    );
+                };
+                let current = std::fs::read(&normalized)
+                    .ok()
+                    .map(|bytes| fingerprint(&bytes));
+                if self.read_files.get(&normalized).copied() != current {
+                    return (
+                        "edit refused: file was not read or changed since read; read it again"
+                            .into(),
                         false,
                     );
                 }
@@ -1362,7 +1388,7 @@ impl Agent {
         let command_prefix = if name == "run_command" {
             args.get("command")
                 .and_then(Value::as_str)
-                .map(|cmd| cmd.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .map(|cmd| cmd.trim().to_string())
         } else {
             None
         };
@@ -1372,7 +1398,7 @@ impl Agent {
                 self.config
                     .allow_commands
                     .iter()
-                    .any(|allowed| prefix.starts_with(allowed))
+                    .any(|allowed| prefix == allowed)
             })
             .unwrap_or(false);
 
@@ -1415,13 +1441,13 @@ impl Agent {
             match name {
                 "read_file" => {
                     if let Some(path) = args.get("path").and_then(Value::as_str) {
-                        self.read_files.insert(path.to_string());
+                        self.remember_read(path);
                     }
                 }
                 "read_many" => {
                     if let Some(paths) = args.get("paths").and_then(Value::as_array) {
                         for path in paths.iter().filter_map(Value::as_str) {
-                            self.read_files.insert(path.to_string());
+                            self.remember_read(path);
                         }
                     }
                 }
@@ -1434,6 +1460,13 @@ impl Agent {
         }
     }
 
+    fn remember_read(&mut self, reference: &str) {
+        if let Ok(path) = self.tools.safe_path(reference) {
+            if let Ok(bytes) = std::fs::read(&path) {
+                self.read_files.insert(path, fingerprint(&bytes));
+            }
+        }
+    }
     fn snapshot(&mut self, reference: &str) {
         let path = PathBuf::from(reference);
         if path.is_absolute()
@@ -1446,7 +1479,9 @@ impl Agent {
         {
             return;
         }
-        let full = self.config.workspace.join(path);
+        let Ok(full) = self.tools.safe_path(reference) else {
+            return;
+        };
         let existed = std::fs::symlink_metadata(&full).is_ok();
         let prior = match std::fs::read(&full) {
             Ok(bytes) if bytes.len() <= 2_000_000 => Snapshot::Existing(bytes),
@@ -1536,6 +1571,7 @@ impl Agent {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .spawn()
             {
                 Ok(child) => child,
@@ -1600,7 +1636,10 @@ impl Agent {
         {
             return format!("undo refused: unsafe path {rel}");
         }
-        let full = self.config.workspace.join(path);
+        let full = match self.tools.safe_path(&rel) {
+            Ok(path) => path,
+            Err(error) => return format!("undo refused for {rel}: {error}"),
+        };
         let result = match prior {
             Snapshot::Existing(bytes) => std::fs::write(&full, bytes).map_err(|e| e.to_string()),
             Snapshot::Missing => std::fs::remove_file(&full).map_err(|e| e.to_string()),
@@ -1627,18 +1666,27 @@ impl Agent {
             };
         }
         if arg.eq_ignore_ascii_case("clear") || arg.eq_ignore_ascii_case("off") {
+            let path = match goal_path(&self.config.workspace) {
+                Ok(path) => path,
+                Err(error) => return format!("goal clear failed: {error}"),
+            };
+            if let Err(error) = std::fs::remove_file(path) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return format!("goal clear failed: {error}");
+                }
+            }
             self.goal = None;
-            let _ = std::fs::remove_file(goal_path(&self.config.workspace));
             self.apply_goal();
             return "goal cleared".into();
         }
         if arg.len() > 4_000 {
             return "goal too long · keep it under 4000 chars".into();
         }
-        let dir = self.config.workspace.join(".dcode");
-        if let Err(error) = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(dir.join("goal.md"), format!("{arg}\n")))
-        {
+        let path = match goal_path(&self.config.workspace) {
+            Ok(path) => path,
+            Err(error) => return format!("goal save failed: {error}"),
+        };
+        if let Err(error) = dcode_core::atomic_write_file(&path, format!("{arg}\n").as_bytes()) {
             return format!("goal save failed: {error}");
         }
         self.goal = Some(arg.to_string());
@@ -1744,6 +1792,53 @@ impl Agent {
         self.config.workspace.join(".dcode").join("sessions")
     }
 
+    fn acquire_session_lock(&self, id: &str) -> Result<Option<SessionLock>> {
+        if self
+            .session_lock
+            .lock()
+            .map_err(|_| anyhow!("session lock state poisoned"))?
+            .as_ref()
+            .is_some_and(|(locked_id, _)| locked_id == id)
+        {
+            return Ok(None);
+        }
+        let path = self.session_dir().join(format!("{id}.lock"));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(SessionLock(file))),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Err(anyhow!("session {id} is already in use"))
+            }
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn install_session_lock(&self, id: &str, lock: Option<SessionLock>) -> Result<()> {
+        let mut held = self
+            .session_lock
+            .lock()
+            .map_err(|_| anyhow!("session lock state poisoned"))?;
+        if let Some(file) = lock {
+            *held = Some((id.to_string(), file));
+        } else if !held.as_ref().is_some_and(|(locked_id, _)| locked_id == id) {
+            return Err(anyhow!("session lock missing for {id}"));
+        }
+        Ok(())
+    }
+
+    fn ensure_session_lock(&self, id: &str) -> Result<()> {
+        let lock = self.acquire_session_lock(id)?;
+        self.install_session_lock(id, lock)
+    }
+
     fn session_name(name: &str) -> Option<String> {
         let stem = name.trim().trim_end_matches(".json");
         if stem.is_empty()
@@ -1768,6 +1863,8 @@ impl Agent {
                 if Self::session_name(&name).as_deref() != Some(name.as_str()) {
                     return None;
                 }
+                let text = std::fs::read_to_string(entry.path()).ok()?;
+                serde_json::from_str::<Value>(&text).ok()?;
                 let modified = entry.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
                 Some((modified, name))
             })
@@ -1799,9 +1896,30 @@ impl Agent {
         if !from.exists() {
             return "no session file to rename yet".into();
         }
-        match std::fs::rename(&from, &to) {
+        let Some(source_id) = from.file_stem().and_then(|name| name.to_str()) else {
+            return "rename failed: invalid source session name".into();
+        };
+        let _source_lock = match self.acquire_session_lock(source_id) {
+            Ok(lock) => lock,
+            Err(error) => return format!("rename failed: {error}"),
+        };
+        let target_id = target.trim_end_matches(".json");
+        let target_lock = match self.acquire_session_lock(target_id) {
+            Ok(lock) => lock,
+            Err(error) => return format!("rename failed: {error}"),
+        };
+        // hard_link is an atomic no-clobber create on the same session filesystem.
+        // Remove the source only after the destination link has been created.
+        match std::fs::hard_link(&from, &to) {
             Ok(()) => {
-                self.session_id = target.trim_end_matches(".json").to_string();
+                if let Err(error) = std::fs::remove_file(&from) {
+                    let _ = std::fs::remove_file(&to);
+                    return format!("rename failed: {error}");
+                }
+                if let Err(error) = self.install_session_lock(target_id, target_lock) {
+                    return format!("rename failed after moving file: {error}");
+                }
+                self.session_id = target_id.to_string();
                 format!("renamed session to {}", self.session_id)
             }
             Err(e) => format!("rename failed: {e}"),
@@ -1814,9 +1932,38 @@ impl Agent {
         };
         let from = self.current_or_latest_session();
         let to = self.session_dir().join(&target);
-        match std::fs::copy(&from, &to) {
-            Ok(_) => {
-                self.session_id = target.trim_end_matches(".json").to_string();
+        let Some(source_id) = from.file_stem().and_then(|name| name.to_str()) else {
+            return "fork failed: invalid source session name".into();
+        };
+        let _source_lock = match self.acquire_session_lock(source_id) {
+            Ok(lock) => lock,
+            Err(error) => return format!("fork failed: {error}"),
+        };
+        let target_id = target.trim_end_matches(".json");
+        let target_lock = match self.acquire_session_lock(target_id) {
+            Ok(lock) => lock,
+            Err(error) => return format!("fork failed: {error}"),
+        };
+        let result = (|| -> std::io::Result<()> {
+            let mut source = std::fs::File::open(&from)?;
+            let mut destination = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)?;
+            if let Err(error) = std::io::copy(&mut source, &mut destination) {
+                drop(destination);
+                let _ = std::fs::remove_file(&to);
+                return Err(error);
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                if let Err(error) = self.install_session_lock(target_id, target_lock) {
+                    let _ = std::fs::remove_file(&to);
+                    return format!("fork failed after writing file: {error}");
+                }
+                self.session_id = target_id.to_string();
                 format!("forked session as {}", self.session_id)
             }
             Err(e) => format!("fork failed: {e}"),
@@ -1827,6 +1974,11 @@ impl Agent {
         let Some(target) = Self::session_name(name) else {
             return "invalid session name".into();
         };
+        let id = target.trim_end_matches(".json");
+        let _lock = match self.acquire_session_lock(id) {
+            Ok(lock) => lock,
+            Err(error) => return format!("remove failed: {error}"),
+        };
         match std::fs::remove_file(self.session_dir().join(target)) {
             Ok(()) => "session removed".into(),
             Err(e) => format!("remove failed: {e}"),
@@ -1836,6 +1988,7 @@ impl Agent {
     async fn save_session(&self, prompt: &str, final_text: &str) -> Result<()> {
         let dir = self.config.workspace.join(".dcode").join("sessions");
         tokio::fs::create_dir_all(&dir).await?;
+        self.ensure_session_lock(&self.session_id)?;
         let record = json!({
             "id": self.session_id,
             "model": self.config.model,
@@ -1845,12 +1998,7 @@ impl Agent {
             "usage": self.usage,
         });
         let path = dir.join(format!("{}.json", self.session_id));
-        let temporary = dir.join(format!("{}.json.tmp", self.session_id));
-        tokio::fs::write(&temporary, serde_json::to_string_pretty(&record)?).await?;
-        if let Err(error) = tokio::fs::rename(&temporary, &path).await {
-            let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(error.into());
-        }
+        dcode_core::atomic_write_file(&path, serde_json::to_string_pretty(&record)?.as_bytes())?;
         Ok(())
     }
 
@@ -1873,8 +2021,16 @@ impl Agent {
         let mut names: Vec<String> = std::fs::read_dir(dir)?
             .flatten()
             .filter_map(|e| {
+                if !e.file_type().ok()?.is_file() {
+                    return None;
+                }
                 let name = e.file_name().to_string_lossy().into_owned();
-                name.ends_with(".json").then_some(name)
+                if !name.ends_with(".json") {
+                    return None;
+                }
+                let text = std::fs::read_to_string(e.path()).ok()?;
+                serde_json::from_str::<Value>(&text).ok()?;
+                Some(name)
             })
             .collect();
         names.sort();
@@ -2036,12 +2192,31 @@ fn load_memory(workspace: &Path) -> String {
         .to_string()
 }
 
-fn goal_path(workspace: &Path) -> PathBuf {
-    workspace.join(".dcode").join("goal.md")
+fn goal_path(workspace: &Path) -> std::io::Result<PathBuf> {
+    let root = workspace.canonicalize()?;
+    let dir = root.join(".dcode");
+    for (path, directory) in [(&dir, true), (&dir.join("goal.md"), false)] {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta)
+                if meta.file_type().is_symlink()
+                    || (directory && !meta.is_dir())
+                    || (!directory && !meta.is_file()) =>
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "goal path must not contain symlinks or non-regular files",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(dir.join("goal.md"))
 }
 
 fn load_goal(workspace: &Path) -> Option<String> {
-    let goal = std::fs::read_to_string(goal_path(workspace)).ok()?;
+    let goal = std::fs::read_to_string(goal_path(workspace).ok()?).ok()?;
     let goal = goal.trim();
     if goal.is_empty() {
         return None;
@@ -2097,6 +2272,13 @@ fn repair_pending_tool_calls(messages: &mut Vec<Value>) -> usize {
     }
     *messages = repaired;
     recovered
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn history_size(history: &[Value]) -> usize {
@@ -2195,6 +2377,161 @@ mod tests {
     use super::*;
     use dcode_client::ScriptedTransport;
     use dcode_core::AutoApprover;
+
+    fn session_test_agent(root: &Path) -> Agent {
+        let mut config = Config::default();
+        config.workspace = root.to_path_buf();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn goal_and_snapshot_reject_symlink_paths() {
+        use std::os::unix::fs::symlink;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_goal_symlink_{stamp}"));
+        let outside = std::env::temp_dir().join(format!("dcode_goal_outside_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("goal.md"), "external goal").unwrap();
+        symlink(&outside, root.join(".dcode")).unwrap();
+        let mut agent = session_test_agent(&root);
+        assert!(load_goal(&root).is_none());
+        assert!(
+            matches!(agent.slash("/goal new"), SlashOutcome::Handled(text) if text.contains("goal save failed"))
+        );
+        assert!(
+            matches!(agent.slash("/goal clear"), SlashOutcome::Handled(text) if text.contains("goal clear failed"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("goal.md")).unwrap(),
+            "external goal"
+        );
+        std::fs::remove_file(root.join(".dcode")).unwrap();
+        std::fs::create_dir(root.join(".dcode")).unwrap();
+        symlink(outside.join("goal.md"), root.join(".dcode/goal.md")).unwrap();
+        assert!(load_goal(&root).is_none());
+        assert!(
+            matches!(agent.slash("/goal new"), SlashOutcome::Handled(text) if text.contains("goal save failed"))
+        );
+        symlink(outside.join("goal.md"), root.join("linked.txt")).unwrap();
+        agent.snapshot("linked.txt");
+        assert!(agent.checkpoints.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[tokio::test]
+    async fn persisted_session_lock_rejects_concurrent_resume_and_releases_on_drop() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_lock_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = session_test_agent(&root);
+        let id = first.session_id().to_string();
+        first.checkpoint_session("prompt", "partial").await;
+        // A duplicate descriptor models the inherited open description in a
+        // child between fork and exec. Dropping the agent must release it.
+        let inherited = first
+            .session_lock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .1
+             .0
+            .try_clone()
+            .unwrap();
+
+        let mut second = session_test_agent(&root);
+        let blocked = second.slash(&format!("/resume {id}"));
+        assert!(matches!(blocked, SlashOutcome::Handled(text) if text.contains("already in use")));
+
+        drop(first);
+        let mut third = session_test_agent(&root);
+        match third.slash(&format!("/resume {id}")) {
+            SlashOutcome::Handled(text) => assert!(text.contains("resumed "), "{text}"),
+            _ => panic!("resume should return a handled result"),
+        }
+        drop(inherited);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn session_rename_and_fork_never_overwrite_existing_targets() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_noclobber_{stamp}"));
+        let dir = root.join(".dcode/sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.json");
+        std::fs::write(&source, r#"{"messages":[]}"#).unwrap();
+        for target in ["rename-target.json", "fork-target.json"] {
+            std::fs::write(dir.join(target), "keep existing bytes").unwrap();
+        }
+        let mut agent = session_test_agent(&root);
+        agent.session_id = "source".into();
+        assert!(agent
+            .rename_session("rename-target")
+            .starts_with("rename failed:"));
+        assert!(agent
+            .fork_session("fork-target")
+            .starts_with("fork failed:"));
+        assert_eq!(
+            std::fs::read(dir.join("rename-target.json")).unwrap(),
+            b"keep existing bytes"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("fork-target.json")).unwrap(),
+            b"keep existing bytes"
+        );
+        assert!(source.exists());
+        assert_eq!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(
+                    |entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("json")
+                )
+                .count(),
+            3
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn session_listing_ignores_directories_and_invalid_json() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_filter_{stamp}"));
+        let dir = root.join(".dcode/sessions");
+        std::fs::create_dir_all(dir.join("directory.json")).unwrap();
+        std::fs::write(dir.join("broken.json"), "not json").unwrap();
+        std::fs::write(dir.join("valid.json"), r#"{"messages":[]}"#).unwrap();
+        std::fs::write(dir.join("ignored.txt"), "{}").unwrap();
+        assert_eq!(Agent::list_sessions(&root).unwrap(), vec!["valid.json"]);
+        assert_eq!(Agent::latest_session(&root), Some("valid.json".into()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     struct RejectingApprover;
 
@@ -2409,6 +2746,7 @@ mod tests {
         assert_eq!(users[1]["content"], "second prompt");
         assert_eq!(saved["id"], session_id);
 
+        drop(agent);
         let (events, _receiver) = mpsc::unbounded_channel();
         let mut resumed = Agent::new(
             config,
@@ -3405,5 +3743,39 @@ mod tests {
             .unwrap()
             .contains("Active goal"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timed_out_hook_process_is_killed() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_hook_timeout_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.hooks.push(dcode_core::HookConfig {
+            event: "before_tool".into(),
+            command: "sleep 2; touch hook-ran-after-timeout".into(),
+            timeout_secs: Some(1),
+        });
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let agent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        assert!(!agent.hook("before_tool", &json!({})).await);
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(!root.join("hook-ran-after-timeout").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

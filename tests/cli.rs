@@ -46,13 +46,16 @@ fn init_scaffolds_workspace() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".gitignore"), ".dcode/sessions/\n").unwrap();
+    let config_home = root.join("home");
     let out = bin()
         .arg("init")
+        .env("DCODE_HOME", &config_home)
         .current_dir(&root)
         .output()
         .expect("run init");
     assert!(out.status.success());
     assert!(root.join(".dcode/config.json").exists());
+    assert!(config_home.join("dcode.json").exists());
     assert!(root.join(".dcode/memory.md").exists());
     assert!(root.join("AGENTS.md").exists());
     assert!(std::fs::read_to_string(root.join(".gitignore"))
@@ -70,4 +73,66 @@ fn completions_render_for_bash() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("_dcode"));
+}
+
+#[test]
+fn review_invalid_base_ref_fails_and_shows_git_stderr() {
+    let root = std::env::temp_dir().join(format!("dcode_review_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let out = bin()
+        .args(["review", "--base", "missing-ref-for-regression-test"])
+        .current_dir(&root)
+        .output()
+        .expect("run review with invalid ref");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("git diff against missing-ref-for-regression-test failed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("unknown revision"), "{stderr}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn models_and_config_use_dcode_settings_and_redact_secrets() {
+    let root = std::env::temp_dir().join(format!("dcode_models_{}", std::process::id()));
+    let home = root.join("config");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(home.as_path()).unwrap();
+    std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+    std::fs::write(home.join("dcode.json"), r#"{
+      "model":"acme/secret-model",
+      "providers":{"acme":{"base_url":"https://example.test/v1","api_key":"TOP_SECRET","models":["secret-model"]}}
+    }"#).unwrap();
+    let models = bin()
+        .arg("models")
+        .env("DCODE_HOME", &home)
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(models.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&models.stdout).trim(),
+        "acme/secret-model"
+    );
+    let config = bin()
+        .arg("config")
+        .env("DCODE_HOME", &home)
+        .current_dir(&workspace)
+        .output()
+        .unwrap();
+    assert!(config.status.success());
+    let text = String::from_utf8_lossy(&config.stdout);
+    assert!(text.contains("[REDACTED]"), "{text}");
+    assert!(!text.contains("TOP_SECRET"), "secret leaked: {text}");
+    assert!(text.contains("https://example.test/v1"));
+    let _ = std::fs::remove_dir_all(root);
 }

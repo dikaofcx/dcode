@@ -71,6 +71,60 @@ pub struct Turn {
     saved: bool,
 }
 
+fn reject_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("rewind storage contains symlink: {}", path.display())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    let Some((secs, nanos)) = id.split_once('-') else {
+        bail!("invalid rewind id")
+    };
+    if secs.is_empty()
+        || !secs.bytes().all(|b| b.is_ascii_digit())
+        || nanos.len() != 9
+        || !nanos.bytes().all(|b| b.is_ascii_digit())
+        || id.matches('-').count() != 1
+    {
+        bail!("invalid rewind id");
+    }
+    Ok(())
+}
+
+fn valid_blob(blob: &str) -> bool {
+    blob.len() == 7
+        && blob.as_bytes()[..3].iter().all(|b| b.is_ascii_digit())
+        && &blob[3..] == ".bin"
+}
+
+fn ensure_checkpoint_dir(workspace: &Path, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    let dcode = workspace.join(".dcode");
+    let rewind = dcode.join("rewind");
+    for path in [&dcode, &rewind] {
+        reject_symlink(path)?;
+        if !path.exists() {
+            fs::create_dir(path)?;
+        }
+        if !fs::symlink_metadata(path)?.is_dir() {
+            bail!("rewind storage is not a directory: {}", path.display());
+        }
+    }
+    let dir = rewind.join(id);
+    reject_symlink(&dir)?;
+    if !dir.exists() {
+        fs::create_dir(&dir)?;
+    }
+    if !fs::symlink_metadata(&dir)?.is_dir() {
+        bail!("checkpoint is not a directory");
+    }
+    Ok(dir)
+}
+
 impl Turn {
     pub fn new(workspace: &Path, prompt: &str) -> Self {
         let now = SystemTime::now()
@@ -133,7 +187,7 @@ impl Turn {
             return self.save();
         }
         if let Some(bytes) = before {
-            fs::create_dir_all(&self.dir)
+            ensure_checkpoint_dir(&self.workspace, &self.manifest.id)
                 .with_context(|| format!("create rewind dir {}", self.dir.display()))?;
             let name = format!("{:03}.bin", self.manifest.files.len());
             write_atomic(&self.dir.join(&name), bytes)?;
@@ -150,7 +204,7 @@ impl Turn {
         if self.manifest.files.is_empty() {
             return Ok(());
         }
-        fs::create_dir_all(&self.dir)?;
+        ensure_checkpoint_dir(&self.workspace, &self.manifest.id)?;
         let body = serde_json::to_vec_pretty(&self.manifest)?;
         write_atomic(&self.dir.join("manifest.json"), &body)?;
         self.saved = true;
@@ -165,7 +219,11 @@ impl Drop for Turn {
 }
 
 fn ignored(reference: &str) -> bool {
-    let path = reference.trim_start_matches("./");
+    let normalized: PathBuf = Path::new(reference)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect();
+    let path = normalized.to_string_lossy();
     IGNORED.iter().any(|prefix| {
         path == *prefix
             || path.starts_with(&format!("{prefix}/"))
@@ -191,6 +249,11 @@ fn relative(reference: &str) -> Result<PathBuf> {
 
 fn checked(workspace: &Path, reference: &str) -> Result<PathBuf> {
     let rel = relative(reference)?;
+    let mut component = workspace.to_path_buf();
+    for part in rel.components() {
+        component.push(part.as_os_str());
+        reject_symlink(&component)?;
+    }
     let full = workspace.join(&rel);
     let root = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let probe = fs::canonicalize(&full).or_else(|_| {
@@ -207,16 +270,7 @@ fn checked(workspace: &Path, reference: &str) -> Result<PathBuf> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-    if let Err(error) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("replace {}", path.display()));
-    }
-    Ok(())
+    crate::atomic_write_file(path, bytes).with_context(|| format!("replace {}", path.display()))
 }
 
 fn prune(workspace: &Path) {
@@ -247,32 +301,46 @@ fn load(workspace: &Path, id: &str) -> Result<(Manifest, PathBuf)> {
             .map(|s| s.id)
             .context("no complete rewind checkpoints")?
     } else {
-        relative(id)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| String::new())
+        id.to_string()
     };
-    if id.is_empty() {
-        bail!("invalid rewind id");
-    }
+    validate_id(&id)?;
+    let dcode = workspace.join(".dcode");
+    let rewind = dcode.join("rewind");
+    reject_symlink(&dcode)?;
+    reject_symlink(&rewind)?;
     let dir = workspace.join(".dcode/rewind").join(&id);
-    let body = fs::read(dir.join("manifest.json"))
-        .with_context(|| format!("rewind checkpoint {id} not found"))?;
+    reject_symlink(&dir)?;
+    if !fs::symlink_metadata(&dir)?.is_dir() {
+        bail!("checkpoint is not a directory");
+    }
+    let manifest_path = dir.join("manifest.json");
+    reject_symlink(&manifest_path)?;
+    let body =
+        fs::read(&manifest_path).with_context(|| format!("rewind checkpoint {id} not found"))?;
     let manifest: Manifest = serde_json::from_slice(&body)?;
+    validate_id(&manifest.id)?;
+    if manifest.id != id || dir.file_name().and_then(|n| n.to_str()) != Some(manifest.id.as_str()) {
+        bail!("rewind manifest id does not match checkpoint directory");
+    }
     Ok((manifest, dir))
 }
 
 pub fn list(workspace: &Path) -> Result<Vec<Summary>> {
     let dir = workspace.join(".dcode/rewind");
+    reject_symlink(&workspace.join(".dcode"))?;
+    reject_symlink(&dir)?;
     let Ok(entries) = fs::read_dir(&dir) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
-        let body = match fs::read(entry.path().join("manifest.json")) {
-            Ok(body) => body,
-            Err(_) => continue,
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
         };
-        let Ok(manifest) = serde_json::from_slice::<Manifest>(&body) else {
+        if validate_id(&id).is_err() {
+            continue;
+        }
+        let Ok((manifest, _)) = load(workspace, &id) else {
             continue;
         };
         out.push(Summary {
@@ -301,13 +369,53 @@ pub fn restore(workspace: &Path, id: &str) -> Result<RestoreReport> {
             manifest.id
         );
     }
-    let mut safety = Turn::new(workspace, &format!("before rewind {}", manifest.id));
+    if manifest.version != 1 || manifest.files.len() > MAX_FILES {
+        bail!("unsupported or oversized rewind manifest");
+    }
+    // Validate every target and checkpoint blob before any restore-side writes.
+    let mut validated = Vec::with_capacity(manifest.files.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0_u64;
     for entry in &manifest.files {
+        if ignored(&entry.path) {
+            bail!("checkpoint cannot restore internal state: {}", entry.path);
+        }
         let full = checked(workspace, &entry.path)?;
-        let meta = fs::symlink_metadata(&full);
+        if !seen.insert(full.clone()) {
+            bail!("duplicate rewind target: {}", entry.path);
+        }
+        reject_symlink(&full)?;
+        if entry.existed {
+            let blob = entry
+                .blob
+                .as_deref()
+                .context("checkpoint entry has no blob")?;
+            if !valid_blob(blob) || blob[..3].parse::<usize>().ok() != Some(validated.len()) {
+                bail!("invalid checkpoint blob name: {blob}");
+            }
+            let path = dir.join(blob);
+            reject_symlink(&path)?;
+            let len = fs::metadata(&path)?.len();
+            total = total.saturating_add(len);
+            if len > MAX_BYTES || total > MAX_TOTAL {
+                bail!("rewind blob data exceeds limits");
+            }
+            let bytes = fs::read(&path)
+                .with_context(|| format!("read checkpoint blob {}", path.display()))?;
+            validated.push((full, Some(bytes)));
+        } else {
+            if entry.blob.is_some() {
+                bail!("nonexistent checkpoint entry unexpectedly has a blob");
+            }
+            validated.push((full, None));
+        }
+    }
+    let mut safety = Turn::new(workspace, &format!("before rewind {}", manifest.id));
+    for (entry, (full, _)) in manifest.files.iter().zip(&validated) {
+        let meta = fs::symlink_metadata(full);
         let existed = meta.is_ok();
         let before = if existed && !meta?.file_type().is_symlink() {
-            fs::read(&full).ok()
+            fs::read(full).ok()
         } else {
             None
         };
@@ -325,14 +433,9 @@ pub fn restore(workspace: &Path, id: &str) -> Result<RestoreReport> {
         safety: safety_id,
         ..Default::default()
     };
-    for entry in &manifest.files {
-        let full = checked(workspace, &entry.path)?;
+    for (entry, (full, bytes)) in manifest.files.iter().zip(validated) {
         if entry.existed {
-            let blob = entry
-                .blob
-                .as_deref()
-                .context("checkpoint entry has no blob")?;
-            let bytes = fs::read(dir.join(blob))?;
+            let bytes = bytes.expect("prevalidated existing entry has data");
             write_atomic(&full, &bytes)?;
             report.restored += 1;
         } else {
@@ -418,5 +521,97 @@ mod tests {
         let report = restore(&dir, "latest").unwrap();
         assert_eq!(report.id, good_id);
         assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn rejects_traversal_blob_before_any_restore_mutation() {
+        let dir = scratch();
+        fs::write(dir.join("a.txt"), b"changed").unwrap();
+        fs::write(dir.join("outside.bin"), b"hostile").unwrap();
+        let mut turn = Turn::new(&dir, "test");
+        turn.record("a.txt", Some(b"before"), true).unwrap();
+        let checkpoint = turn.dir.clone();
+        let id = turn.id().to_string();
+        drop(turn);
+        let manifest_path = checkpoint.join("manifest.json");
+        let mut manifest: Manifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.files[0].blob = Some("../outside.bin".into());
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(restore(&dir, &id).is_err());
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"changed");
+        assert!(!list(&dir)
+            .unwrap()
+            .iter()
+            .any(|s| s.prompt.contains("before rewind")));
+    }
+
+    #[test]
+    fn rejects_manifest_id_mismatch_and_non_component_ids() {
+        let dir = scratch();
+        let mut turn = Turn::new(&dir, "test");
+        turn.record("a.txt", None, false).unwrap();
+        let id = turn.id().to_string();
+        let checkpoint = turn.dir.clone();
+        drop(turn);
+        let path = checkpoint.join("manifest.json");
+        let mut manifest: Manifest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest.id = "../escape".into();
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(restore(&dir, &id).is_err());
+        assert!(restore(&dir, "../escape").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_rewind_directory_and_blob() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch();
+        let outside = scratch();
+        symlink(&outside, dir.join(".dcode")).unwrap();
+        let mut turn = Turn::new(&dir, "blocked");
+        assert!(turn.record("a", Some(b"x"), true).is_err());
+        drop(turn);
+
+        let dir = scratch();
+        let mut turn = Turn::new(&dir, "test");
+        turn.record("a.txt", Some(b"before"), true).unwrap();
+        let id = turn.id().to_string();
+        let checkpoint = turn.dir.clone();
+        drop(turn);
+        fs::remove_file(checkpoint.join("000.bin")).unwrap();
+        symlink(outside.join("missing"), checkpoint.join("000.bin")).unwrap();
+        assert!(restore(&dir, &id).is_err());
+
+        let dir = scratch();
+        let outside = scratch();
+        fs::create_dir_all(dir.join(".dcode")).unwrap();
+        symlink(&outside, dir.join(".dcode/rewind")).unwrap();
+        assert!(restore(&dir, "1700000000-000000001").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_target_and_manifest() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch();
+        let outside = scratch();
+        let mut turn = Turn::new(&dir, "test");
+        turn.record("target", Some(b"safe"), true).unwrap();
+        let id = turn.id().to_string();
+        let checkpoint = turn.dir.clone();
+        drop(turn);
+        symlink(outside.join("file"), dir.join("target")).unwrap();
+        assert!(restore(&dir, &id).is_err());
+
+        fs::remove_file(dir.join("target")).unwrap();
+        fs::write(dir.join("target"), b"unchanged").unwrap();
+        let manifest = checkpoint.join("manifest.json");
+        let copy = outside.join("manifest-copy");
+        fs::copy(&manifest, &copy).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        symlink(copy, &manifest).unwrap();
+        assert!(restore(&dir, &id).is_err());
+        assert_eq!(fs::read(dir.join("target")).unwrap(), b"unchanged");
     }
 }

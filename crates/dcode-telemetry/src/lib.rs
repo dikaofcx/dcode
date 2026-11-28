@@ -24,7 +24,8 @@ pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
     let dir = workspace.join(".dcode").join("sessions");
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(_) => return Ok(report),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
     };
     for entry in entries.flatten() {
         if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
@@ -83,6 +84,15 @@ mod tests {
         assert_eq!(report.calls, 3);
         assert_eq!(report.models.get("m1"), Some(&2));
         assert_eq!(report.malformed, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn summarize_reports_sessions_path_io_errors() {
+        let root = std::env::temp_dir().join(format!("dcode_tel_file_{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".dcode")).unwrap();
+        std::fs::write(root.join(".dcode/sessions"), "not a directory").unwrap();
+        assert!(summarize(&root).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

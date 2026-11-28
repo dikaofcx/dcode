@@ -12,6 +12,57 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+// Conservative framing limits compatible with ordinary JSON-RPC/LSP payloads.
+const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FRAMING_LINE_BYTES: usize = 16 * 1024;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<String>> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return if bytes.is_empty() {
+                Ok(None)
+            } else {
+                Err(anyhow!("unterminated rpc framing line"))
+            };
+        }
+        let take = available
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(available.len(), |i| i + 1);
+        if bytes.len() + take > MAX_FRAMING_LINE_BYTES {
+            return Err(anyhow!(
+                "rpc framing line exceeds {MAX_FRAMING_LINE_BYTES} bytes"
+            ));
+        }
+        let complete = available[take - 1] == b'\n';
+        bytes.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if complete {
+            return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+}
+
+fn content_length_header(line: &str) -> Option<usize> {
+    let (name, value) = line.split_once(':')?;
+    name.trim()
+        .eq_ignore_ascii_case("Content-Length")
+        .then(|| value.trim().parse::<usize>().ok())
+        .flatten()
+}
+
+fn validate_message_length(length: usize) -> Result<()> {
+    if length > MAX_MESSAGE_BYTES {
+        return Err(anyhow!("rpc message exceeds {MAX_MESSAGE_BYTES} bytes"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Framing {
     Newline,
@@ -19,12 +70,13 @@ pub enum Framing {
 }
 
 pub struct RpcConn {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     next_id: u64,
     framing: Framing,
     notifications: Vec<Value>,
+    unusable: bool,
 }
 
 impl RpcConn {
@@ -42,16 +94,18 @@ impl RpcConn {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        cmd.kill_on_drop(true);
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         Ok(Self {
-            _child: child,
+            child,
             stdin,
             reader: BufReader::new(stdout),
             next_id: 1,
             framing,
             notifications: Vec::new(),
+            unusable: false,
         })
     }
 
@@ -75,30 +129,34 @@ impl RpcConn {
     async fn read_value(&mut self) -> Result<Value> {
         match self.framing {
             Framing::Newline => loop {
-                let mut line = String::new();
-                if self.reader.read_line(&mut line).await? == 0 {
-                    return Err(anyhow!("rpc server closed"));
-                }
+                let line = read_bounded_line(&mut self.reader)
+                    .await?
+                    .ok_or_else(|| anyhow!("rpc server closed"))?;
                 if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
                     return Ok(value);
                 }
             },
             Framing::Lsp => loop {
                 let mut length: Option<usize> = None;
+                let mut header_bytes = 0;
                 loop {
-                    let mut line = String::new();
-                    if self.reader.read_line(&mut line).await? == 0 {
-                        return Err(anyhow!("rpc server closed"));
+                    let line = read_bounded_line(&mut self.reader)
+                        .await?
+                        .ok_or_else(|| anyhow!("rpc server closed"))?;
+                    header_bytes += line.len();
+                    if header_bytes > MAX_HEADER_BYTES {
+                        return Err(anyhow!("rpc header block exceeds {MAX_HEADER_BYTES} bytes"));
                     }
                     let trimmed = line.trim_end_matches(['\r', '\n']);
                     if trimmed.is_empty() {
                         break;
                     }
-                    if let Some(value) = trimmed.strip_prefix("Content-Length:") {
-                        length = value.trim().parse::<usize>().ok();
+                    if let Some(value) = content_length_header(trimmed) {
+                        length = Some(value);
                     }
                 }
                 let Some(length) = length else { continue };
+                validate_message_length(length)?;
                 let mut buf = vec![0u8; length];
                 self.reader.read_exact(&mut buf).await?;
                 if let Ok(value) = serde_json::from_slice::<Value>(&buf) {
@@ -109,6 +167,9 @@ impl RpcConn {
     }
 
     pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        if self.unusable {
+            return Err(anyhow!("rpc connection is unusable after a read timeout"));
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.write_value(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
@@ -128,12 +189,22 @@ impl RpcConn {
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), future)
-            .await
-            .map_err(|_| anyhow!("rpc timeout: {method}"))?
+        match tokio::time::timeout(Duration::from_secs(20), future).await {
+            Ok(result) => result,
+            Err(_) => {
+                self.unusable = true;
+                let _ = self.child.start_kill();
+                Err(anyhow!(
+                    "rpc timeout: {method}; connection closed to avoid framing desynchronization"
+                ))
+            }
+        }
     }
 
     pub async fn read_notifications(&mut self, millis: u64) -> Vec<Value> {
+        if self.unusable {
+            return Vec::new();
+        }
         let mut notifications = Vec::new();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(millis);
         loop {
@@ -144,7 +215,13 @@ impl RpcConn {
             match tokio::time::timeout(remaining, self.read_value()).await {
                 Ok(Ok(value)) if value.get("method").is_some() => notifications.push(value),
                 Ok(Ok(_)) => {}
-                _ => break,
+                // Idle intervals are normal; this timeout only bounds the poll.
+                Err(_) => break,
+                Ok(Err(_)) => {
+                    self.unusable = true;
+                    let _ = self.child.start_kill();
+                    break;
+                }
             }
         }
         notifications
@@ -155,7 +232,85 @@ impl RpcConn {
     }
 
     pub async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
+        if self.unusable {
+            return Err(anyhow!("rpc connection is unusable after a read timeout"));
+        }
         self.write_value(&json!({"jsonrpc":"2.0","method":method,"params":params}))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        content_length_header, read_bounded_line, validate_message_length, Framing, RpcConn,
+        MAX_FRAMING_LINE_BYTES, MAX_MESSAGE_BYTES,
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::path::Path;
+    use tokio::io::BufReader;
+
+    #[test]
+    fn content_length_header_is_case_insensitive() {
+        assert_eq!(content_length_header("Content-Length: 42"), Some(42));
+        assert_eq!(content_length_header("content-length: 42"), Some(42));
+        assert_eq!(content_length_header("CONTENT-LENGTH: 42"), Some(42));
+    }
+
+    #[test]
+    fn content_length_header_rejects_unrelated_or_invalid_headers() {
+        assert_eq!(
+            content_length_header("Content-Type: application/json"),
+            None
+        );
+        assert_eq!(content_length_header("Content-Length: nope"), None);
+    }
+
+    #[test]
+    fn rpc_message_length_limit_is_inclusive_and_bounded() {
+        assert!(validate_message_length(MAX_MESSAGE_BYTES).is_ok());
+        assert!(validate_message_length(MAX_MESSAGE_BYTES + 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn rpc_framing_line_accepts_limit_and_rejects_over_limit() {
+        let mut within = vec![b'a'; MAX_FRAMING_LINE_BYTES - 1];
+        within.push(b'\n');
+        let mut reader = BufReader::new(std::io::Cursor::new(within));
+        assert_eq!(
+            read_bounded_line(&mut reader).await.unwrap().unwrap().len(),
+            MAX_FRAMING_LINE_BYTES
+        );
+
+        let oversized = vec![b'a'; MAX_FRAMING_LINE_BYTES + 1];
+        let mut reader = BufReader::new(std::io::Cursor::new(oversized));
+        let error = read_bounded_line(&mut reader).await.unwrap_err();
+        assert!(error.to_string().contains("framing line exceeds"));
+    }
+
+    #[tokio::test]
+    async fn idle_notification_poll_does_not_invalidate_connection() {
+        let response = json!({"jsonrpc":"2.0","id":1,"result":"still alive"}).to_string();
+        let script = format!(
+            "sleep 0.1; printf 'Content-Length: {}\\r\\n\\r\\n{}'",
+            response.len(),
+            response
+        );
+        let mut conn = RpcConn::spawn(
+            "sh",
+            &["-c".into(), script],
+            &HashMap::new(),
+            Path::new("/tmp"),
+            Framing::Lsp,
+        )
+        .await
+        .unwrap();
+        assert!(conn.read_notifications(10).await.is_empty());
+        let result = conn
+            .request("textDocument/diagnostic", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(result, json!("still alive"));
     }
 }

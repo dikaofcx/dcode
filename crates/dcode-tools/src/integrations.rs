@@ -3,16 +3,176 @@ use dcode_core::{cap, Config};
 use dcode_rpc::{Framing, RpcConn};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Mutex;
+
+static NEXT_WORKSPACE_EDIT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Integrations {
     http: reqwest::Client,
     mcp: Mutex<HashMap<String, (RpcConn, Vec<Value>)>>,
     lsp: Mutex<HashMap<String, RpcConn>>,
-    opened: Mutex<HashSet<String>>,
+    documents: Mutex<HashMap<(String, String), OpenDocument>>,
+}
+
+struct OpenDocument {
+    version: u64,
+    text: String,
+}
+
+struct PreparedWorkspaceFile {
+    path: PathBuf,
+    original: Vec<u8>,
+    updated: Vec<u8>,
+    permissions: std::fs::Permissions,
+}
+
+struct StagedWorkspaceFile {
+    path: PathBuf,
+    original: Vec<u8>,
+    permissions: std::fs::Permissions,
+    temporary: Option<PathBuf>,
+}
+
+fn did_change_params(uri: &str, version: u64, text: &str) -> (u64, Value) {
+    let version = version.saturating_add(1);
+    (
+        version,
+        json!({
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [{"text": text}],
+        }),
+    )
+}
+
+fn stage_workspace_file(
+    path: &Path,
+    contents: &[u8],
+    permissions: &std::fs::Permissions,
+) -> Result<PathBuf> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("workspace edit file has no parent"))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let (temporary, mut file) = loop {
+        let id = NEXT_WORKSPACE_EDIT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(
+            ".{name}.dcode-edit-{}-{id}.tmp",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = (|| -> std::io::Result<()> {
+        file.set_permissions(permissions.clone())?;
+        file.write_all(contents)?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok(temporary)
+}
+
+/// Staging prevents validation/write failures from leaving partial edits. A process crash during
+/// the per-file renames can still leave a subset committed; this is not a crash-atomic transaction.
+fn commit_workspace_edit(
+    prepared: Vec<PreparedWorkspaceFile>,
+    fail_before_commit: Option<usize>,
+) -> Result<()> {
+    let mut staged: Vec<StagedWorkspaceFile> = Vec::with_capacity(prepared.len());
+    for file in prepared {
+        let temporary = match stage_workspace_file(&file.path, &file.updated, &file.permissions) {
+            Ok(temporary) => temporary,
+            Err(error) => {
+                for item in &staged {
+                    if let Some(temporary) = &item.temporary {
+                        let _ = std::fs::remove_file(temporary);
+                    }
+                }
+                return Err(error);
+            }
+        };
+        staged.push(StagedWorkspaceFile {
+            path: file.path,
+            original: file.original,
+            permissions: file.permissions,
+            temporary: Some(temporary),
+        });
+    }
+
+    let mut committed = 0usize;
+    let mut failure = None;
+    for (index, file) in staged.iter_mut().enumerate() {
+        if fail_before_commit == Some(index) {
+            failure = Some(anyhow!(
+                "injected workspace edit commit failure at file {index}"
+            ));
+            break;
+        }
+        let temporary = file
+            .temporary
+            .as_ref()
+            .expect("every staged file has a temporary path");
+        match std::fs::rename(temporary, &file.path) {
+            Ok(()) => {
+                file.temporary = None;
+                committed += 1;
+            }
+            Err(error) => {
+                failure = Some(anyhow!(
+                    "could not replace {}: {error}",
+                    file.path.display()
+                ));
+                break;
+            }
+        }
+    }
+
+    if let Some(failure) = failure {
+        let mut rollback_errors = Vec::new();
+        for file in staged[..committed].iter().rev() {
+            match stage_workspace_file(&file.path, &file.original, &file.permissions) {
+                Ok(temporary) => {
+                    if let Err(error) = std::fs::rename(&temporary, &file.path) {
+                        let _ = std::fs::remove_file(&temporary);
+                        rollback_errors.push(format!("{}: {error}", file.path.display()));
+                    }
+                }
+                Err(error) => rollback_errors.push(format!("{}: {error}", file.path.display())),
+            }
+        }
+        for file in &staged {
+            if let Some(temporary) = &file.temporary {
+                let _ = std::fs::remove_file(temporary);
+            }
+        }
+        if rollback_errors.is_empty() {
+            return Err(anyhow!(
+                "workspace edit failed; prior files were restored: {failure}"
+            ));
+        }
+        return Err(anyhow!(
+            "workspace edit failed: {failure}; rollback also failed for {}",
+            rollback_errors.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -29,14 +189,14 @@ impl Default for Integrations {
             http: reqwest::Client::new(),
             mcp: Mutex::new(HashMap::new()),
             lsp: Mutex::new(HashMap::new()),
-            opened: Mutex::new(HashSet::new()),
+            documents: Mutex::new(HashMap::new()),
         }
     }
 }
 
 fn host_allowed(url: &str, allowed: &[String]) -> bool {
     if allowed.is_empty() {
-        return true;
+        return false;
     }
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
@@ -44,9 +204,143 @@ fn host_allowed(url: &str, allowed: &[String]) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     allowed.iter().any(|pattern| {
-        host == pattern || host.ends_with(&format!(".{}", pattern.trim_start_matches('.')))
+        let pattern = pattern.trim().trim_start_matches('[').trim_end_matches(']');
+        match (
+            host.parse::<std::net::IpAddr>(),
+            pattern.parse::<std::net::IpAddr>(),
+        ) {
+            (Ok(host), Ok(pattern)) => host == pattern,
+            _ => {
+                host.eq_ignore_ascii_case(pattern)
+                    || host.to_ascii_lowercase().ends_with(&format!(
+                        ".{}",
+                        pattern.trim_start_matches('.').to_ascii_lowercase()
+                    ))
+            }
+        }
     })
+}
+
+fn exact_host_allowed(host: &str, allowed: &[String]) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    allowed.iter().any(|pattern| {
+        let pattern = pattern.trim().trim_start_matches('[').trim_end_matches(']');
+        match (
+            host.parse::<std::net::IpAddr>(),
+            pattern.parse::<std::net::IpAddr>(),
+        ) {
+            (Ok(host), Ok(pattern)) => host == pattern,
+            _ => host.eq_ignore_ascii_case(pattern),
+        }
+    })
+}
+
+#[cfg(test)]
+fn http_client_for_hosts(_allowed: &[String]) -> Result<reqwest::Client> {
+    // Redirect targets are a new network destination; require callers to issue a
+    // separately checked request rather than inherit the original trust decision.
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+async fn checked_http_client(url: &str, allowed: &[String]) -> Result<reqwest::Client> {
+    if !host_allowed(url, allowed) {
+        return Err(anyhow!("host not in web_allow_hosts"));
+    }
+    let parsed = reqwest::Url::parse(url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("URL has no host"))?;
+    // Private/local addresses may only be opted into by an exact IP literal;
+    // an allowlisted DNS name can still change or be compromised later.
+    let host_is_ip_literal = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok();
+    let exact_private_ip_opt_in = host_is_ip_literal && exact_host_allowed(host, allowed);
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| anyhow!("URL has no port"))?;
+    let ips = tokio::net::lookup_host((host, port))
+        .await?
+        .map(|a| a.ip())
+        .collect::<HashSet<_>>();
+    if ips.is_empty() || (ips.iter().any(|ip| !public_destination(*ip)) && !exact_private_ip_opt_in)
+    {
+        return Err(anyhow!("URL resolves to a non-public or reserved address"));
+    }
+    let addresses = ips
+        .into_iter()
+        .map(|ip| std::net::SocketAddr::new(ip, port))
+        .collect::<Vec<_>>();
+    Ok(reqwest::Client::builder()
+        .resolve_to_addrs(host, &addresses)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+fn ipv4_in_subnet(ip: std::net::Ipv4Addr, network: [u8; 4], prefix: u32) -> bool {
+    let mask = u32::MAX << (32 - prefix);
+    (u32::from(ip) & mask) == (u32::from_be_bytes(network) & mask)
+}
+
+fn public_destination(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let reserved = [
+                ([0, 0, 0, 0], 8),       // this network
+                ([100, 64, 0, 0], 10),   // shared address space
+                ([192, 0, 0, 0], 24),    // IETF protocol assignments
+                ([192, 0, 2, 0], 24),    // documentation
+                ([192, 88, 99, 0], 24),  // deprecated 6to4 relay anycast
+                ([198, 18, 0, 0], 15),   // benchmarking
+                ([198, 51, 100, 0], 24), // documentation
+                ([203, 0, 113, 0], 24),  // documentation
+            ];
+            !(ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_broadcast()
+                || ip.is_unspecified()
+                || ip.octets()[0] >= 224
+                || reserved
+                    .iter()
+                    .any(|(network, prefix)| ipv4_in_subnet(ip, *network, *prefix)))
+        }
+        std::net::IpAddr::V6(ip) => {
+            let bytes = ip.octets();
+            let prefix = |value: &[u8]| bytes.starts_with(value);
+            let ipv4_mapped = ip.to_ipv4_mapped();
+            let ipv4_compatible = bytes[..12].iter().all(|byte| *byte == 0);
+            let nat64_well_known = prefix(&[0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]);
+            let nat64_local_use = prefix(&[0x00, 0x64, 0xff, 0x9b, 0x00, 0x01]);
+            let nat64_private = nat64_well_known
+                && !public_destination(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                    bytes[12], bytes[13], bytes[14], bytes[15],
+                )));
+            let ietf_protocol_assignments =
+                bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] & 0xfe == 0;
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.segments()[0] & 0xff00 == 0xff00
+                || bytes[0] == 0xfe && bytes[1] & 0xc0 == 0xc0 // deprecated site-local
+                || ipv4_compatible
+                || ipv4_mapped.is_some()
+                || nat64_local_use
+                || nat64_private
+                || ietf_protocol_assignments
+                || prefix(&[0x20, 0x01, 0x0d, 0xb8]) // documentation
+                || prefix(&[0x3f, 0xff]) // documentation (3fff::/20)
+                || prefix(&[0x20, 0x02]) // 6to4 embeds an IPv4 destination
+                || prefix(&[0x01, 0x00, 0, 0, 0, 0, 0, 0])) // discard-only
+        }
+    }
 }
 
 fn strip_html(input: &str) -> String {
@@ -204,9 +498,8 @@ impl Integrations {
         if !["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(&method.as_str()) {
             return Err(anyhow!("method not allowed: {method}"));
         }
-        let mut req = self
-            .http
-            .request(reqwest::Method::from_bytes(method.as_bytes())?, url);
+        let client = checked_http_client(url, &config.web_allow_hosts).await?;
+        let mut req = client.request(reqwest::Method::from_bytes(method.as_bytes())?, url);
         if let Some(headers) = args.get("headers").and_then(Value::as_object) {
             for (key, value) in headers {
                 if let Some(value) = value.as_str() {
@@ -238,7 +531,8 @@ impl Integrations {
         if !host_allowed(url, &config.web_allow_hosts) {
             return Err(anyhow!("host not in web_allow_hosts"));
         }
-        let resp = self.http.get(url).send().await?;
+        let client = checked_http_client(url, &config.web_allow_hosts).await?;
+        let resp = client.get(url).send().await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
         let bytes = if bytes.len() > 200_000 {
@@ -258,46 +552,9 @@ impl Integrations {
         ))
     }
 
-    pub async fn browser_open(&self, config: &Config, args: &Value) -> Result<String> {
-        let url = args
-            .get("url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("url required"))?;
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err(anyhow!("only http/https URLs allowed"));
-        }
-        if !host_allowed(url, &config.web_allow_hosts) {
-            return Err(anyhow!("host not in web_allow_hosts"));
-        }
-        let chrome = [
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-        ]
-        .into_iter()
-        .find(|path| Path::new(path).exists())
-        .ok_or_else(|| anyhow!("no headless browser installed"))?;
-        let out = Command::new(chrome)
-            .args([
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                "--virtual-time-budget=5000",
-                "--dump-dom",
-                url,
-            ])
-            .output()?;
-        if !out.status.success() {
-            return Err(anyhow!(
-                "browser exit {:?}: {}",
-                out.status.code(),
-                cap(&String::from_utf8_lossy(&out.stderr), 1000)
-            ));
-        }
-        Ok(cap(
-            &strip_html(&String::from_utf8_lossy(&out.stdout)),
-            20_000,
+    pub async fn browser_open(&self, _config: &Config, _args: &Value) -> Result<String> {
+        Err(anyhow!(
+            "browser_open is disabled until browser requests can be restricted to safe egress; use web_fetch for allowlisted URLs"
         ))
     }
 
@@ -529,6 +786,7 @@ impl Integrations {
                 "processId": std::process::id(),
                 "rootUri": root,
                 "capabilities": {
+                    "general": {"positionEncodings": ["utf-16"]},
                     "textDocument": {
                         "diagnostic": {},
                         "codeAction": {
@@ -553,12 +811,20 @@ impl Integrations {
         let name = self.lsp_connection(config, path).await?;
         let uri = format!("file://{}", path.display());
         let text = tokio::fs::read_to_string(path).await?;
-        let first_open = self.opened.lock().await.insert(uri.clone());
+        let mut documents = self.documents.lock().await;
         let mut map = self.lsp.lock().await;
         let conn = map
             .get_mut(&name)
             .ok_or_else(|| anyhow!("LSP server disconnected"))?;
-        if first_open {
+        let key = (name.clone(), uri.clone());
+        if let Some(document) = documents.get_mut(&key) {
+            if document.text != text {
+                let (version, params) = did_change_params(&uri, document.version, &text);
+                conn.notify("textDocument/didChange", params).await?;
+                document.version = version;
+                document.text = text;
+            }
+        } else {
             conn.notify(
                 "textDocument/didOpen",
                 json!({"textDocument": {
@@ -569,6 +835,7 @@ impl Integrations {
                 }}),
             )
             .await?;
+            documents.insert(key, OpenDocument { version: 1, text });
         }
         Ok((name, uri))
     }
@@ -933,6 +1200,14 @@ impl Integrations {
 
     pub async fn apply_workspace_edit(&self, config: &Config, args: &Value) -> Result<String> {
         let edit = args.get("edit").unwrap_or(args);
+        if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
+            if changes
+                .iter()
+                .any(|change| change.get("textDocument").is_none() || change.get("edits").is_none())
+            {
+                return Err(anyhow!("unsupported WorkspaceEdit resource operation"));
+            }
+        }
         let mut files: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
         if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
             for (uri, edits) in changes {
@@ -970,6 +1245,7 @@ impl Integrations {
             .unwrap_or_else(|_| config.workspace.clone());
         let mut total = 0usize;
         let mut changed = 0usize;
+        let mut prepared = Vec::new();
         for (path, mut edits) in files {
             let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
             if !canonical.starts_with(&root) {
@@ -978,7 +1254,16 @@ impl Integrations {
                     path.display()
                 ));
             }
+            let metadata = tokio::fs::symlink_metadata(&path).await?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(anyhow!(
+                    "workspace edit target must be a regular non-symlink file: {}",
+                    path.display()
+                ));
+            }
             let mut text = tokio::fs::read_to_string(&path).await?;
+            let original = text.as_bytes().to_vec();
+            let permissions = metadata.permissions();
             let mut spans = Vec::new();
             for edit in edits.drain(..) {
                 let Some(range) = edit.get("range") else {
@@ -995,15 +1280,24 @@ impl Integrations {
                 spans.push((start, end, new_text.to_string()));
             }
             spans.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let mut previous_start = usize::MAX;
             for (start, end, new_text) in spans {
+                if end > previous_start {
+                    return Err(anyhow!("overlapping edits for {}", path.display()));
+                }
                 text.replace_range(start..end, &new_text);
+                previous_start = start;
                 total += 1;
             }
-            let temp = path.with_extension(format!("dcode-edit-{}", std::process::id()));
-            tokio::fs::write(&temp, text.as_bytes()).await?;
-            tokio::fs::rename(&temp, &path).await?;
+            prepared.push(PreparedWorkspaceFile {
+                path,
+                original,
+                updated: text.into_bytes(),
+                permissions,
+            });
             changed += 1;
         }
+        commit_workspace_edit(prepared, None)?;
         Ok(format!("applied {total} edits across {changed} files"))
     }
 
@@ -1064,18 +1358,26 @@ fn position_to_offset(text: &str, position: Option<&Value>) -> Option<usize> {
     for _ in 0..line {
         line_start = text[line_start..].find('\n')? + line_start + 1;
     }
+    let mut line_end = text[line_start..]
+        .find('\n')
+        .map(|offset| line_start + offset)
+        .unwrap_or(text.len());
+    if line_end > line_start && text.as_bytes()[line_end - 1] == b'\r' {
+        line_end -= 1;
+    }
     let mut utf16 = 0usize;
-    for (offset, ch) in text[line_start..].char_indices() {
-        if utf16 >= character {
+    for (offset, ch) in text[line_start..line_end].char_indices() {
+        if utf16 == character {
             return Some(line_start + offset);
         }
-        if ch == '\n' {
-            break;
+        let next = utf16 + ch.len_utf16();
+        if character < next {
+            return None;
         }
-        utf16 += ch.len_utf16();
+        utf16 = next;
     }
     if utf16 == character {
-        Some(text.len())
+        Some(line_end)
     } else {
         None
     }
@@ -1123,6 +1425,23 @@ mod tests {
         assert!(!host_allowed("https://evil.net", &allowed));
     }
 
+    #[tokio::test]
+    async fn browser_open_is_disabled_for_empty_and_configured_allowlists() {
+        let integrations = Integrations::default();
+        for web_allow_hosts in [Vec::new(), vec!["example.com".to_string()]] {
+            let config = Config {
+                web_allow_hosts,
+                ..Config::default()
+            };
+            let error = integrations
+                .browser_open(&config, &json!({"url": "https://example.com/"}))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("browser_open is disabled"));
+            assert!(error.to_string().contains("use web_fetch"));
+        }
+    }
+
     #[test]
     fn mcp_schema_validation_rejects_invalid_provider_shapes() {
         assert!(normalized_mcp_input_schema(None).is_err());
@@ -1144,5 +1463,169 @@ mod tests {
             "required": ["query"]
         })))
         .is_ok());
+    }
+
+    #[test]
+    fn lsp_position_at_line_end_maps_to_that_line_not_file_end() {
+        let text = "first\nsecond";
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 5}))),
+            Some(5)
+        );
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 1, "character": 6}))),
+            Some(12)
+        );
+    }
+
+    #[test]
+    fn lsp_position_at_crlf_line_end_excludes_carriage_return() {
+        let text = "first\r\nsecond";
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 5}))),
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn lsp_positions_use_utf16_code_units_for_astral_unicode() {
+        let text = "a😀é\nnext";
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 1}))),
+            Some(1)
+        );
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 2}))),
+            None,
+            "a UTF-16 position inside a surrogate pair is invalid"
+        );
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 3}))),
+            Some(5)
+        );
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 0, "character": 4}))),
+            Some(7)
+        );
+        assert_eq!(
+            position_to_offset(text, Some(&json!({"line": 1, "character": 2}))),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn lsp_did_change_uses_full_text_and_monotonic_version() {
+        let (version, first) = did_change_params("file:///src.rs", 1, "fn main() {}\n");
+        assert_eq!(version, 2);
+        assert_eq!(first["textDocument"]["uri"], "file:///src.rs");
+        assert_eq!(first["textDocument"]["version"], 2);
+        assert_eq!(first["contentChanges"][0]["text"], "fn main() {}\n");
+        let (next_version, next) = did_change_params("file:///src.rs", version, "updated");
+        assert_eq!(next_version, 3);
+        assert_eq!(next["textDocument"]["version"], 3);
+    }
+
+    #[test]
+    fn workspace_edit_rolls_back_prior_files_when_a_later_commit_fails() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_workspace_edit_rollback_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = root.join("first.rs");
+        let second = root.join("second.rs");
+        std::fs::write(&first, "first original\n").unwrap();
+        std::fs::write(&second, "second original\n").unwrap();
+        let prepared = [&first, &second]
+            .into_iter()
+            .zip(["first updated\n", "second updated\n"])
+            .map(|(path, updated)| PreparedWorkspaceFile {
+                path: path.to_path_buf(),
+                original: std::fs::read(path).unwrap(),
+                updated: updated.as_bytes().to_vec(),
+                permissions: std::fs::metadata(path).unwrap().permissions(),
+            })
+            .collect();
+
+        let error = commit_workspace_edit(prepared, Some(1)).unwrap_err();
+        assert!(error.to_string().contains("prior files were restored"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "first original\n");
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "second original\n"
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn serve_once(listener: tokio::net::TcpListener, response: String) {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request).await.unwrap();
+        stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed_even_when_host_matches() {
+        let source = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_addr = source.local_addr().unwrap();
+        let destination_addr = destination.local_addr().unwrap();
+        let response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost:{}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            destination_addr.port()
+        );
+        let source_task = tokio::spawn(serve_once(source, response));
+        let client = http_client_for_hosts(&["localhost".to_string()]).unwrap();
+        let response = client
+            .get(format!("http://localhost:{}/start", source_addr.port()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        source_task.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), destination.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn private_destinations_and_unconfigured_hosts_are_rejected() {
+        assert!(!public_destination("127.0.0.1".parse().unwrap()));
+        assert!(!public_destination("10.0.0.1".parse().unwrap()));
+        assert!(!public_destination("169.254.169.254".parse().unwrap()));
+        assert!(!public_destination("::1".parse().unwrap()));
+        for reserved in [
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "2001:db8::1",
+            "3fff::1",
+            "2002:0808:0808::1",
+            "64:ff9b::a9fe:a9fe",
+        ] {
+            assert!(!public_destination(reserved.parse().unwrap()), "{reserved}");
+        }
+        assert!(public_destination("8.8.8.8".parse().unwrap()));
+        assert!(public_destination("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!host_allowed("https://example.com", &[]));
+        assert!(!host_allowed("https://127.0.0.1", &[]));
+        assert!(host_allowed("https://127.0.0.1", &["127.0.0.1".into()]));
+        assert!(
+            checked_http_client("http://127.0.0.1/", &["127.0.0.1".into()])
+                .await
+                .is_ok()
+        );
+        assert!(checked_http_client("http://127.0.0.1/", &[]).await.is_err());
+        assert!(
+            checked_http_client("http://localhost/", &["localhost".into()])
+                .await
+                .is_err()
+        );
     }
 }

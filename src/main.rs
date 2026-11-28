@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use clap::{CommandFactory, Parser, Subcommand};
 use dcode_agent::{Agent, SlashOutcome};
 use dcode_client::{ApiProtocol, HttpTransport};
-use dcode_core::opencode::OpenCode;
 use dcode_core::{AgentEvent, Approval, Approver, Config};
 use dcode_tools::ToolRegistry;
 use sha2::{Digest, Sha256};
@@ -90,9 +89,9 @@ struct Args {
 enum Command {
     /// Full-screen terminal UI.
     Tui,
-    /// List models from OpenCode config.
+    /// List models from dcode provider config.
     Models,
-    /// Show resolved OpenCode settings (no secrets).
+    /// Show resolved dcode settings (no secrets).
     Config,
     /// Run scripted evaluation cases.
     Harness {
@@ -261,37 +260,16 @@ impl Approver for CliApprover {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let workspace = std::env::current_dir()?;
-    let opencode = dcode_core::opencode::load()?;
+    let settings = dcode_core::settings::load(&workspace)?;
 
     match &args.command {
         Some(Command::Models) => {
-            let config = dcode_core::opencode::require(opencode)?;
-            for model in config.all_models() {
+            for model in settings.model_names() {
                 println!("{model}");
             }
         }
         Some(Command::Config) => {
-            let config = dcode_core::opencode::require(opencode)?;
-            println!("{}", dcode_core::opencode::describe(&config)?);
-            let reference = args
-                .model
-                .clone()
-                .unwrap_or_else(|| format!("{}/{}", config.default_provider, config.default_model));
-            let (model, base, key) = config.resolve(&reference);
-            println!("requested: {reference}");
-            println!("resolved model: {model}");
-            println!(
-                "resolved base url: {}",
-                if base.is_empty() { "(unset)" } else { &base }
-            );
-            println!(
-                "api key source: {}",
-                if key.is_empty() {
-                    "(none)"
-                } else {
-                    "opencode config"
-                }
-            );
+            print_settings(&settings, args.model.as_deref());
         }
         Some(Command::Harness {
             file,
@@ -303,7 +281,7 @@ async fn main() -> Result<()> {
             baseline,
         }) => {
             let suite = dcode_harness::load_suite(file)?;
-            let mut config = make_config(&args, workspace, &opencode)?;
+            let mut config = make_config(&args, workspace, &settings)?;
             config.api_key = "harness".into();
             let options = dcode_harness::HarnessOptions {
                 filters: filter.clone(),
@@ -369,7 +347,7 @@ async fn main() -> Result<()> {
             line,
             character,
         }) => {
-            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let config = make_config(&args, workspace.clone(), &settings)?;
             let registry = ToolRegistry::new(workspace, config);
             println!(
                 "{}",
@@ -391,7 +369,7 @@ async fn main() -> Result<()> {
             character,
             new_name,
         }) => {
-            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let config = make_config(&args, workspace.clone(), &settings)?;
             let registry = ToolRegistry::new(workspace, config);
             let result = registry
                 .execute(
@@ -418,7 +396,7 @@ async fn main() -> Result<()> {
             character,
             title,
         }) => {
-            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let config = make_config(&args, workspace.clone(), &settings)?;
             let registry = ToolRegistry::new(workspace, config);
             let mut payload = serde_json::json!({
                 "path": path,
@@ -434,7 +412,7 @@ async fn main() -> Result<()> {
             );
         }
         Some(Command::Fmt { path }) => {
-            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let config = make_config(&args, workspace.clone(), &settings)?;
             let registry = ToolRegistry::new(workspace, config);
             println!(
                 "{}",
@@ -444,7 +422,7 @@ async fn main() -> Result<()> {
             );
         }
         Some(Command::Symbols { query, server }) => {
-            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let config = make_config(&args, workspace.clone(), &settings)?;
             let registry = ToolRegistry::new(workspace, config);
             let mut payload = serde_json::json!({"query": query});
             if let Some(server) = server {
@@ -525,7 +503,7 @@ async fn main() -> Result<()> {
             resume_batch,
             retry_interrupted,
         }) => {
-            let config = make_config(&args, workspace, &opencode)?;
+            let config = make_config(&args, workspace, &settings)?;
             run_batch(
                 config,
                 file,
@@ -538,8 +516,8 @@ async fn main() -> Result<()> {
             .await?;
         }
         Some(Command::Review { base }) => {
-            let config = make_config(&args, workspace, &opencode)?;
-            run_review(config, base.as_deref(), opencode.clone()).await?;
+            let config = make_config(&args, workspace, &settings)?;
+            run_review(config, base.as_deref(), settings.clone()).await?;
         }
         Some(Command::Sessions) => {
             for name in Agent::list_sessions(&workspace)? {
@@ -635,15 +613,15 @@ async fn main() -> Result<()> {
             }
         }
         Some(Command::Tui) => {
-            let config = make_config(&args, workspace, &opencode)?;
-            run_tui(config, opencode).await?;
+            let config = make_config(&args, workspace, &settings)?;
+            run_tui(config, settings).await?;
         }
         None => {
-            let config = make_config(&args, workspace, &opencode)?;
+            let config = make_config(&args, workspace, &settings)?;
             if args.repl || !args.prompt.is_empty() {
-                run_cli(config, &args.prompt, opencode).await?;
+                run_cli(config, &args.prompt, settings).await?;
             } else {
-                run_tui(config, opencode).await?;
+                run_tui(config, settings).await?;
             }
         }
     }
@@ -651,6 +629,8 @@ async fn main() -> Result<()> {
 }
 
 fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
+    let user_config = dcode_core::settings::ensure_user_config()?;
+    println!("user config: {}", user_config.display());
     let dcode = workspace.join(".dcode");
     std::fs::create_dir_all(dcode.join("skills"))?;
     let files = [
@@ -710,40 +690,34 @@ fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
 fn make_config(
     args: &Args,
     workspace: PathBuf,
-    opencode: &Option<dcode_core::opencode::OpenCode>,
+    _settings: &dcode_core::settings::Settings,
 ) -> Result<Config> {
+    let settings = dcode_core::settings::load(&workspace)?;
     let reference = args
         .model
         .clone()
-        .or_else(|| std::env::var("DCODE_MODEL").ok())
-        .or_else(|| {
-            opencode
-                .as_ref()
-                .map(|o| format!("{}/{}", o.default_provider, o.default_model))
-        })
-        .unwrap_or_else(|| "gpt-4o-mini".into());
-
-    let (model, config_base, config_key) = opencode
-        .as_ref()
-        .map(|o| o.resolve(&reference))
-        .unwrap_or_else(|| (reference.clone(), String::new(), String::new()));
-
+        .or(settings.model.clone())
+        .unwrap_or_else(|| "openai/gpt-4o-mini".into());
+    let resolved = settings.resolve_model(&reference);
+    let model = resolved.model;
     let base_url = args
         .base_url
         .clone()
-        .or_else(|| std::env::var("DCODE_BASE_URL").ok())
-        .or_else(|| (!config_base.is_empty()).then_some(config_base))
+        .or(resolved.base_url)
         .unwrap_or_else(|| "https://api.openai.com/v1".into());
-
-    let api_key = args
-        .api_key
+    let protocol = args
+        .protocol
         .clone()
-        .or_else(|| std::env::var("DCODE_API_KEY").ok())
-        .or_else(|| std::env::var("OPENAI_API_KEY").ok())
-        .or_else(|| (!config_key.is_empty()).then_some(config_key))
-        .unwrap_or_default();
-
-    let settings = dcode_core::settings::load(&workspace)?;
+        .or(resolved.protocol.clone())
+        .or(settings.protocol.clone())
+        .unwrap_or_else(|| "openai".into());
+    let api_key = choose_api_key(
+        args.api_key.clone(),
+        std::env::var("DCODE_API_KEY").ok(),
+        std::env::var("OPENAI_API_KEY").ok(),
+        resolved.api_key,
+        &protocol,
+    );
     let mut instructions = settings.instructions.join("\n\n");
     let project = dcode_core::settings::project_instructions(&workspace);
     if !project.is_empty() {
@@ -752,7 +726,6 @@ fn make_config(
         }
         instructions.push_str(&project);
     }
-
     Ok(Config {
         model,
         base_url,
@@ -772,14 +745,108 @@ fn make_config(
         hooks: settings.hooks,
         web_allow_hosts: settings.web_allow_hosts,
         summarize: settings.summarize.unwrap_or(true),
-        protocol: args
-            .protocol
-            .clone()
-            .or(settings.protocol)
-            .unwrap_or_else(|| "openai".into()),
+        protocol,
         plan_mode: args.plan || settings.plan_mode.unwrap_or(false),
         sandbox_commands: args.sandbox || settings.sandbox_commands.unwrap_or(false),
     })
+}
+
+fn choose_api_key(
+    cli_key: Option<String>,
+    dcode_key: Option<String>,
+    openai_key: Option<String>,
+    resolved_key: Option<String>,
+    protocol: &str,
+) -> String {
+    cli_key
+        .or(dcode_key)
+        .or(resolved_key.filter(|key| !key.is_empty()))
+        .or_else(|| {
+            protocol
+                .eq_ignore_ascii_case("openai")
+                .then_some(openai_key)
+                .flatten()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod provider_key_tests {
+    use super::choose_api_key;
+
+    #[test]
+    fn provider_key_is_not_overridden_by_global_openai_key_for_other_protocols() {
+        assert_eq!(
+            choose_api_key(
+                None,
+                None,
+                Some("global-openai".into()),
+                Some("provider-specific".into()),
+                "anthropic",
+            ),
+            "provider-specific"
+        );
+        assert_eq!(
+            choose_api_key(None, None, Some("global-openai".into()), None, "anthropic"),
+            ""
+        );
+        assert_eq!(
+            choose_api_key(None, None, Some("global-openai".into()), None, "openai"),
+            "global-openai"
+        );
+    }
+}
+
+fn redact_secrets(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                if key.to_ascii_lowercase().contains("key")
+                    || key.to_ascii_lowercase().contains("token")
+                {
+                    if !item.is_null() {
+                        *item = serde_json::json!("[REDACTED]");
+                    }
+                } else {
+                    redact_secrets(item);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn print_settings(settings: &dcode_core::settings::Settings, requested: Option<&str>) {
+    let mut value = serde_json::to_value(settings).unwrap_or_else(|_| serde_json::json!({}));
+    redact_secrets(&mut value);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    );
+    let reference = requested
+        .map(str::to_owned)
+        .or_else(|| settings.model.clone())
+        .unwrap_or_else(|| "openai/gpt-4o-mini".into());
+    let resolved = settings.resolve_model(&reference);
+    println!(
+        "requested: {reference}\nresolved model: {}\nresolved base url: {}\napi key source: {}",
+        resolved.model,
+        resolved.base_url.as_deref().unwrap_or("(unset)"),
+        if resolved
+            .api_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty())
+        {
+            "configured (value redacted)"
+        } else {
+            "(none)"
+        }
+    );
 }
 
 async fn run_batch(
@@ -1246,12 +1313,23 @@ fn cli_agent(config: Config) -> Agent {
     Agent::new(config, transport, Arc::new(CliApprover), tx)
 }
 
-async fn run_review(config: Config, base: Option<&str>, opencode: Option<OpenCode>) -> Result<()> {
+async fn run_review(
+    config: Config,
+    base: Option<&str>,
+    settings: dcode_core::settings::Settings,
+) -> Result<()> {
     let base = base.unwrap_or("HEAD");
     let output = ProcCommand::new("git")
         .args(["diff", base])
         .current_dir(&config.workspace)
         .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow::anyhow!(
+            "git diff against {base} failed: {}",
+            stderr.trim()
+        ));
+    }
     let diff = String::from_utf8_lossy(&output.stdout).into_owned();
     if diff.trim().is_empty() {
         println!("no changes to review against {base}");
@@ -1261,10 +1339,14 @@ async fn run_review(config: Config, base: Option<&str>, opencode: Option<OpenCod
         "Review this git diff against {base}. Prioritize correctness, regressions, security and missing tests. Cite file:line and keep the review actionable.\n\n{}",
         dcode_core::cap(&diff, 80_000)
     );
-    run_cli(config, &[prompt], opencode).await
+    run_cli(config, &[prompt], settings).await
 }
 
-async fn run_cli(config: Config, prompt_args: &[String], opencode: Option<OpenCode>) -> Result<()> {
+async fn run_cli(
+    config: Config,
+    prompt_args: &[String],
+    settings: dcode_core::settings::Settings,
+) -> Result<()> {
     let base = config.clone();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let protocol = config.protocol.parse::<ApiProtocol>().unwrap_or_default();
@@ -1275,11 +1357,7 @@ async fn run_cli(config: Config, prompt_args: &[String], opencode: Option<OpenCo
         protocol,
     ));
     let mut agent = Agent::new(config, transport, Arc::new(CliApprover), tx);
-    let models = opencode
-        .as_ref()
-        .map(|o| o.all_models())
-        .unwrap_or_default();
-    agent.set_models(models);
+    agent.set_models(settings.model_names());
     let printer = tokio::spawn(async move {
         while let Some(event) = rx.recv().await {
             print_event(event);
@@ -1308,7 +1386,7 @@ async fn run_cli(config: Config, prompt_args: &[String], opencode: Option<OpenCo
         }
         for prompt in inputs.drain(..) {
             let slash = agent.slash(&prompt);
-            let consumed = apply_slash(slash, &mut agent, &opencode, &base, |text| {
+            let consumed = apply_slash(slash, &mut agent, &settings, &base, |text| {
                 println!("{text}")
             })
             .await?;
@@ -1336,7 +1414,7 @@ async fn run_cli(config: Config, prompt_args: &[String], opencode: Option<OpenCo
 async fn apply_slash<F: Fn(String)>(
     outcome: SlashOutcome,
     agent: &mut Agent,
-    opencode: &Option<OpenCode>,
+    settings: &dcode_core::settings::Settings,
     base: &Config,
     notify: F,
 ) -> Result<bool> {
@@ -1348,19 +1426,18 @@ async fn apply_slash<F: Fn(String)>(
             Ok(true)
         }
         Model(reference) => {
-            let (model, url, key) = opencode
-                .as_ref()
-                .map(|o| o.resolve(&reference))
-                .unwrap_or_else(|| (reference.clone(), String::new(), String::new()));
+            let resolved = settings.resolve_model(&reference);
+            let url = resolved.base_url.unwrap_or_default();
+            let key = resolved.api_key.unwrap_or_default();
+            let model = resolved.model;
             agent.set_model(&model, &url, &key);
             notify(format!("model → {model}"));
             Ok(true)
         }
         Config => {
-            let mut text = match opencode {
-                Some(o) => dcode_core::opencode::describe(o)?,
-                None => "no opencode config found".into(),
-            };
+            let mut value = serde_json::to_value(settings)?;
+            redact_secrets(&mut value);
+            let mut text = serde_json::to_string_pretty(&value)?;
             text.push_str(&format!(
                 "\nactive model: {}\nbase url: {}",
                 agent.model(),
@@ -1435,7 +1512,30 @@ async fn apply_slash<F: Fn(String)>(
     }
 }
 
-async fn run_tui(config: Config, opencode: Option<OpenCode>) -> Result<()> {
+fn slash_runs_agent_prompt(outcome: &SlashOutcome) -> bool {
+    matches!(outcome, SlashOutcome::NotSlash | SlashOutcome::Retry(_))
+}
+
+#[cfg(test)]
+mod slash_dispatch_tests {
+    use super::{slash_runs_agent_prompt, SlashOutcome};
+
+    #[test]
+    fn only_unhandled_and_retry_slashes_run_agent_prompts() {
+        assert!(slash_runs_agent_prompt(&SlashOutcome::NotSlash));
+        assert!(slash_runs_agent_prompt(&SlashOutcome::Retry(
+            "last request".into()
+        )));
+        assert!(!slash_runs_agent_prompt(&SlashOutcome::Handled(
+            "ready".into()
+        )));
+        assert!(!slash_runs_agent_prompt(&SlashOutcome::Model(
+            "openai/test".into()
+        )));
+    }
+}
+
+async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Result<()> {
     let base = config.clone();
     let workspace = config.workspace.clone();
     let model = config.model.clone();
@@ -1456,23 +1556,29 @@ async fn run_tui(config: Config, opencode: Option<OpenCode>) -> Result<()> {
 
     tokio::spawn(async move {
         let mut agent = agent;
-        let models = opencode
-            .as_ref()
-            .map(|o| o.all_models())
-            .unwrap_or_default();
-        agent.set_models(models);
+        agent.set_models(settings.model_names());
         let worker_tx = tx.clone();
         while let Some(input) = command_rx.recv().await {
             let outcome = agent.slash(&input);
+            let local_only = !slash_runs_agent_prompt(&outcome);
             if let SlashOutcome::Theme(name) = &outcome {
                 let _ = worker_tx.send(AgentEvent::Theme(name.clone()));
             }
-            let consumed = apply_slash(outcome, &mut agent, &opencode, &base, |text| {
+            let consumed = match apply_slash(outcome, &mut agent, &settings, &base, |text| {
                 let _ = worker_tx.send(AgentEvent::Notice(text));
             })
             .await
-            .unwrap_or(false);
+            {
+                Ok(consumed) => consumed,
+                Err(error) => {
+                    let _ = worker_tx.send(AgentEvent::Error(error.to_string()));
+                    continue;
+                }
+            };
             if consumed {
+                if local_only {
+                    let _ = worker_tx.send(AgentEvent::Done(String::new()));
+                }
                 continue;
             }
             if let Err(e) = agent.run(&input).await {

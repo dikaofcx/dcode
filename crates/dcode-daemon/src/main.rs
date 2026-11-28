@@ -291,6 +291,7 @@ where
                 None => {
                     input_open = false;
                     approval_open = false;
+                    cancel.send_replace(true);
                     approver.set_interactive(false);
                     deny_pending_approvals(&mut pending_approvals, approval_requests);
                 }

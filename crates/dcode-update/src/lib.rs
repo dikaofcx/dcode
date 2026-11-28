@@ -5,10 +5,15 @@
 //! download cannot leave a half-written binary.
 
 use anyhow::{anyhow, Context, Result};
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tar::Archive;
 
 pub const DEFAULT_REPO: &str = "dikaofcx/dcode";
 
@@ -57,32 +62,137 @@ pub fn target_triple() -> Result<&'static str> {
     }
 }
 
-fn parse_version(value: &str) -> Vec<u64> {
-    value
-        .trim()
-        .trim_start_matches('v')
-        .split('.')
-        .map(|part| {
-            part.split('-')
-                .next()
-                .unwrap_or("0")
-                .parse::<u64>()
-                .unwrap_or(0)
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedVersion {
+    core: [u64; 3],
+    prerelease: Option<Vec<VersionIdentifier>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VersionIdentifier {
+    Numeric(String),
+    Text(String),
+}
+
+fn valid_identifiers(value: &str, reject_numeric_leading_zero: bool) -> bool {
+    !value.is_empty()
+        && value.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+                && !(reject_numeric_leading_zero
+                    && part.len() > 1
+                    && part.starts_with('0')
+                    && part.chars().all(|character| character.is_ascii_digit()))
         })
-        .collect()
+}
+
+fn parse_version(value: &str) -> Option<ParsedVersion> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('v')
+        .or_else(|| value.strip_prefix('V'))
+        .unwrap_or(value);
+    let (without_build, build) = value
+        .split_once('+')
+        .map(|(version, metadata)| (version, Some(metadata)))
+        .unwrap_or((value, None));
+    if build.is_some_and(|metadata| !valid_identifiers(metadata, false)) {
+        return None;
+    }
+
+    let (core, prerelease) = without_build
+        .split_once('-')
+        .map(|(version, prerelease)| (version, Some(prerelease)))
+        .unwrap_or((without_build, None));
+    let mut components = core.split('.');
+    let mut parsed_core = [0; 3];
+    for component in &mut parsed_core {
+        let value = components.next()?;
+        if value.is_empty()
+            || !value.chars().all(|character| character.is_ascii_digit())
+            || (value.len() > 1 && value.starts_with('0'))
+        {
+            return None;
+        }
+        *component = value.parse().ok()?;
+    }
+    if components.next().is_some() {
+        return None;
+    }
+
+    let prerelease = match prerelease {
+        None => None,
+        Some(value) if valid_identifiers(value, true) => Some(
+            value
+                .split('.')
+                .map(|identifier| {
+                    if identifier
+                        .chars()
+                        .all(|character| character.is_ascii_digit())
+                    {
+                        VersionIdentifier::Numeric(identifier.to_string())
+                    } else {
+                        VersionIdentifier::Text(identifier.to_string())
+                    }
+                })
+                .collect(),
+        ),
+        Some(_) => return None,
+    };
+
+    Some(ParsedVersion {
+        core: parsed_core,
+        prerelease,
+    })
+}
+
+fn prerelease_is_newer(
+    latest: Option<&[VersionIdentifier]>,
+    current: Option<&[VersionIdentifier]>,
+) -> bool {
+    use std::cmp::Ordering;
+
+    match (latest, current) {
+        (None, Some(_)) => true,
+        (Some(_), None) | (None, None) => false,
+        (Some(latest), Some(current)) => {
+            for (left, right) in latest.iter().zip(current) {
+                let ordering = match (left, right) {
+                    (VersionIdentifier::Numeric(left), VersionIdentifier::Numeric(right)) => {
+                        left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+                    }
+                    (VersionIdentifier::Numeric(_), VersionIdentifier::Text(_)) => Ordering::Less,
+                    (VersionIdentifier::Text(_), VersionIdentifier::Numeric(_)) => {
+                        Ordering::Greater
+                    }
+                    (VersionIdentifier::Text(left), VersionIdentifier::Text(right)) => {
+                        left.cmp(right)
+                    }
+                };
+                if ordering != Ordering::Equal {
+                    return ordering == Ordering::Greater;
+                }
+            }
+            latest.len() > current.len()
+        }
+    }
 }
 
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    let latest = parse_version(latest);
-    let current = parse_version(current);
-    for index in 0..latest.len().max(current.len()) {
-        let left = latest.get(index).copied().unwrap_or(0);
-        let right = current.get(index).copied().unwrap_or(0);
-        if left != right {
-            return left > right;
+    use std::cmp::Ordering;
+
+    let (Some(latest), Some(current)) = (parse_version(latest), parse_version(current)) else {
+        return false;
+    };
+    match latest.core.cmp(&current.core) {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => {
+            prerelease_is_newer(latest.prerelease.as_deref(), current.prerelease.as_deref())
         }
     }
-    false
 }
 
 fn asset_for<'a>(release: &'a Release, triple: &str) -> Option<&'a Asset> {
@@ -138,31 +248,237 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn find_file(root: &Path, name: &str) -> Option<PathBuf> {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(dir).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.file_name().and_then(|value| value.to_str()) == Some(name) {
-                return Some(path);
+fn safe_archive_path(path: &Path) -> Result<PathBuf> {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(anyhow!(
+                    "unsafe path in release archive: {}",
+                    path.display()
+                ));
             }
         }
     }
-    None
+    if normalized.as_os_str().is_empty() {
+        return Err(anyhow!("empty path in release archive"));
+    }
+    Ok(normalized)
+}
+
+fn unpack_release_archive<R: Read>(reader: R, destination: &Path) -> Result<()> {
+    let mut archive = Archive::new(GzDecoder::new(reader));
+    let entries = archive.entries().context("read release archive")?;
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let mut entry = entry.context("read release archive entry")?;
+        let path = entry
+            .path()
+            .context("read path from release archive")?
+            .into_owned();
+        let normalized = safe_archive_path(&path)?;
+        if !seen.insert(normalized.clone()) {
+            return Err(anyhow!(
+                "duplicate path in release archive: {}",
+                normalized.display()
+            ));
+        }
+
+        let entry_type = entry.header().entry_type();
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            return Err(anyhow!(
+                "unsupported link or special entry in release archive: {}",
+                normalized.display()
+            ));
+        }
+        if !entry
+            .unpack_in(destination)
+            .with_context(|| format!("extract {} from release archive", normalized.display()))?
+        {
+            return Err(anyhow!(
+                "refused to extract unsafe path from release archive: {}",
+                normalized.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn find_file(root: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let mut stack = vec![root.to_path_buf()];
+    let mut found = None;
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read staged directory {}", dir.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if file_type.is_symlink() {
+                return Err(anyhow!(
+                    "unexpected symlink in staged update: {}",
+                    path.display()
+                ));
+            } else if file_type.is_file() && entry.file_name().to_str() == Some(name) {
+                if found.replace(path).is_some() {
+                    return Err(anyhow!("multiple {name} files in release archive"));
+                }
+            } else if !file_type.is_file() {
+                return Err(anyhow!(
+                    "unexpected special file in staged update: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(found)
+}
+
+static STAGING_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn stage_copy(source: &Path, target: &Path) -> Result<PathBuf> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .ok_or_else(|| anyhow!("target has no file name: {}", target.display()))?;
+    let mut input =
+        std::fs::File::open(source).with_context(|| format!("open {}", source.display()))?;
+    let (temp, mut output) = loop {
+        let sequence = STAGING_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut temp_name = name.to_os_string();
+        temp_name.push(format!(".dcode-new-{}-{sequence}", std::process::id()));
+        let candidate = parent.join(temp_name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("create staging file beside {}", target.display()))
+            }
+        }
+    };
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("copy {}", source.display()));
+    }
+    if let Err(error) = output.flush() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error).context("flush staged update");
+    }
+    drop(output);
+    Ok(temp)
 }
 
 fn replace_file(source: &Path, target: &Path) -> Result<()> {
-    let temp = target.with_extension(format!("dcode-new-{}", std::process::id()));
-    std::fs::copy(source, &temp).with_context(|| format!("copy {}", source.display()))?;
+    let temp = stage_copy(source, target)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
     }
     std::fs::rename(&temp, target).with_context(|| format!("replace {}", target.display()))?;
+    Ok(())
+}
+
+/// Prepare every replacement before touching installed files, then commit both
+/// paths as one best-effort transaction. Backups remain available until every
+/// staged binary has been moved into place.
+fn replace_files_transactionally(files: &[(&Path, &Path)]) -> Result<()> {
+    replace_files_transactionally_with(files, |from: &Path, to: &Path| std::fs::rename(from, to))
+}
+
+fn replace_files_transactionally_with<F>(files: &[(&Path, &Path)], mut rename: F) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let mut staged = Vec::new();
+    for (source, target) in files {
+        let temp = match stage_copy(source, target) {
+            Ok(temp) => temp,
+            Err(error) => {
+                for path in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error);
+            }
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(error) =
+                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+            {
+                let _ = std::fs::remove_file(&temp);
+                for path in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error).context("set staged binary permissions");
+            }
+        }
+        staged.push(temp);
+    }
+
+    let backups: Vec<PathBuf> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (_, target))| {
+            target.with_extension(format!("dcode-backup-{}-{index}", std::process::id()))
+        })
+        .collect();
+    let mut backed_up = 0usize;
+    for ((_, target), backup) in files.iter().zip(&backups) {
+        if target.exists() {
+            if let Err(error) = rename(target, backup) {
+                for index in (0..backed_up).rev() {
+                    let _ = rename(&backups[index], files[index].1);
+                }
+                for path in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error).with_context(|| format!("backup {}", target.display()));
+            }
+        }
+        backed_up += 1;
+    }
+
+    for (index, ((_, target), temp)) in files.iter().zip(&staged).enumerate() {
+        if let Err(error) = rename(temp, target) {
+            // Remove any newly installed versions before restoring all originals.
+            for (_, installed_target) in files.iter().take(index) {
+                let _ = std::fs::remove_file(installed_target);
+            }
+            let mut rollback_error = None;
+            for backup_index in (0..backed_up).rev() {
+                if files[backup_index].1.exists() {
+                    let _ = std::fs::remove_file(files[backup_index].1);
+                }
+                if backups[backup_index].exists() {
+                    if let Err(rollback) = rename(&backups[backup_index], files[backup_index].1) {
+                        rollback_error = Some(rollback);
+                    }
+                }
+            }
+            for path in staged.iter().skip(index) {
+                let _ = std::fs::remove_file(path);
+            }
+            let failure = anyhow!("install {}: {error}", target.display());
+            return match rollback_error {
+                Some(rollback) => Err(failure.context(format!("rollback also failed: {rollback}"))),
+                None => Err(failure),
+            };
+        }
+    }
+    for backup in backups {
+        let _ = std::fs::remove_file(backup);
+    }
     Ok(())
 }
 
@@ -209,27 +525,16 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
         ));
     }
 
-    let stage = std::env::temp_dir().join(format!("dcode-update-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(&stage)?;
-    let archive = stage.join(&asset.name);
-    std::fs::write(&archive, &bytes)?;
-    let status = Command::new("tar")
-        .args([
-            "-xzf",
-            &archive.to_string_lossy(),
-            "-C",
-            &stage.to_string_lossy(),
-        ])
-        .status()
-        .context("run tar")?;
-    if !status.success() {
-        return Err(anyhow!("tar failed with {status}"));
-    }
+    let stage = tempfile::Builder::new()
+        .prefix("dcode-update-")
+        .tempdir()
+        .context("create private update staging directory")?;
+    let stage_path = stage.path();
+    unpack_release_archive(bytes.as_ref(), stage_path)?;
 
-    let new_binary =
-        find_file(&stage, "dcode").ok_or_else(|| anyhow!("dcode binary missing in archive"))?;
-    let new_daemon = find_file(&stage, "dcode-daemon");
+    let new_binary = find_file(stage_path, "dcode")?
+        .ok_or_else(|| anyhow!("dcode binary missing in archive"))?;
+    let new_daemon = find_file(stage_path, "dcode-daemon")?;
     let version = Command::new(&new_binary)
         .arg("--version")
         .output()
@@ -245,16 +550,15 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
     let parent = current
         .parent()
         .ok_or_else(|| anyhow!("current binary has no parent"))?;
-    replace_file(&new_binary, &current)?;
     let daemon_target = parent.join("dcode-daemon");
     let daemon_installed = if let Some(daemon) = new_daemon {
         let target = daemon_target.canonicalize().unwrap_or(daemon_target);
-        replace_file(&daemon, &target)?;
+        replace_files_transactionally(&[(&new_binary, &current), (&daemon, &target)])?;
         Some(target.display().to_string())
     } else {
+        replace_file(&new_binary, &current)?;
         None
     };
-    let _ = std::fs::remove_dir_all(&stage);
     Ok(InstallReport {
         current: current_version().to_string(),
         installed: release.tag_name,
@@ -266,6 +570,172 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Cursor;
+
+    fn gzip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for (path, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, path, *contents)
+                .expect("append test archive entry");
+        }
+        builder
+            .into_inner()
+            .expect("finish test tar archive")
+            .finish()
+            .expect("finish test gzip archive")
+    }
+
+    fn gzip_archive_with_raw_paths(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for (path, contents) in entries {
+            let path_bytes = path.as_bytes();
+            assert!(
+                path_bytes.len() <= 100,
+                "test path must fit in a TAR header"
+            );
+            let mut header = tar::Header::new_gnu();
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.as_mut_bytes()[..path_bytes.len()].copy_from_slice(path_bytes);
+            header.set_cksum();
+            builder
+                .append(&header, *contents)
+                .expect("append raw test archive entry");
+        }
+        builder
+            .into_inner()
+            .expect("finish test tar archive")
+            .finish()
+            .expect("finish test gzip archive")
+    }
+
+    fn gzip_link(name: &str, target: &str, kind: tar::EntryType) -> Vec<u8> {
+        let encoder = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(0o777);
+        header.set_link_name(target).expect("set link target");
+        header.set_cksum();
+        builder
+            .append_data(&mut header, name, std::io::empty())
+            .expect("append test link entry");
+        builder
+            .into_inner()
+            .expect("finish test tar archive")
+            .finish()
+            .expect("finish test gzip archive")
+    }
+
+    #[test]
+    fn failed_second_binary_rename_restores_both_originals() {
+        let temp = tempfile::tempdir().unwrap();
+        let old_binary = temp.path().join("dcode");
+        let old_daemon = temp.path().join("dcode-daemon");
+        let new_binary = temp.path().join("new-dcode");
+        let new_daemon = temp.path().join("new-daemon");
+        std::fs::write(&old_binary, b"old dcode").unwrap();
+        std::fs::write(&old_daemon, b"old daemon").unwrap();
+        std::fs::write(&new_binary, b"new dcode").unwrap();
+        std::fs::write(&new_daemon, b"new daemon").unwrap();
+
+        let mut calls = 0;
+        let result = replace_files_transactionally_with(
+            &[(&new_binary, &old_binary), (&new_daemon, &old_daemon)],
+            |from, to| {
+                calls += 1;
+                if calls == 4 {
+                    return Err(std::io::Error::other(
+                        "injected second install rename failure",
+                    ));
+                }
+                std::fs::rename(from, to)
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(old_binary).unwrap(), b"old dcode");
+        assert_eq!(std::fs::read(old_daemon).unwrap(), b"old daemon");
+    }
+
+    #[test]
+    fn staging_copy_failure_leaves_both_originals_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let old_binary = temp.path().join("dcode");
+        let old_daemon = temp.path().join("dcode-daemon");
+        let new_binary = temp.path().join("new-dcode");
+        let missing_daemon = temp.path().join("missing-daemon");
+        std::fs::write(&old_binary, b"old dcode").unwrap();
+        std::fs::write(&old_daemon, b"old daemon").unwrap();
+        std::fs::write(&new_binary, b"new dcode").unwrap();
+
+        assert!(replace_files_transactionally(&[
+            (&new_binary, &old_binary),
+            (&missing_daemon, &old_daemon),
+        ])
+        .is_err());
+        assert_eq!(std::fs::read(old_binary).unwrap(), b"old dcode");
+        assert_eq!(std::fs::read(old_daemon).unwrap(), b"old daemon");
+    }
+
+    #[test]
+    fn replace_file_ignores_preexisting_deterministic_temp_symlink() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("new-binary");
+        let target = temp.path().join("dcode");
+        let outside = temp.path().join("outside");
+        std::fs::write(&source, b"new binary").unwrap();
+        std::fs::write(&target, b"old binary").unwrap();
+        std::fs::write(&outside, b"must stay unchanged").unwrap();
+        let legacy_temp = target.with_extension(format!("dcode-new-{}", std::process::id()));
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &legacy_temp).unwrap();
+            replace_file(&source, &target).unwrap();
+            assert_eq!(std::fs::read(&outside).unwrap(), b"must stay unchanged");
+            assert_eq!(std::fs::read(&legacy_temp).unwrap(), b"must stay unchanged");
+            assert_eq!(std::fs::read(&target).unwrap(), b"new binary");
+        }
+
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&legacy_temp, b"preexisting temp").unwrap();
+            replace_file(&source, &target).unwrap();
+            assert_eq!(std::fs::read(&legacy_temp).unwrap(), b"preexisting temp");
+            assert_eq!(std::fs::read(&outside).unwrap(), b"must stay unchanged");
+            assert_eq!(std::fs::read(&target).unwrap(), b"new binary");
+        }
+    }
+
+    #[test]
+    fn transactional_staging_ignores_preexisting_deterministic_temp_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("new-binary");
+        let target = temp.path().join("dcode");
+        let outside = temp.path().join("outside");
+        std::fs::write(&source, b"new binary").unwrap();
+        std::fs::write(&target, b"old binary").unwrap();
+        std::fs::write(&outside, b"must stay unchanged").unwrap();
+        let legacy_temp = target.with_extension(format!("dcode-new-{}-0", std::process::id()));
+        std::fs::write(&legacy_temp, b"preexisting temp").unwrap();
+
+        replace_files_transactionally(&[(&source, &target)]).unwrap();
+
+        assert_eq!(std::fs::read(&legacy_temp).unwrap(), b"preexisting temp");
+        assert_eq!(std::fs::read(&outside).unwrap(), b"must stay unchanged");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new binary");
+    }
 
     #[test]
     fn version_compare_handles_prefix_and_patch() {
@@ -273,6 +743,21 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.9", "0.2.0"));
+    }
+
+    #[test]
+    fn version_compare_obeys_prerelease_precedence() {
+        assert!(is_newer("v0.3.0", "v0.3.0-rc.1"));
+        assert!(!is_newer("v0.3.0-alpha.1", "v0.3.0"));
+        assert!(is_newer("v0.3.0-rc.10", "v0.3.0-rc.2"));
+        assert!(!is_newer("v0.3.0-rc.2", "v0.3.0-rc.10"));
+    }
+
+    #[test]
+    fn malformed_version_tags_are_not_treated_as_updates() {
+        assert!(!is_newer("v0.invalid.1", "v0.2.0"));
+        assert!(!is_newer("v0.03.0", "v0.2.0"));
+        assert!(!is_newer("v0.3.0-", "v0.2.0"));
     }
 
     #[test]
@@ -294,5 +779,83 @@ mod tests {
         let archive = asset_for(&release, "x86_64-unknown-linux-gnu").unwrap();
         assert!(archive.name.ends_with(".tar.gz"));
         assert!(checksum_for(&release, &archive.name).is_some());
+    }
+
+    #[test]
+    fn extracts_normal_release_files() {
+        let archive = gzip_archive(&[
+            ("dcode-v1/dcode", b"binary"),
+            ("dcode-v1/README.md", b"readme"),
+        ]);
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+
+        unpack_release_archive(Cursor::new(archive), &stage).unwrap();
+
+        assert_eq!(
+            std::fs::read(stage.join("dcode-v1/dcode")).unwrap(),
+            b"binary"
+        );
+        assert_eq!(
+            std::fs::read(stage.join("dcode-v1/README.md")).unwrap(),
+            b"readme"
+        );
+    }
+
+    #[test]
+    fn rejects_parent_and_absolute_archive_paths_without_writing_outside_stage() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+        let escaped = temp.path().join("escaped");
+        let absolute = temp.path().join("absolute-escaped");
+        let absolute_entry = absolute.to_str().unwrap();
+        let parent_archive = gzip_archive_with_raw_paths(&[("../escaped", b"parent traversal")]);
+        let absolute_archive = gzip_archive_with_raw_paths(&[(absolute_entry, b"absolute path")]);
+
+        for archive in [parent_archive, absolute_archive] {
+            assert!(unpack_release_archive(Cursor::new(archive), &stage).is_err());
+            assert!(!escaped.exists());
+            assert!(!absolute.exists());
+        }
+    }
+
+    #[test]
+    fn rejects_symlinks_hardlinks_and_duplicate_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+
+        let symlink = gzip_link("dcode", "../../outside", tar::EntryType::Symlink);
+        let hardlink = gzip_link("dcode", "../../outside", tar::EntryType::Link);
+        let duplicate = gzip_archive(&[("root/dcode", b"first"), ("root/dcode", b"second")]);
+        for archive in [symlink, hardlink, duplicate] {
+            assert!(unpack_release_archive(Cursor::new(archive), &stage).is_err());
+            assert!(!stage.join("dcode").exists());
+        }
+    }
+
+    #[test]
+    fn file_search_rejects_duplicate_binaries_and_does_not_follow_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path().join("stage");
+        std::fs::create_dir_all(stage.join("a")).unwrap();
+        std::fs::create_dir_all(stage.join("b")).unwrap();
+        std::fs::write(stage.join("a/dcode"), b"one").unwrap();
+        std::fs::write(stage.join("b/dcode"), b"two").unwrap();
+        assert!(find_file(&stage, "dcode").is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = temp.path().join("outside");
+            std::fs::create_dir(&outside).unwrap();
+            std::fs::write(outside.join("dcode"), b"outside").unwrap();
+            std::fs::remove_dir_all(&stage).unwrap();
+            std::fs::create_dir(&stage).unwrap();
+            symlink(&outside, stage.join("linked")).unwrap();
+            assert!(find_file(&stage, "dcode").is_err());
+        }
     }
 }
