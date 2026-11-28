@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: "Include the exact command and output."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: dcode version
+      placeholder: "output of dcode --version"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: dcode doctor output
+      description: "Paste the JSON output."
+    validations:
+      required: false
