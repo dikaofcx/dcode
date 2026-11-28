@@ -1,0 +1,41 @@
+name: temporary verified transfer bb67579
+on:
+  push:
+    branches: [cue-transfer-bb67579]
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and fast-forward main
+        shell: bash
+        env:
+          TRANSFER_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=87214c2266038bea1d6fd3a6bad1d035a21b061e
+          target=bb675797d4bb32409057278a3b8ee5d77eb2d259
+          bundle="$RUNNER_TEMP/transfer.bundle"
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-bb67579.bundle" --output "$bundle"
+          echo "820bf282643a234d7f7b464187b5196888984b5e0733ecd7975a66c99208eb1d  $bundle" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/transfer-repo"
+          cd "$RUNNER_TEMP/transfer-repo"
+          git init --quiet
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$base" || { echo 'main changed; refusing transfer' >&2; exit 1; }
+          git bundle verify "$bundle"
+          git fetch --quiet "$bundle" HEAD:refs/heads/verified-transfer
+          test "$(git rev-parse refs/heads/verified-transfer)" = "$target"
+          test "$(git rev-parse refs/heads/verified-transfer^)" = "$base"
+          cat > "$RUNNER_TEMP/transfer-askpass" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' x-access-token ;;
+            *Password*) printf '%s\n' "$TRANSFER_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 700 "$RUNNER_TEMP/transfer-askpass"
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/main
