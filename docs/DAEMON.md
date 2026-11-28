@@ -57,7 +57,7 @@ While `stream:true` or `interactive_approval:true` is active, send a correlated 
 {"id":"c1","cancel":"p2"}
 ```
 
-The daemon acknowledges the request and later returns the terminal response for `p2`. Cancellation is cooperative: an in-flight model or tool operation may reach its next cancellation point before stopping, and completed side effects are not rolled back. A session runs one prompt at a time; additional prompt requests during a run receive a busy error rather than interleaving history. `ping`, matching approval decisions, and cancellation remain available during that run.
+The daemon acknowledges the request and later returns the terminal response for `p2`. Cancellation is cooperative: an in-flight model or tool operation may reach its next cancellation point before stopping, and completed side effects are not rolled back. Cancellation also propagates to active `delegate` and `parallel` child agents. An isolated delegate's worktree is preserved so any partial work remains recoverable. A session runs one prompt at a time; additional prompt requests during a run receive a busy error rather than interleaving history. `ping`, matching approval decisions, and cancellation remain available during that run.
 
 ## Sessions and safety
 

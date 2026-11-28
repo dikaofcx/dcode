@@ -84,6 +84,7 @@ pub struct Agent {
     plan: Option<String>,
     next_run_step_limit: Option<usize>,
     next_verify_runs: Option<usize>,
+    parent_cancel: Option<watch::Receiver<bool>>,
 }
 
 struct ParallelToolCall {
@@ -160,6 +161,7 @@ impl Agent {
             plan: None,
             next_run_step_limit: None,
             next_verify_runs: None,
+            parent_cancel: None,
         }
     }
 
@@ -611,10 +613,34 @@ impl Agent {
 
     pub fn run<'a>(&'a mut self, prompt: &'a str) -> impl Future<Output = Result<String>> + 'a {
         self.cancel.send_replace(false);
-        async move { self.run_inner(prompt).await }
+        async move {
+            let Some(mut parent_cancel) = self.parent_cancel.clone() else {
+                return self.run_inner(prompt).await;
+            };
+            if *parent_cancel.borrow() {
+                self.cancel.send_replace(true);
+                return self.run_inner(prompt).await;
+            }
+            let cancel = self.cancel.clone();
+            let mut run = Box::pin(self.run_inner(prompt));
+            tokio::select! {
+                biased;
+                changed = parent_cancel.changed() => {
+                    if changed.is_ok() && *parent_cancel.borrow() {
+                        cancel.send_replace(true);
+                    }
+                    run.await
+                }
+                result = &mut run => result,
+            }
+        }
     }
 
     async fn run_inner(&mut self, prompt: &str) -> Result<String> {
+        let mut cancel_rx = self.cancel.subscribe();
+        if *cancel_rx.borrow() {
+            return self.cancelled(prompt).await;
+        }
         self.last_prompt = prompt.to_string();
         let content = self.user_content(prompt);
         self.history
@@ -632,7 +658,6 @@ impl Agent {
             }
         }
         let mut last_text = String::new();
-        let mut cancel_rx = self.cancel.subscribe();
         let run_step_limit = self
             .next_run_step_limit
             .take()
@@ -917,7 +942,9 @@ impl Agent {
             protocol,
         ));
         let (tx, _rx) = mpsc::unbounded_channel();
-        Agent::new(child_config, transport, self.approver.clone(), tx)
+        let mut child = Agent::new(child_config, transport, self.approver.clone(), tx);
+        child.parent_cancel = Some(self.cancel.subscribe());
+        child
     }
 
     fn can_parallelize_tool_batch(&self, calls: &[ToolCall]) -> bool {
@@ -1781,6 +1808,43 @@ mod tests {
         }
     }
 
+    struct PendingTransport {
+        started: mpsc::UnboundedSender<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for PendingTransport {
+        async fn chat(
+            &self,
+            _messages: &[Value],
+            _tools: &[Value],
+            _events: &UnboundedSender<AgentEvent>,
+        ) -> Result<dcode_core::StreamResult> {
+            let _ = self.started.send(());
+            std::future::pending().await
+        }
+    }
+
+    struct GatedTransport {
+        started: mpsc::UnboundedSender<()>,
+        release: Arc<tokio::sync::Notify>,
+        result: dcode_core::StreamResult,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for GatedTransport {
+        async fn chat(
+            &self,
+            _messages: &[Value],
+            _tools: &[Value],
+            _events: &UnboundedSender<AgentEvent>,
+        ) -> Result<dcode_core::StreamResult> {
+            let _ = self.started.send(());
+            self.release.notified().await;
+            Ok(self.result.clone())
+        }
+    }
+
     #[tokio::test]
     async fn parallel_children_run_concurrently_and_keep_input_order() {
         let barrier = Arc::new(tokio::sync::Barrier::new(3));
@@ -1825,6 +1889,7 @@ mod tests {
 
         let child = parent.child_agent_at(root, true);
         assert!(!child.config.auto_approve);
+        assert!(child.parent_cancel.is_some());
         assert!(child.config.is_denied("write_file"));
         assert!(child.config.is_denied("run_command"));
         assert!(child.config.is_denied("mcp_call"));
@@ -1970,6 +2035,145 @@ mod tests {
         let future = agent.run("cancel immediately");
         cancel.send_replace(true);
         assert_eq!(future.await.unwrap(), "cancelled by user");
+    }
+
+    #[tokio::test]
+    async fn parent_cancellation_propagates_to_all_child_agents() {
+        let mut config = Config::default();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let parent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let (started, mut starts) = mpsc::unbounded_channel();
+        let children = (0..2)
+            .map(|_| {
+                let mut child = parent.child_agent();
+                child.transport = Box::new(PendingTransport {
+                    started: started.clone(),
+                });
+                child
+            })
+            .collect::<Vec<_>>();
+        let running = tokio::spawn(async move {
+            let mut children = children;
+            let futures = children
+                .iter_mut()
+                .map(|child| child.run("wait for cancellation"));
+            run_concurrently(futures).await
+        });
+
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(1), starts.recv())
+                .await
+                .expect("each child should start")
+                .expect("child transport should remain connected");
+        }
+        parent.cancel();
+
+        let results = tokio::time::timeout(Duration::from_secs(1), running)
+            .await
+            .expect("parent cancellation should stop every child")
+            .expect("child task should not panic");
+        assert_eq!(
+            results.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
+            vec!["cancelled by user"; 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn already_cancelled_parent_does_not_start_child_transport() {
+        let mut config = Config::default();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let parent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        parent.cancel();
+        let (started, mut starts) = mpsc::unbounded_channel();
+        let mut child = parent.child_agent();
+        child.config.plan_mode = true;
+        child.transport = Box::new(PendingTransport { started });
+
+        assert_eq!(
+            child.run("do not start").await.unwrap(),
+            "cancelled by user"
+        );
+        assert!(starts.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn parent_cancellation_wins_when_child_response_and_write_are_ready() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_cancel_race_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let parent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let (started, mut starts) = mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut child = parent.child_agent_at(root.clone(), true);
+        child.transport = Box::new(GatedTransport {
+            started,
+            release: release.clone(),
+            result: dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-after-cancel".into(),
+                    name: "write_file".into(),
+                    arguments: json!({
+                        "path": "must-not-exist.txt",
+                        "content": "cancel should win"
+                    })
+                    .to_string(),
+                }],
+                ..Default::default()
+            },
+        });
+        let running = tokio::spawn(async move { child.run("wait for a response").await });
+
+        tokio::time::timeout(Duration::from_secs(1), starts.recv())
+            .await
+            .expect("child should reach its model request")
+            .expect("child transport should remain connected");
+        parent.cancel();
+        release.notify_one();
+
+        let result = tokio::time::timeout(Duration::from_secs(1), running)
+            .await
+            .expect("parent cancellation should finish the child")
+            .expect("child task should not panic")
+            .unwrap();
+        assert_eq!(result, "cancelled by user");
+        assert!(!root.join("must-not-exist.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

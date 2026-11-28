@@ -62,10 +62,10 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 
 | Area | What you get |
 |---|---|
-| Agent loop | streaming, retry with backoff, loop detection, cancellation; independent local reads in one tool batch run concurrently (max 8) |
+| Agent loop | streaming, retry with backoff, loop detection, cooperative cancellation propagated to child agents; independent local reads in one tool batch run concurrently (max 8) |
 | Context | model summarization, tool-output trimming, `/compact`, `/context` |
 | Planning | `--plan` and `/plan <task>` before execution |
-| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree and inherit policy, approvals and hooks |
+| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and stop when the parent is cancelled |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
 | Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; `/verify` caps a run at 3 check/test calls and 8 model steps |
 | Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed |
