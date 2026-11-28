@@ -412,10 +412,10 @@ pub fn restore(workspace: &Path, id: &str) -> Result<RestoreReport> {
     }
     let mut safety = Turn::new(workspace, &format!("before rewind {}", manifest.id));
     for (entry, (full, _)) in manifest.files.iter().zip(&validated) {
-        let meta = fs::symlink_metadata(&full);
+        let meta = fs::symlink_metadata(full);
         let existed = meta.is_ok();
         let before = if existed && !meta?.file_type().is_symlink() {
-            fs::read(&full).ok()
+            fs::read(full).ok()
         } else {
             None
         };
@@ -580,7 +580,7 @@ mod tests {
         let checkpoint = turn.dir.clone();
         drop(turn);
         fs::remove_file(checkpoint.join("000.bin")).unwrap();
-        symlink(&outside.join("missing"), checkpoint.join("000.bin")).unwrap();
+        symlink(outside.join("missing"), checkpoint.join("000.bin")).unwrap();
         assert!(restore(&dir, &id).is_err());
 
         let dir = scratch();

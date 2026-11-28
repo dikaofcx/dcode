@@ -376,9 +376,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for worker in workers {
-            assert_eq!(worker.join().unwrap().1, true);
+            assert!(worker.join().unwrap().1);
         }
-        assert_eq!(append_project_memory(&root, "fact 3").unwrap().1, false);
+        assert!(!append_project_memory(&root, "fact 3").unwrap().1);
         let memory = std::fs::read_to_string(root.join(".dcode/memory.md")).unwrap();
         assert_eq!(memory.lines().count(), 8);
         for index in 0..8 {
