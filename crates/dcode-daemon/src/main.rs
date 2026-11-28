@@ -206,6 +206,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_prompt<W>(
     session: &mut Session,
     prompt: &str,

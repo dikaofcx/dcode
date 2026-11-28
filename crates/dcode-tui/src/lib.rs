@@ -328,7 +328,7 @@ fn view(app: &mut App, frame: &mut ratatui::Frame) {
     let text_width = transcript_area.width.saturating_sub(2).max(1) as usize;
     let total_rows: usize = lines
         .iter()
-        .map(|line| (line.width().max(1) + text_width - 1) / text_width)
+        .map(|line| line.width().max(1).div_ceil(text_width))
         .sum();
     let scroll = scroll_offset(total_rows, transcript_area.height, app.scroll);
     let body = Paragraph::new(lines)

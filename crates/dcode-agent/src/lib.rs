@@ -2038,6 +2038,8 @@ fn compact_args(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
+
     use super::*;
     use dcode_client::ScriptedTransport;
     use dcode_core::AutoApprover;
