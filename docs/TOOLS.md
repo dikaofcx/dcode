@@ -20,6 +20,19 @@ are workspace-confined unless explicitly networked.
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
 
+## Isolated delegate results
+
+After `delegate` returns an isolated worktree and branch, review its summary and
+diff first. The parent can then call
+`git_worktree(action="adopt", branch="dcode/agent-<id>")` to apply the
+complete delegate diff to the parent index. Adoption is destructive and follows
+the normal approval policy. It only accepts recorded DCode delegate worktrees,
+requires the parent source tree to be otherwise clean (generated DCode worktree
+records are ignored) and its `HEAD` to match the recorded base, stages the
+result without committing, and leaves the child worktree in place for
+inspection or cleanup. If the parent has advanced, adoption refuses;
+review the branches and re-delegate from the current base instead.
+
 ## Safe batching and verification
 
 Independent built-in local reads (`read_file`, `read_many`, `list_files`, `search`,

@@ -1,6 +1,8 @@
 /target
 /.dcode/sessions/
 /.dcode/batches/
+/.dcode/worktrees/
+/.dcode/delegates/
 /.dcode/export.md
 /.dcode/checkpoints/
 /.dcode/index.json

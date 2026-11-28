@@ -303,8 +303,8 @@ impl ToolRegistry {
             ),
             tool(
                 "git_worktree",
-                "Create, list, or remove git worktrees for isolated parallel work.",
-                json!({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "path": {"type": "string"}, "branch": {"type": "string"}}),
+                "Create, list, or remove worktrees; adopt a reviewed DCode delegate branch into the parent as staged changes, without committing.",
+                json!({"action": {"type": "string", "enum": ["add", "list", "remove", "adopt"]}, "path": {"type": "string"}, "branch": {"type": "string"}}),
                 &["action"],
             ),
             tool(
@@ -767,6 +767,7 @@ impl ToolRegistry {
                         let path = path.to_string_lossy().to_string();
                         self.git(&["worktree", "remove", &path, "--force"]).await
                     }
+                    "adopt" => self.adopt_worktree(str_arg(args, "branch")?).await,
                     other => Err(anyhow!("unknown worktree action: {other}")),
                 }
             }
@@ -1200,6 +1201,181 @@ impl ToolRegistry {
         Ok(cap(s.trim(), 4000).to_string())
     }
 
+    async fn checked_git_at(&self, cwd: &Path, args: Vec<String>) -> Result<String> {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(cwd)
+            .output()
+            .await?;
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            return Err(anyhow!("git {}: {}", args.join(" "), text.trim()));
+        }
+        Ok(text.trim().to_string())
+    }
+
+    async fn adopt_worktree(&self, branch: &str) -> Result<String> {
+        let id = branch
+            .strip_prefix("dcode/agent-")
+            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| anyhow!("only DCode delegate branches can be adopted"))?;
+        let workspace = self.workspace.canonicalize()?;
+        let repo_root = PathBuf::from(
+            self.checked_git_at(
+                &workspace,
+                vec!["rev-parse".into(), "--show-toplevel".into()],
+            )
+            .await?,
+        )
+        .canonicalize()?;
+        let worktrees_dir = repo_root.join(".dcode").join("worktrees");
+        let worktrees_dir = worktrees_dir.canonicalize()?;
+        if !worktrees_dir.starts_with(&repo_root) || workspace.starts_with(&worktrees_dir) {
+            return Err(anyhow!("adoption must run from the parent worktree"));
+        }
+        let metadata_dir = repo_root.join(".dcode").join("delegates").canonicalize()?;
+        if !metadata_dir.starts_with(&repo_root) {
+            return Err(anyhow!("delegate metadata path escapes the repository"));
+        }
+        let metadata_path = metadata_dir.join(format!("{id}.json"));
+        let metadata_path = metadata_path.canonicalize()?;
+        if metadata_path.parent() != Some(metadata_dir.as_path()) {
+            return Err(anyhow!("delegate metadata path is invalid"));
+        }
+        let metadata: Value = serde_json::from_slice(&tokio::fs::read(&metadata_path).await?)?;
+        if metadata.get("version").and_then(Value::as_u64) != Some(1)
+            || metadata.get("branch").and_then(Value::as_str) != Some(branch)
+            || metadata.get("worktree").and_then(Value::as_str)
+                != Some(format!(".dcode/worktrees/{id}").as_str())
+        {
+            return Err(anyhow!(
+                "delegate metadata does not match the requested branch"
+            ));
+        }
+        let base = metadata
+            .get("base")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("delegate metadata has no base commit"))?;
+        if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(anyhow!("delegate metadata has an invalid base commit"));
+        }
+        let worktree = worktrees_dir.join(id).canonicalize()?;
+        if !worktree.starts_with(&worktrees_dir) {
+            return Err(anyhow!(
+                "delegate worktree path escapes its managed directory"
+            ));
+        }
+        let parent_head = self
+            .checked_git_at(&workspace, vec!["rev-parse".into(), "HEAD".into()])
+            .await?;
+        if parent_head != base {
+            return Err(anyhow!(
+                "parent HEAD changed since delegation (expected {base}, found {parent_head}); review or recreate the delegate"
+            ));
+        }
+        let parent_status = self
+            .checked_git_at(
+                &workspace,
+                vec![
+                    "status".into(),
+                    "--porcelain=v1".into(),
+                    "--untracked-files=all".into(),
+                ],
+            )
+            .await?;
+        if parent_status
+            .lines()
+            .any(|line| !is_delegate_artifact_status(line))
+        {
+            return Err(anyhow!("parent worktree must be clean before adoption"));
+        }
+        let worktree_list = self
+            .checked_git_at(
+                &workspace,
+                vec!["worktree".into(), "list".into(), "--porcelain".into()],
+            )
+            .await?;
+        let expected_path = format!("worktree {}", worktree.display());
+        let registered = worktree_list.split("\n\n").any(|block| {
+            block.lines().any(|line| line == expected_path)
+                && block
+                    .lines()
+                    .any(|line| line == format!("branch refs/heads/{branch}"))
+        });
+        if !registered {
+            return Err(anyhow!(
+                "branch is not checked out in its recorded DCode worktree"
+            ));
+        }
+        let actual_branch = self
+            .checked_git_at(
+                &worktree,
+                vec![
+                    "symbolic-ref".into(),
+                    "--quiet".into(),
+                    "--short".into(),
+                    "HEAD".into(),
+                ],
+            )
+            .await?;
+        if actual_branch != branch {
+            return Err(anyhow!(
+                "delegate worktree is checked out on a different branch"
+            ));
+        }
+        self.checked_git_at(
+            &worktree,
+            vec![
+                "merge-base".into(),
+                "--is-ancestor".into(),
+                base.into(),
+                "HEAD".into(),
+            ],
+        )
+        .await?;
+        self.checked_git_at(&worktree, vec!["add".into(), "-A".into()])
+            .await?;
+        let patch = self
+            .checked_git_at_bytes(
+                &worktree,
+                vec![
+                    "diff".into(),
+                    "--binary".into(),
+                    "--full-index".into(),
+                    base.into(),
+                ],
+            )
+            .await?;
+        if patch.is_empty() {
+            return Ok("delegate has no changes to adopt; parent is unchanged".into());
+        }
+        let stat = self
+            .git_stdin(&["apply", "--stat", "--binary", "-"], &patch)
+            .await?;
+        self.git_stdin(&["apply", "--index", "--binary", "-"], &patch)
+            .await?;
+        Ok(format!(
+            "adopted and staged delegate changes (not committed); review with git diff --cached. Worktree retained.\n{stat}"
+        ))
+    }
+
+    async fn checked_git_at_bytes(&self, cwd: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(cwd)
+            .output()
+            .await?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(out.stdout)
+    }
+
     /// Write via temp file + rename: a crash mid-write cannot truncate the target.
     async fn atomic_write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.ensure_parent(path).await?;
@@ -1244,6 +1420,22 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+fn is_delegate_artifact_status(line: &str) -> bool {
+    let Some(path) = line.strip_prefix("?? ") else {
+        return false;
+    };
+    let metadata_id = path
+        .strip_prefix(".dcode/delegates/")
+        .and_then(|name| name.strip_suffix(".json"));
+    let worktree_id = path
+        .strip_prefix(".dcode/worktrees/")
+        .map(|name| name.strip_suffix('/').unwrap_or(name));
+    [metadata_id, worktree_id]
+        .into_iter()
+        .flatten()
+        .any(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: usize) {
@@ -1436,6 +1628,15 @@ mod tests {
 
         let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
         assert_eq!(registry.risk(&first), Risk::Destructive);
+    }
+
+    #[test]
+    fn only_numeric_delegate_artifacts_are_ignored_for_parent_cleanliness() {
+        assert!(is_delegate_artifact_status("?? .dcode/worktrees/123/"));
+        assert!(is_delegate_artifact_status("?? .dcode/delegates/123.json"));
+        assert!(!is_delegate_artifact_status("?? .dcode/worktrees/notes/"));
+        assert!(!is_delegate_artifact_status("?? README.md"));
+        assert!(!is_delegate_artifact_status(" M source.rs"));
     }
 
     #[test]
@@ -1718,6 +1919,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn managed_delegate_fixture() -> (PathBuf, PathBuf, String, String) {
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string();
+        let root = std::env::temp_dir().join(format!("dcode_adopt_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("source.txt"), "base\n").unwrap();
+        std::fs::write(root.join("obsolete.txt"), "remove me\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "initial"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let base = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        let branch = format!("dcode/agent-{id}");
+        let worktree = root.join(".dcode").join("worktrees").join(&id);
+        assert!(std::process::Command::new("git")
+            .args([
+                "worktree",
+                "add",
+                "-q",
+                &worktree.to_string_lossy(),
+                "-b",
+                &branch
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let metadata_dir = root.join(".dcode").join("delegates");
+        std::fs::create_dir_all(&metadata_dir).unwrap();
+        std::fs::write(
+            metadata_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "branch": branch,
+                "worktree": format!(".dcode/worktrees/{id}"),
+                "base": base,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        (root, worktree, branch, base)
+    }
+
     #[tokio::test]
     async fn worktree_add_list_remove() {
         let root = std::env::temp_dir().join(format!("dcode_wt_{}", std::process::id()));
@@ -1774,6 +2051,140 @@ mod tests {
             .await
             .unwrap();
         assert!(!root.join(".dcode/wt/f").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn adopt_delegate_stages_complete_diff_without_committing() {
+        let (root, worktree, branch, base) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(worktree.join("new.txt"), "new file\n").unwrap();
+        std::fs::write(worktree.join("binary.bin"), [0, 1, 127, 128, 255]).unwrap();
+        std::fs::remove_file(worktree.join("obsolete.txt")).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let result = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap();
+        assert!(result.contains("not committed"), "{result}");
+        assert!(result.contains("source.txt"), "{result}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "delegate edit\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("new.txt")).unwrap(),
+            "new file\n"
+        );
+        assert_eq!(
+            std::fs::read(root.join("binary.bin")).unwrap(),
+            [0, 1, 127, 128, 255]
+        );
+        assert!(!root.join("obsolete.txt").exists());
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), base);
+        assert!(worktree.exists(), "adoption must retain the child worktree");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn adopt_delegate_refuses_dirty_parent_and_stale_base() {
+        let (root, worktree, branch, _) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(root.join("local.txt"), "keep local\n").unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("parent worktree must be clean"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "base\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (root, worktree, branch, _) = managed_delegate_fixture();
+        std::fs::write(worktree.join("source.txt"), "delegate edit\n").unwrap();
+        std::fs::write(root.join("later.txt"), "parent advanced\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "later.txt"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "parent advanced"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": branch}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("parent HEAD changed since delegation"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("source.txt")).unwrap(),
+            "base\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn adopt_delegate_rejects_unmanaged_branch_name() {
+        let (root, _worktree, _branch, _) = managed_delegate_fixture();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let error = registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "adopt", "branch": "main"}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("only DCode delegate branches"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

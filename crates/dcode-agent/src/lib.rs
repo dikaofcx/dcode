@@ -1118,7 +1118,7 @@ impl Agent {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                let (path, branch) = match create_worktree(&self.config.workspace) {
+                let (path, branch, base) = match create_worktree(&self.config.workspace) {
                     Ok(value) => value,
                     Err(e) => return (format!("worktree failed: {e}"), false),
                 };
@@ -1132,9 +1132,10 @@ impl Agent {
                 };
                 return (
                     format!(
-                        "worktree: {}\nbranch: {}\nresult: {}\n{}",
+                        "worktree: {}\nbranch: {}\nbase: {}\nresult: {}\n{}\nAfter reviewing the diff, the parent may adopt these changes with git_worktree action=adopt and this branch.",
                         path.display(),
                         branch,
+                        base,
                         summary,
                         diff
                     ),
@@ -1668,13 +1669,32 @@ fn load_skills(workspace: &Path) -> Vec<(String, String)> {
     skills
 }
 
-fn create_worktree(root: &Path) -> Result<(PathBuf, String)> {
+fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
+    let repo_root = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(root)
+        .output()?;
+    if !repo_root.status.success() {
+        return Err(anyhow!("not inside a git worktree"));
+    }
+    let repo_root =
+        PathBuf::from(String::from_utf8_lossy(&repo_root.stdout).trim()).canonicalize()?;
+    let base = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()?;
+    if !base.status.success() {
+        return Err(anyhow!("cannot determine the parent base commit"));
+    }
+    let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
+    let worktrees_dir = ensure_managed_dir(&repo_root, &[".dcode", "worktrees"])?;
+    let metadata_dir = ensure_managed_dir(&repo_root, &[".dcode", "delegates"])?;
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().to_string())
+        .map(|d| d.as_nanos().to_string())
         .unwrap_or_else(|_| "0".into());
     let branch = format!("dcode/agent-{id}");
-    let path = root.join(".dcode").join("worktrees").join(&id);
+    let path = worktrees_dir.join(&id);
     let out = std::process::Command::new("git")
         .args(["worktree", "add", &path.to_string_lossy(), "-b", &branch])
         .current_dir(root)
@@ -1682,7 +1702,74 @@ fn create_worktree(root: &Path) -> Result<(PathBuf, String)> {
     if !out.status.success() {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok((path, branch))
+    let metadata_path = metadata_dir.join(format!("{id}.json"));
+    let metadata = serde_json::json!({
+        "version": 1,
+        "branch": branch,
+        "worktree": format!(".dcode/worktrees/{id}"),
+        "base": base,
+    });
+    let write_metadata = (|| -> Result<()> {
+        if ensure_managed_dir(&repo_root, &[".dcode", "delegates"])? != metadata_dir {
+            return Err(anyhow!(
+                "delegate metadata directory changed during creation"
+            ));
+        }
+        let temp = metadata_path.with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::write(&temp, serde_json::to_vec(&metadata)?)?;
+        std::fs::rename(&temp, &metadata_path)?;
+        Ok(())
+    })();
+    if let Err(error) = write_metadata {
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force", &path.to_string_lossy()])
+            .current_dir(root)
+            .status();
+        let _ = std::process::Command::new("git")
+            .args(["branch", "-D", &branch])
+            .current_dir(root)
+            .status();
+        return Err(error);
+    }
+    Ok((path, branch, base))
+}
+
+fn ensure_managed_dir(root: &Path, parts: &[&str]) -> Result<PathBuf> {
+    let mut path = root.to_path_buf();
+    for part in parts {
+        if part.is_empty()
+            || Path::new(part).components().count() != 1
+            || *part == "."
+            || *part == ".."
+        {
+            return Err(anyhow!("invalid managed directory component"));
+        }
+        path.push(part);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let metadata = std::fs::symlink_metadata(&path)?;
+        let canonical = path.canonicalize()?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || canonical != path
+            || !canonical.starts_with(root)
+        {
+            return Err(anyhow!(
+                "managed DCode directory must be a real directory inside the repository: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
 }
 
 fn worktree_diff(path: &Path) -> String {
@@ -2497,6 +2584,79 @@ mod tests {
         assert!(long.chars().count() <= 81);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn create_worktree_rejects_symlinked_control_directories() {
+        use std::os::unix::fs::symlink;
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_agent_symlink_{id}"));
+        let external = std::env::temp_dir().join(format!("dcode_agent_outside_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("f"), "base").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "f"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "init"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+
+        let dcode = root.join(".dcode");
+        std::fs::create_dir_all(&dcode).unwrap();
+        let external_worktrees = external.join("worktrees");
+        std::fs::create_dir(&external_worktrees).unwrap();
+        symlink(&external_worktrees, dcode.join("worktrees")).unwrap();
+        std::fs::create_dir(dcode.join("delegates")).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external_worktrees)
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::fs::remove_file(dcode.join("worktrees")).unwrap();
+        std::fs::create_dir(dcode.join("worktrees")).unwrap();
+        std::fs::remove_dir(dcode.join("delegates")).unwrap();
+        let external_metadata = external.join("delegates");
+        std::fs::create_dir(&external_metadata).unwrap();
+        symlink(&external_metadata, dcode.join("delegates")).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external_metadata)
+            .unwrap()
+            .next()
+            .is_none());
+
+        std::fs::remove_file(dcode.join("delegates")).unwrap();
+        std::fs::remove_dir_all(&dcode).unwrap();
+        std::fs::remove_dir_all(&external_worktrees).unwrap();
+        std::fs::remove_dir_all(&external_metadata).unwrap();
+        symlink(&external, &dcode).unwrap();
+        assert!(create_worktree(&root).is_err());
+        assert!(std::fs::read_dir(&external).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&external);
+    }
+
     #[test]
     fn isolated_worktree_gets_own_branch_and_diff() {
         let root = std::env::temp_dir().join(format!("dcode_agent_wt_{}", std::process::id()));
@@ -2527,8 +2687,10 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let (path, branch) = create_worktree(&root).unwrap();
+        let (path, branch, base) = create_worktree(&root).unwrap();
         assert!(branch.starts_with("dcode/agent-"));
+        assert!(matches!(base.len(), 40 | 64));
+        assert!(base.bytes().all(|byte| byte.is_ascii_hexdigit()));
         std::fs::write(path.join("f"), "new").unwrap();
         let diff = worktree_diff(&path);
         assert!(diff.contains("new"), "{diff}");

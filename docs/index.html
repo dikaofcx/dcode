@@ -974,7 +974,7 @@
       <p class="section-kicker"><b>08</b> parallel thinking</p>
       <div>
         <h2 id="dcb-subagents-title">Concurrency with a boundary.</h2>
-        <p class="section-intro">Use read-only child agents to split investigations, or ask for an isolated write-capable child when a change needs its own branch. The parent gets the result and, for isolated work, the diff to review. Isolated children may execute permitted write and shell actions without an interactive prompt; use this mode only for trusted tasks.</p>
+        <p class="section-intro">Use read-only child agents to split investigations, or ask for an isolated write-capable child when a change needs its own branch. The parent gets the result and diff to review, then can adopt the reviewed changes into its index without auto-committing. Isolated children may execute permitted write and shell actions without an interactive prompt; use this mode only for trusted tasks.</p>
       </div>
     </div>
     <div class="dcb-subagent-board">
@@ -984,11 +984,11 @@
       <div class="dcb-fork-lines" aria-hidden="true"><span></span><span></span><span></span></div>
       <div class="dcb-branch-list">
         <article class="dcb-branch dcb-branch--read"><span class="dcb-node">A</span><div><strong><code>parallel</code> · investigation</strong><small>runs up to 8 at a time; results return in input order</small></div><b class="dcb-chip dcb-chip--mint">read-only child</b></article>
-        <article class="dcb-branch dcb-branch--write"><span class="dcb-node">B</span><div><strong><code>delegate isolate=true</code></strong><small>own git worktree + branch; parent receives summary and diff</small></div><b class="dcb-chip dcb-chip--amber">reviewable write</b></article>
+        <article class="dcb-branch dcb-branch--write"><span class="dcb-node">B</span><div><strong><code>delegate isolate=true</code></strong><small>own worktree + branch; parent reviews, then may adopt staged changes</small></div><b class="dcb-chip dcb-chip--amber">reviewable write</b></article>
         <article class="dcb-branch dcb-branch--guard"><span class="dcb-node">!</span><div><strong>child policy</strong><small>children cannot recurse; persistence, hooks, MCP/LSP and many write tools are disabled</small></div><b class="dcb-chip dcb-chip--rose">bounded</b></article>
       </div>
     </div>
-    <p class="dcb-footnote">Isolation here means a separate Git worktree and branch for the child’s edits—not a claim that every operation is magically sandboxed. Review and merge remain yours.</p>
+    <p class="dcb-footnote">Adoption requires a clean parent at the original base, stages the complete diff, and never commits. The child worktree stays available for inspection or cleanup; review and final commit remain yours.</p>
 </section>
 
 <section class="dcb-section dcb-section--tint" id="dcb-customize" aria-labelledby="dcb-customize-title">
