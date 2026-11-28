@@ -237,7 +237,9 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 `/goal <text>` stores a persistent objective in `.dcode/goal.md` and injects it
 into the system prompt on every turn and every resumed session, so long-running
 work survives restarts. `/goal` shows the active objective and `/goal clear`
-removes it. The file is local, git-ignored, and capped at 4 KB.
+removes it. The same state is available headlessly with `dcode goal <text>`,
+`dcode goal`, and `dcode goal --clear`. The file is local, git-ignored, and
+capped at 4 KB.
 
 ### Rewind
 

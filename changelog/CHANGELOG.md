@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.18
+
+- `dcode goal <text>` / `dcode goal` / `dcode goal --clear` expose the persistent goal headlessly, reading and writing the same `.dcode/goal.md` used by `/goal`.
+
 ## 0.2.17
 
 - Rewind: every turn now persists a before-image of each mutated file under `.dcode/rewind/`, independent of the process. `dcode rewind` / `/rewind` lists turns; `dcode rewind latest|<id>` restores one, saving a safety checkpoint first so the rewind is itself reversible. Paths outside the workspace are refused, `.dcode/` internals are ignored, and oversized or partial turns are marked incomplete and never partially restored.

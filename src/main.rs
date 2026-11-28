@@ -224,6 +224,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show, set or clear the persistent goal used by the agent.
+    Goal {
+        /// Objective text. Omit to show the current goal.
+        text: Vec<String>,
+        /// Remove the stored goal.
+        #[arg(long)]
+        clear: bool,
+    },
 }
 
 struct CliApprover;
@@ -536,6 +544,41 @@ async fn main() -> Result<()> {
         Some(Command::Sessions) => {
             for name in Agent::list_sessions(&workspace)? {
                 println!("{name}");
+            }
+        }
+        Some(Command::Goal { text, clear }) => {
+            let path = workspace.join(".dcode").join("goal.md");
+            if *clear {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => println!("goal cleared"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        println!("no active goal")
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else if !text.is_empty() {
+                let goal = text.join(" ");
+                let goal = goal.trim();
+                if goal.is_empty() {
+                    println!("no active goal");
+                } else if goal.len() > 4_000 {
+                    println!("goal too long · keep it under 4000 chars");
+                } else {
+                    if let Some(dir) = path.parent() {
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    std::fs::write(&path, format!("{goal}\n"))?;
+                    println!("goal set · {goal}");
+                }
+            } else if let Ok(goal) = std::fs::read_to_string(&path) {
+                let goal = goal.trim();
+                if goal.is_empty() {
+                    println!("no active goal");
+                } else {
+                    println!("{goal}");
+                }
+            } else {
+                println!("no active goal · dcode goal <text> sets one");
             }
         }
         Some(Command::Rewind { id, json }) => {
