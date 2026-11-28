@@ -966,7 +966,8 @@ fn resolve_batch_id(workspace: &Path, requested: &str) -> Result<String> {
 
 fn batch_fingerprint(source: &str, file_contents: &str) -> Result<String> {
     let payload = serde_json::to_vec(&(source, file_contents))?;
-    Ok(format!("{:x}", Sha256::digest(payload)))
+    let digest = Sha256::digest(payload);
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn resolve_path(path: &Path) -> Result<PathBuf> {
