@@ -75,7 +75,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
-| Quality | 20 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 22 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 

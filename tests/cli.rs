@@ -25,3 +25,31 @@ fn harness_examples_pass() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("10/10"), "harness output: {text}");
 }
+
+#[test]
+fn init_scaffolds_workspace() {
+    let root = std::env::temp_dir().join(format!("dcode_init_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let out = bin()
+        .arg("init")
+        .current_dir(&root)
+        .output()
+        .expect("run init");
+    assert!(out.status.success());
+    assert!(root.join(".dcode/config.json").exists());
+    assert!(root.join(".dcode/memory.md").exists());
+    assert!(root.join("AGENTS.md").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn completions_render_for_bash() {
+    let out = bin()
+        .args(["completions", "bash"])
+        .output()
+        .expect("run completions");
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("_dcode"));
+}
