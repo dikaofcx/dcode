@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10
+
+- Added `lsp_formatting` and `dcode fmt <path>`: request LSP formatting and apply edits with workspace path guards.
+
 ## 0.2.9
 
 - Added `dcode rename <path> <line> <character> <new_name>`: LSP rename plus applied workspace edit.

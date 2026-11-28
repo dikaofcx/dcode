@@ -133,6 +133,7 @@ impl ToolRegistry {
             | "git_commit"
             | "mcp_call"
             | "lsp_rename"
+            | "lsp_formatting"
             | "apply_workspace_edit" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
@@ -357,6 +358,12 @@ impl ToolRegistry {
                 "Compute a workspace edit for renaming a symbol. Does not apply edits.",
                 json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}),
                 &["path", "line", "character", "new_name"],
+            ),
+            tool(
+                "lsp_formatting",
+                "Format a file through the configured LSP server and apply the edits.",
+                json!({"path": {"type": "string"}, "tab_size": {"type": "integer"}, "insert_spaces": {"type": "boolean"}}),
+                &["path"],
             ),
             tool(
                 "apply_workspace_edit",
@@ -686,6 +693,7 @@ impl ToolRegistry {
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
             "lsp_code_actions" => self.integrations.lsp_code_actions(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
+            "lsp_formatting" => self.integrations.lsp_formatting(&self.config, args).await,
             "apply_workspace_edit" => {
                 self.integrations
                     .apply_workspace_edit(&self.config, args)
@@ -1041,7 +1049,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 46);
+        assert_eq!(ToolRegistry::schemas().len(), 47);
     }
 
     #[test]

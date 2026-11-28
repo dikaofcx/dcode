@@ -3,7 +3,7 @@
 Short description:
 
 > dcode is a fast, local-first coding agent written in Rust. One small binary:
-> TUI, 46 tools, MCP/LSP, OpenAI/Anthropic/Google, SDK and eval harness.
+> TUI, 47 tools, MCP/LSP, OpenAI/Anthropic/Google, SDK and eval harness.
 
 ## Show HN
 
@@ -27,10 +27,10 @@ the daemon protocol.
 
 ## Short post
 
-dcode 0.2.9 is out: a fast, local-first coding agent in Rust.
+dcode 0.2.10 is out: a fast, local-first coding agent in Rust.
 
 - TUI + REPL + one-shot
-- 46 tools, MCP, LSP, browser
+- 47 tools, MCP, LSP, browser
 - OpenAI / Anthropic / Google
 - permissions, approvals, hooks, bubblewrap sandbox
 - Rust SDK + JSONL daemon

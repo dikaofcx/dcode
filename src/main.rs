@@ -139,6 +139,8 @@ enum Command {
         character: u64,
         new_name: String,
     },
+    /// Format a file through LSP and apply the edits.
+    Fmt { path: String },
     /// Search workspace symbols through a configured LSP server.
     Symbols {
         query: String,
@@ -373,6 +375,16 @@ async fn main() -> Result<()> {
                 "{}",
                 registry
                     .execute("apply_workspace_edit", &serde_json::json!({"edit": edit}))
+                    .await?
+            );
+        }
+        Some(Command::Fmt { path }) => {
+            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let registry = ToolRegistry::new(workspace, config);
+            println!(
+                "{}",
+                registry
+                    .execute("lsp_formatting", &serde_json::json!({"path": path}))
                     .await?
             );
         }

@@ -659,6 +659,42 @@ impl Integrations {
         Ok(cap(&result.to_string(), 16_000))
     }
 
+    pub async fn lsp_formatting(&self, config: &Config, args: &Value) -> Result<String> {
+        let rel = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path required"))?;
+        let path = safe_join(&config.workspace, rel)?;
+        let tab_size = args.get("tab_size").and_then(Value::as_u64).unwrap_or(4);
+        let insert_spaces = args
+            .get("insert_spaces")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let (name, uri) = self.lsp_open(config, &path).await?;
+        let mut map = self.lsp.lock().await;
+        let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
+        let edits = conn
+            .request(
+                "textDocument/formatting",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "options": {"tabSize": tab_size, "insertSpaces": insert_spaces}
+                }),
+            )
+            .await?;
+        drop(map);
+        let edits = edits.as_array().cloned().unwrap_or_default();
+        if edits.is_empty() {
+            return Ok(json!({"path": rel, "applied": 0}).to_string());
+        }
+        let mut changes = serde_json::Map::new();
+        changes.insert(uri, Value::Array(edits));
+        let applied = self
+            .apply_workspace_edit(config, &json!({"changes": changes}))
+            .await?;
+        Ok(json!({"path": rel, "applied": applied}).to_string())
+    }
+
     pub async fn apply_workspace_edit(&self, config: &Config, args: &Value) -> Result<String> {
         let edit = args.get("edit").unwrap_or(args);
         let mut files: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
