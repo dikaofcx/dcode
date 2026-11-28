@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dcode — a coding agent you can audit</title>
-<meta name="description" content="dcode is a local-first coding agent in Rust: 55 tools, MCP and LSP over stdio, OpenAI/Anthropic/Google protocols, a TUI, SDK and daemon.">
+<meta name="description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, MCP and LSP over stdio, OpenAI/Anthropic/Google protocols, a TUI, SDK and daemon.">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0c0b" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="dcode — a coding agent you can audit">
-<meta property="og:description" content="Local-first coding agent in Rust. 55 tools, MCP, LSP, three provider protocols, TUI, SDK and daemon.">
+<meta property="og:description" content="Local-first coding agent in Rust. {{stats.tools}} tools, MCP, LSP, {{stats.providers}} provider protocols, TUI, SDK and daemon.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://dikaofcx.github.io/dcode/">
 <meta property="og:site_name" content="dcode">
@@ -468,9 +468,9 @@
       <div class="torus-wrap">
         <canvas id="torus" width="300" height="300" tabindex="0" role="img" aria-label="Interactive dot-matrix torus. Use arrow keys or drag to rotate it.">Interactive dot-matrix torus. Use arrow keys or drag to rotate it.</canvas>
       </div>
-      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>v0.2.16 · Rust · local-first · MIT</p>
+      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>v{{stats.version}} · Rust · local-first · MIT</p>
       <h1 id="hero-title">A coding agent<br><span class="soft">you can audit.</span></h1>
-      <p class="lede">One native binary. <strong>55 tools</strong>, MCP and LSP over stdio, three provider protocols, a TUI, an embeddable SDK and a headless daemon. No service between you and your source.</p>
+      <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an embeddable SDK and a headless daemon. No service between you and your source.</p>
 
       <div class="install-bar">
         <code id="install-cmd"><span class="sign">$</span> git clone https://github.com/dikaofcx/dcode &amp;&amp; cd dcode &amp;&amp; ./packaging/install.sh</code>
@@ -486,8 +486,8 @@
 
       <ul class="chips" aria-label="Project facts">
         <li class="chip live">Linux x86_64</li>
-        <li class="chip">55 tools</li>
-        <li class="chip">13 crates</li>
+        <li class="chip">{{stats.tools}} tools</li>
+        <li class="chip">{{stats.crates}} crates</li>
         <li class="chip">no account</li>
       </ul>
     </div>
@@ -509,7 +509,7 @@
           <img src="site-assets/dcode-tui-help.png" width="1324" height="820" loading="lazy" decoding="async" alt="dcode TUI on Linux showing the /help command list: model, sessions, tools, review, test, config, undo and approval commands.">
         </a>
       </figure>
-      <p class="caption reveal">Captured from <code>dcode 0.2.15</code> on Linux. The same TUI runs locally; nothing is hosted. <a class="text-link" href="site-assets/dcode-tui-help.png" target="_blank" rel="noopener">Full image ↗</a></p>
+      <p class="caption reveal">Captured from the dcode TUI on Linux. The same TUI runs locally; nothing is hosted. <a class="text-link" href="site-assets/dcode-tui-help.png" target="_blank" rel="noopener">Full image ↗</a></p>
     </div>
   </section>
 
@@ -564,54 +564,54 @@
       </div>
 
       <div class="section-body">
-        <p class="tool-total reveal"><b>55</b> workspace-confined tools</p>
+        <p class="tool-total reveal"><b>{{stats.tools}}</b> workspace-confined tools</p>
         <div class="tool-grid reveal">
-          <details>
-            <summary><span>Files</span><b>14</b></summary>
+          <details data-tool-group="files">
+            <summary><span>Files</span><b>{{stats.tool_group_files}}</b></summary>
             <p>read_file · read_many · write_file · append_file · edit_file · multi_edit · apply_workspace_edit · create_dir · delete_file · copy_file · move_file · list_files · search · file_info</p>
           </details>
-          <details>
-            <summary><span>Git</span><b>9</b></summary>
+          <details data-tool-group="git">
+            <summary><span>Git</span><b>{{stats.tool_group_git}}</b></summary>
             <p>git_status · git_diff · git_log · git_branch · git_show · git_stage · git_unstage · git_commit · git_worktree</p>
           </details>
-          <details>
-            <summary><span>LSP</span><b>11</b></summary>
+          <details data-tool-group="lsp">
+            <summary><span>LSP</span><b>{{stats.tool_group_lsp}}</b></summary>
             <p>lsp_definition · lsp_references · lsp_symbols · lsp_workspace_symbols · lsp_hover · lsp_completion · lsp_diagnostics · lsp_code_actions · lsp_formatting · lsp_apply_code_action · lsp_rename</p>
           </details>
-          <details>
-            <summary><span>Background</span><b>5</b></summary>
+          <details data-tool-group="background">
+            <summary><span>Background</span><b>{{stats.tool_group_background}}</b></summary>
             <p>run_background · process_output · process_wait · process_list · process_kill</p>
           </details>
-          <details>
-            <summary><span>Web</span><b>4</b></summary>
+          <details data-tool-group="web">
+            <summary><span>Web</span><b>{{stats.tool_group_web}}</b></summary>
             <p>web_fetch · http_request · web_search · browser_open</p>
           </details>
-          <details>
-            <summary><span>Agent</span><b>4</b></summary>
+          <details data-tool-group="agent">
+            <summary><span>Agent</span><b>{{stats.tool_group_agent}}</b></summary>
             <p>delegate · parallel · todo · remember</p>
           </details>
-          <details>
-            <summary><span>Verify</span><b>2</b></summary>
+          <details data-tool-group="verify">
+            <summary><span>Verify</span><b>{{stats.tool_group_verify}}</b></summary>
             <p>run_tests · check</p>
           </details>
-          <details>
-            <summary><span>MCP</span><b>2</b></summary>
+          <details data-tool-group="mcp">
+            <summary><span>MCP</span><b>{{stats.tool_group_mcp}}</b></summary>
             <p>mcp_tools · mcp_call</p>
           </details>
-          <details>
-            <summary><span>Patch</span><b>1</b></summary>
+          <details data-tool-group="patch">
+            <summary><span>Patch</span><b>{{stats.tool_group_patch}}</b></summary>
             <p>apply_patch</p>
           </details>
-          <details>
-            <summary><span>Shell</span><b>1</b></summary>
+          <details data-tool-group="shell">
+            <summary><span>Shell</span><b>{{stats.tool_group_shell}}</b></summary>
             <p>run_command</p>
           </details>
-          <details>
-            <summary><span>Environment</span><b>1</b></summary>
+          <details data-tool-group="environment">
+            <summary><span>Environment</span><b>{{stats.tool_group_environment}}</b></summary>
             <p>env_info</p>
           </details>
-          <details>
-            <summary><span>Search</span><b>1</b></summary>
+          <details data-tool-group="search">
+            <summary><span>Search</span><b>{{stats.tool_group_search}}</b></summary>
             <p>semantic_search</p>
           </details>
         </div>
@@ -668,12 +668,12 @@
 
       <div class="section-body">
         <div class="facts reveal">
-          <div class="fact"><b>55</b><span>workspace tools</span></div>
-          <div class="fact"><b>13</b><span>Rust crates</span></div>
-          <div class="fact"><b>3</b><span>provider protocols</span></div>
-          <div class="fact"><b>95</b><span>unit + integration tests</span></div>
+          <div class="fact"><b>{{stats.tools}}</b><span>workspace tools</span></div>
+          <div class="fact"><b>{{stats.crates}}</b><span>Rust crates</span></div>
+          <div class="fact"><b>{{stats.providers}}</b><span>provider protocols</span></div>
+          <div class="fact"><b>{{stats.tests}}</b><span>unit + integration tests</span></div>
         </div>
-        <p class="numbers-note reveal">Harness: 11/11 cases · headless session ~5 MB · first prompt ~3 ms · <code>dcode</code> binary 4.7 MB. Run <code>dcode bench</code> and <code>bench/compare.py</code> on your own machine. <a class="text-link" href="https://github.com/dikaofcx/dcode#benchmark">Method ↗</a></p>
+        <p class="numbers-note reveal">Scripted harness: {{stats.harness_cases}} cases. Performance varies by machine and configuration; run <code>dcode bench</code> and <code>bench/compare.py</code> locally. <a class="text-link" href="https://github.com/dikaofcx/dcode#benchmark">Method ↗</a></p>
       </div>
     </div>
   </section>
@@ -683,7 +683,7 @@
       <div class="section-head reveal">
         <p class="index">06 / architecture</p>
         <div>
-          <h2 id="architecture-title">Thirteen crates. Two binaries.</h2>
+          <h2 id="architecture-title">{{stats.crates}} crates. {{stats.binaries}} binaries.</h2>
           <p class="section-sub">Each layer has one job. The TUI only renders. Tools own side effects. The agent owns orchestration. The client owns wire formats.</p>
         </div>
       </div>
@@ -697,7 +697,7 @@
           <div class="crate"><code>dcode-core</code><span>config, events, permissions</span></div>
           <div class="crate"><code>dcode-client</code><span>OpenAI, Anthropic, Google</span></div>
           <div class="crate"><code>dcode-rpc</code><span>JSON-RPC, MCP + LSP framing</span></div>
-          <div class="crate"><code>dcode-tools</code><span>55 tools and guards</span></div>
+          <div class="crate"><code>dcode-tools</code><span>{{stats.tools}} tools and guards</span></div>
           <div class="crate"><code>dcode-agent</code><span>loop, plan, hooks, compaction</span></div>
           <div class="crate"><code>dcode-harness</code><span>scripted eval runner</span></div>
           <div class="crate"><code>dcode-tui</code><span>ratatui interface</span></div>
@@ -719,7 +719,7 @@
         <p class="index">07 / install</p>
         <div>
           <h2 id="install-title">Build it once. Then update it.</h2>
-          <p class="section-sub">One binary, two entry points, no installer daemon. The updater verifies the release SHA-256 before replacing a binary.</p>
+          <p class="section-sub">Native binaries with multiple entry points and no installer daemon. The updater verifies the release SHA-256 before replacing a binary.</p>
         </div>
       </div>
 

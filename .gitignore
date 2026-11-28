@@ -8,5 +8,6 @@
 /.dcode/index.json
 /.dcode/processes/
 /dist
+/_site
 __pycache__/
 *.pyc

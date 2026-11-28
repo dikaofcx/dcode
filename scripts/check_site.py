@@ -11,9 +11,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from build_site import build_site
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-PAGE = DOCS / "index.html"
 VOID_ELEMENTS = {
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
     "meta", "param", "source", "track", "wbr",
@@ -114,7 +115,7 @@ def check_css_delimiters(css: str) -> list[str]:
     return errors
 
 
-def resolve_local_url(raw: str, source: Path, label: str, errors: list[str]) -> None:
+def resolve_local_url(raw: str, source: Path, label: str, errors: list[str], site_root: Path) -> None:
     value = raw.strip()
     if not value or value.startswith("#"):
         return
@@ -126,9 +127,9 @@ def resolve_local_url(raw: str, source: Path, label: str, errors: list[str]) -> 
         return
     candidate = (source.parent / relative).resolve()
     try:
-        candidate.relative_to(DOCS.resolve())
+        candidate.relative_to(site_root.resolve())
     except ValueError:
-        errors.append(f"{label} escapes docs/: {raw}")
+        errors.append(f"{label} escapes the site root: {raw}")
         return
     if candidate.is_dir():
         candidate = candidate / "index.html"
@@ -136,14 +137,15 @@ def resolve_local_url(raw: str, source: Path, label: str, errors: list[str]) -> 
         errors.append(f"{label} points to missing local file: {raw}")
 
 
-def check() -> int:
+def check(site_root: Path = DOCS) -> int:
     errors: list[str] = []
-    if not PAGE.is_file():
-        fail(f"website page not found: {PAGE}")
+    page = site_root / "index.html"
+    if not page.is_file():
+        fail(f"website page not found: {page}")
         return 1
-    source = PAGE.read_text(encoding="utf-8")
+    source = page.read_text(encoding="utf-8")
     if not source.lstrip().lower().startswith("<!doctype html>"):
-        errors.append("docs/index.html must start with an HTML doctype")
+        errors.append("site index.html must start with an HTML doctype")
 
     parser = SiteParser()
     try:
@@ -205,7 +207,7 @@ def check() -> int:
                     if fragment and fragment not in ids:
                         errors.append(f"line {line}: href references missing id #{fragment}")
                 elif not (name == "href" and value.startswith("#")):
-                    resolve_local_url(value, PAGE, f"line {line} {name}", errors)
+                    resolve_local_url(value, page, f"line {line} {name}", errors, site_root)
             elif name in ARIA_IDREF_ATTRIBUTES and value:
                 for reference in value.split():
                     if reference not in ids:
@@ -221,7 +223,7 @@ def check() -> int:
     for css in css_blocks:
         errors.extend(f"CSS: {message}" for message in check_css_delimiters(css))
         for match in re.finditer(r"url\(\s*(['\"]?)(.*?)\1\s*\)", css, flags=re.IGNORECASE):
-            resolve_local_url(match.group(2), PAGE, "CSS url()", errors)
+            resolve_local_url(match.group(2), page, "CSS url()", errors, site_root)
 
     node = shutil.which("node")
     if not node:
@@ -254,5 +256,22 @@ def check() -> int:
     return 0
 
 
+def main() -> int:
+    if len(sys.argv) > 2:
+        print("usage: check_site.py [built-site-directory]", file=sys.stderr)
+        return 2
+    if len(sys.argv) == 2:
+        return check(Path(sys.argv[1]))
+
+    with tempfile.TemporaryDirectory(prefix="dcode-site-check-") as temp_dir:
+        built_site = Path(temp_dir) / "site"
+        try:
+            build_site(built_site)
+        except Exception as exc:  # Report builder errors through the same CI-friendly path.
+            fail(f"site build failed: {exc}")
+            return 1
+        return check(built_site)
+
+
 if __name__ == "__main__":
-    raise SystemExit(check())
+    raise SystemExit(main())
