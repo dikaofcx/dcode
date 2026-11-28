@@ -181,7 +181,7 @@ impl Agent {
     }
 
     pub fn cancel(&self) {
-        let _ = self.cancel.send(true);
+        self.cancel.send_replace(true);
     }
 
     async fn cancelled(&self, prompt: &str) -> Result<String> {
@@ -609,9 +609,13 @@ impl Agent {
         Value::Array(parts)
     }
 
-    pub async fn run(&mut self, prompt: &str) -> Result<String> {
+    pub fn run<'a>(&'a mut self, prompt: &'a str) -> impl Future<Output = Result<String>> + 'a {
+        self.cancel.send_replace(false);
+        async move { self.run_inner(prompt).await }
+    }
+
+    async fn run_inner(&mut self, prompt: &str) -> Result<String> {
         self.last_prompt = prompt.to_string();
-        let _ = self.cancel.send(false);
         let content = self.user_content(prompt);
         self.history
             .push(json!({"role": "user", "content": content}));
@@ -1202,17 +1206,24 @@ impl Agent {
             })
             .unwrap_or(false);
 
+        let mut cancel_rx = self.cancel.subscribe();
+        if *cancel_rx.borrow() {
+            return ("cancelled".into(), true);
+        }
         if self.tools.risk(name) == Risk::Destructive
             && !self.config.auto_approve
             && !explicitly_allowed
             && !remembered
         {
             let description = format!("{display_name} {display}");
-            match self
-                .approver
-                .approve_command(&description, command_prefix.as_deref())
-                .await
-            {
+            let approval = tokio::select! {
+                approval = self.approver.approve_command(&description, command_prefix.as_deref()) => approval,
+                _ = cancel_rx.changed() => return ("cancelled".into(), true),
+            };
+            if *cancel_rx.borrow() {
+                return ("cancelled".into(), true);
+            }
+            match approval {
                 Approval::Deny => return ("user declined".into(), false),
                 Approval::Once => {}
                 Approval::Always(prefix) => {
@@ -1226,7 +1237,6 @@ impl Agent {
             }
         }
 
-        let mut cancel_rx = self.cancel.subscribe();
         let outcome = tokio::select! {
             result = self.tools.execute(name, args) => result,
             _ = cancel_rx.changed() => Ok("cancelled".into()),
@@ -1755,6 +1765,22 @@ mod tests {
     use dcode_client::ScriptedTransport;
     use dcode_core::AutoApprover;
 
+    struct WaitingApprover {
+        requested: mpsc::UnboundedSender<()>,
+    }
+
+    #[async_trait::async_trait]
+    impl Approver for WaitingApprover {
+        async fn approve(&self, _description: &str) -> bool {
+            false
+        }
+
+        async fn approve_command(&self, _description: &str, _key: Option<&str>) -> Approval {
+            let _ = self.requested.send(());
+            std::future::pending::<Approval>().await
+        }
+    }
+
     #[tokio::test]
     async fn parallel_children_run_concurrently_and_keep_input_order() {
         let barrier = Arc::new(tokio::sync::Barrier::new(3));
@@ -1902,6 +1928,84 @@ mod tests {
         assert_eq!(agent.run(&prompt).await.unwrap(), "verification stopped");
         let attempts = std::fs::read_to_string(root.join("attempts.txt")).unwrap();
         assert_eq!(attempts.lines().count(), VERIFY_RUN_LIMIT);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_state_is_reset_before_the_next_prompt() {
+        let mut config = Config::default();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+                text: "next prompt ran".into(),
+                ..Default::default()
+            }])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        agent.cancel();
+        assert_eq!(
+            agent.run("continue after cancellation").await.unwrap(),
+            "next prompt ran"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_future_creation_is_not_lost_before_first_poll() {
+        let mut config = Config::default();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+                text: "must not run".into(),
+                ..Default::default()
+            }])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let cancel = agent.canceller();
+        let future = agent.run("cancel immediately");
+        cancel.send_replace(true);
+        assert_eq!(future.await.unwrap(), "cancelled by user");
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_pending_approval_before_tool_execution() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_cancel_approval_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        let (requested, mut approval_started) = mpsc::unbounded_channel();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![])),
+            Arc::new(WaitingApprover { requested }),
+            events,
+        );
+        let cancel = agent.canceller();
+        let args = json!({"command": "touch should-not-exist"});
+        let dispatch = agent.dispatch("run_command", &args, "touch should-not-exist");
+        tokio::pin!(dispatch);
+        tokio::select! {
+            started = approval_started.recv() => assert_eq!(started, Some(())),
+            result = &mut dispatch => panic!("dispatch finished before approval: {result:?}"),
+        }
+
+        cancel.send_replace(true);
+        let result = tokio::time::timeout(Duration::from_secs(1), &mut dispatch)
+            .await
+            .expect("cancellation should release the pending approval");
+        assert_eq!(result, ("cancelled".into(), true));
+        assert!(!root.join("should-not-exist").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

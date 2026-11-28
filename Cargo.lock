@@ -352,6 +352,7 @@ name = "dcode-agent"
 version = "0.2.15"
 dependencies = [
  "anyhow",
+ "async-trait",
  "dcode-client",
  "dcode-core",
  "dcode-tools",
@@ -388,6 +389,7 @@ name = "dcode-daemon"
 version = "0.2.15"
 dependencies = [
  "anyhow",
+ "async-trait",
  "dcode-core",
  "dcode-sdk",
  "serde_json",
@@ -444,6 +446,7 @@ dependencies = [
  "dcode-client",
  "dcode-core",
  "dcode-tools",
+ "serde_json",
  "tokio",
 ]
 

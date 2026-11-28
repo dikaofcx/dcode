@@ -13,3 +13,6 @@ dcode-client = { path = "../dcode-client" }
 dcode-core = { path = "../dcode-core" }
 dcode-tools = { path = "../dcode-tools" }
 tokio = { version = "1", features = ["sync", "rt", "macros", "io-std", "io-util"] }
+
+[dev-dependencies]
+serde_json = "1"

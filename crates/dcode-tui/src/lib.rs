@@ -892,13 +892,13 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
         }
         AgentEvent::Usage(usage) => app.usage = usage,
         AgentEvent::Notice(message) => {
-            app.busy = false;
-            app.active_tool = None;
             flush_pending(app);
             for line in markdown::render(&message) {
                 app.transcript.push(line);
             }
-            app.status = "ready".into();
+            if !app.busy {
+                app.status = "ready".into();
+            }
         }
         AgentEvent::ModelChanged(model) => {
             app.model = model;
@@ -1018,9 +1018,10 @@ fn context_pct(usage: &Usage) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        next_char_boundary, previous_char_boundary, scroll_offset, short_session, view, App,
+        handle_agent_event, next_char_boundary, previous_char_boundary, scroll_offset,
+        short_session, view, App,
     };
-    use dcode_core::Usage;
+    use dcode_core::{AgentEvent, Usage};
     use ratatui::backend::TestBackend;
     use ratatui::text::Line;
     use ratatui::Terminal;
@@ -1088,5 +1089,14 @@ mod tests {
         app.waiting = Some("run a command that edits files?".into());
         let mut terminal = Terminal::new(TestBackend::new(48, 14)).unwrap();
         terminal.draw(|frame| view(&mut app, frame)).unwrap();
+    }
+
+    #[test]
+    fn notice_does_not_mark_an_active_run_as_ready() {
+        let mut app = sample_app();
+        handle_agent_event(&mut app, AgentEvent::Notice("still working".into()));
+        assert!(app.busy);
+        assert_eq!(app.active_tool.as_deref(), Some("run_tests"));
+        assert_eq!(app.status, "working");
     }
 }

@@ -252,8 +252,14 @@ printf '%s\n' \
   '{"id":"2","prompt":"hi"}' | dcode-daemon
 ```
 
-Newline-delimited JSON on stdin/stdout: `ping`, `slash`, `prompt`. Approvals are
-denied by default; set `DCODE_AUTO_APPROVE=1` only for trusted integrations.
+Newline-delimited JSON on stdin/stdout: `ping`, `slash`, `prompt`. Add
+`"stream":true` for live agent events; opt in per prompt with
+`"interactive_approval":true` to answer risky-action approvals, or send
+`{"cancel":"<prompt-id>"}` during a streamed or interactive prompt to request
+cooperative cancellation. Approvals are denied by default; set
+`DCODE_AUTO_APPROVE=1` only for trusted integrations.
+The Python SDK exposes these through `prompt_events()`, `respond_approval()`, and
+`cancel()`; existing `prompt()` remains final-text-only.
 
 Python client: [`sdk/python`](sdk/python/). Details: [`docs/DAEMON.md`](docs/DAEMON.md).
 

@@ -16,7 +16,9 @@ use anyhow::Result;
 use dcode_agent::{Agent, SlashOutcome};
 use dcode_client::{ApiProtocol, HttpTransport};
 use dcode_core::{AgentEvent, Approval, Approver, AutoApprover, Config};
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 pub use dcode_agent::SlashOutcome as CommandOutcome;
@@ -100,9 +102,39 @@ impl Session {
         self.agent.session_id()
     }
 
+    /// Clone a handle that can cancel the currently running prompt.
+    pub fn canceller(&self) -> tokio::sync::watch::Sender<bool> {
+        self.agent.canceller()
+    }
+
     /// Run one prompt to completion. Events are queued for [`Session::next_event`].
     pub async fn prompt(&mut self, input: &str) -> Result<String> {
         self.agent.run(input).await
+    }
+
+    /// Run a prompt while forwarding agent events to another consumer.
+    /// Events still queued when the prompt completes are forwarded before return.
+    pub fn prompt_with_events<'a>(
+        &'a mut self,
+        input: &'a str,
+        forward: &'a tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+    ) -> impl std::future::Future<Output = Result<String>> + 'a {
+        let Session { agent, events } = self;
+        let run = agent.run(input);
+        async move {
+            tokio::pin!(run);
+            std::future::poll_fn(|cx| {
+                let result = run.as_mut().poll(cx);
+                while let Poll::Ready(Some(event)) = events.poll_recv(cx) {
+                    let _ = forward.send(event);
+                }
+                match result {
+                    Poll::Ready(result) => Poll::Ready(result),
+                    Poll::Pending => Poll::Pending,
+                }
+            })
+            .await
+        }
     }
 
     /// Handle a slash command without touching the model unless it returns `Model`.
@@ -124,6 +156,59 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dcode_client::Transport;
+    use dcode_core::{StreamResult, ToolCall};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::oneshot;
+
+    struct ToolThenTextTransport(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Transport for ToolThenTextTransport {
+        async fn chat(
+            &self,
+            _messages: &[Value],
+            _tools: &[Value],
+            _events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+        ) -> anyhow::Result<StreamResult> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                Ok(StreamResult {
+                    tool_calls: vec![ToolCall {
+                        id: "call-1".into(),
+                        name: "run_command".into(),
+                        arguments: json!({"command": "touch .sdk-approval-test-marker"})
+                            .to_string(),
+                    }],
+                    ..StreamResult::default()
+                })
+            } else {
+                Ok(StreamResult {
+                    text: "complete".into(),
+                    ..StreamResult::default()
+                })
+            }
+        }
+    }
+
+    struct DeferredApprover {
+        requests: tokio::sync::mpsc::UnboundedSender<oneshot::Sender<Approval>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Approver for DeferredApprover {
+        async fn approve(&self, _description: &str) -> bool {
+            false
+        }
+
+        async fn approve_command(&self, _description: &str, _key: Option<&str>) -> Approval {
+            let (reply, response) = oneshot::channel();
+            if self.requests.send(reply).is_err() {
+                return Approval::Deny;
+            }
+            response.await.unwrap_or(Approval::Deny)
+        }
+    }
 
     #[test]
     fn session_opens_and_handles_slash() {
@@ -137,5 +222,50 @@ mod tests {
             SlashOutcome::Handled(text) => assert!(text.contains("unknown command")),
             _ => panic!("expected handled slash outcome"),
         }
+    }
+
+    #[tokio::test]
+    async fn tool_start_is_forwarded_before_waiting_for_approval() {
+        let config = Config {
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (agent_events, receiver) = mpsc::unbounded_channel();
+        let (approval_tx, mut approval_rx) = mpsc::unbounded_channel();
+        let agent = Agent::new(
+            config,
+            Box::new(ToolThenTextTransport(AtomicUsize::new(0))),
+            Arc::new(DeferredApprover {
+                requests: approval_tx,
+            }),
+            agent_events,
+        );
+        let mut session = Session {
+            agent,
+            events: receiver,
+        };
+        let (forward_tx, mut forward_rx) = mpsc::unbounded_channel();
+        let prompt = tokio::spawn(async move {
+            session
+                .prompt_with_events("run a command", &forward_tx)
+                .await
+        });
+
+        let approval_reply = approval_rx
+            .recv()
+            .await
+            .expect("agent should request approval for run_command");
+        let mut saw_tool_start = false;
+        while let Ok(event) = forward_rx.try_recv() {
+            if matches!(event, AgentEvent::ToolStart { name, .. } if name == "run_command") {
+                saw_tool_start = true;
+            }
+        }
+        approval_reply.send(Approval::Deny).unwrap();
+        assert_eq!(prompt.await.unwrap().unwrap(), "complete");
+        assert!(
+            saw_tool_start,
+            "ToolStart must be forwarded before the prompt yields at approval"
+        );
     }
 }

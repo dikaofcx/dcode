@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The JSONL daemon can stream live agent events, accept request-scoped interactive approvals, and cooperatively cancel a running prompt while preserving one-prompt-at-a-time history safety; Python SDK helpers expose the flow.
+- TUI notices no longer clear the active-run state; cancellation signals also reset reliably between prompts.
 - Configured MCP tools are exposed directly with validated input schemas and remain subject to `mcp_call` policy, hooks and approval.
 - Independent local read-only tool calls can run concurrently in batches of eight; writes, shell, network, MCP, and hook-configured calls retain serial policy handling.
 - Added `/verify` (also `/test`) with a hard limit of three `check`/`run_tests` calls and eight model steps.

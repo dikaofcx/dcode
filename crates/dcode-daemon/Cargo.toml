@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
 dcode-core = { path = "../dcode-core" }
 dcode-sdk = { path = "../dcode-sdk" }
 serde_json = "1"
-tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync"] }

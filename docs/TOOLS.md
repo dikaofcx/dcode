@@ -37,6 +37,14 @@ resume marks its outcome unknown and does not replay it automatically. Set
 `save_sessions` to `false` to disable local persistence; the headless daemon
 respects that setting and returns the active session ID with prompt responses.
 
+The daemon accepts `{"stream":true}` to forward live agent events and
+`{"interactive_approval":true}` to request client decisions for risky actions.
+Both are request-scoped; approvals remain denied by default. A streamed or
+interactive prompt can be cancelled by request ID, but cancellation is
+cooperative and does not roll back completed side effects. Only one prompt may
+run in a session at a time. See [DAEMON.md](DAEMON.md) for JSONL examples and
+response schemas.
+
 ## MCP servers
 
 Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/config.json`:
