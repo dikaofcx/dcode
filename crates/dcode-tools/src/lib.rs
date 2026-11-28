@@ -582,8 +582,8 @@ impl ToolRegistry {
             ),
             tool(
                 "process_wait",
-                "Wait up to timeout_ms (default 10000, maximum 60000) for a background process to exit; returns running on timeout and never kills or restarts it.",
-                json!({"id": {"type": "string"}, "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000}}),
+                "Wait up to timeout_ms (default 10000, maximum 60000) for a background process to exit; tail controls returned log bytes (default 20000, maximum 50000). Timeout leaves the process running.",
+                json!({"id": {"type": "string"}, "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000}, "tail": {"type": "integer", "minimum": 0, "maximum": 50000}}),
                 &["id"],
             ),
             tool(
@@ -1132,6 +1132,11 @@ impl ToolRegistry {
                     .and_then(Value::as_u64)
                     .unwrap_or(10_000)
                     .clamp(1, 60_000);
+                let tail = args
+                    .get("tail")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20_000)
+                    .min(50_000) as usize;
                 let started = Instant::now();
                 let deadline = started + Duration::from_millis(timeout_ms);
                 let (log, process_started, first_status) = {
@@ -1163,7 +1168,7 @@ impl ToolRegistry {
                     }
                 };
                 let elapsed_secs = process_started.elapsed().as_secs();
-                let log = read_log_tail(&log, 20_000).await;
+                let log = read_log_tail(&log, tail).await;
                 let timed_out = exit_code.is_none();
                 Ok(json!({
                     "id": id,
@@ -1778,6 +1783,18 @@ mod tests {
         ] {
             assert!(!registry.is_parallel_safe(name), "{name}");
         }
+    }
+
+    #[test]
+    fn process_wait_schema_exposes_optional_bounded_tail() {
+        let schema = ToolRegistry::schemas()
+            .into_iter()
+            .find(|schema| schema["function"]["name"] == "process_wait")
+            .expect("process_wait schema");
+        let parameters = &schema["function"]["parameters"];
+        assert_eq!(parameters["required"], json!(["id"]));
+        assert_eq!(parameters["properties"]["tail"]["minimum"], 0);
+        assert_eq!(parameters["properties"]["tail"]["maximum"], 50_000);
     }
 
     #[test]
@@ -2412,6 +2429,67 @@ mod tests {
         assert_eq!(report["exit_code"], 0);
         assert_eq!(report["success"], true);
         assert!(report["output"].as_str().unwrap().contains("done"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn process_wait_returns_requested_log_tail() {
+        let root = std::env::temp_dir().join(format!("dcode_wait_tail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "printf START; head -c 30000 /dev/zero | tr '\\000' x; printf END"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waited = registry
+            .execute(
+                "process_wait",
+                &json!({"id": id, "timeout_ms": 2_000, "tail": 32}),
+            )
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        let output = report["output"].as_str().unwrap();
+        assert!(output.ends_with("END"));
+        assert!(!output.contains("START"));
+        assert!(output.len() <= 32);
+
+        let capped_started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "head -c 60000 /dev/zero | tr '\\000' x; printf END"}),
+            )
+            .await
+            .unwrap();
+        let capped_id = serde_json::from_str::<Value>(&capped_started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let capped_waited = registry
+            .execute(
+                "process_wait",
+                &json!({"id": capped_id, "timeout_ms": 2_000, "tail": 60_000}),
+            )
+            .await
+            .unwrap();
+        let capped_report: Value = serde_json::from_str(&capped_waited).unwrap();
+        let capped_output = capped_report["output"].as_str().unwrap();
+        assert_eq!(capped_output.len(), 50_000);
+        assert!(capped_output.ends_with("END"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

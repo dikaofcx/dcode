@@ -21,8 +21,10 @@ Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
 
 `process_wait` waits for one session process to exit, up to 10 seconds by default
-and 60 seconds maximum. It returns the exit status and a bounded log tail; a
-timeout or cancellation leaves the process running, and it never restarts it.
+and 60 seconds maximum. It returns the exit status and a bounded log tail; pass
+`tail` to choose the returned log size (20,000 bytes by default, capped at
+50,000). A timeout or cancellation leaves the process running, and it never
+restarts it.
 
 ## Isolated delegate results
 
