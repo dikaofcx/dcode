@@ -18,6 +18,7 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 const PARALLEL_TOOL_LIMIT: usize = 8;
 const VERIFY_STEP_LIMIT: usize = 8;
 const VERIFY_RUN_LIMIT: usize = 3;
+const AUTO_REPAIR_LIMIT: usize = 1;
 
 async fn run_concurrently<I, Fut, T>(futures: I) -> Vec<T>
 where
@@ -679,6 +680,9 @@ impl Agent {
         let mut verify_runs_remaining = self.next_verify_runs.take();
         let mut workspace_changes_pending = false;
         let mut auto_verification_attempted = false;
+        let mut auto_check_attempts = 0;
+        let mut auto_repair_attempts = 0;
+        let mut auto_repair_step = None;
         let mut verification_status: Option<String> = None;
 
         if self.config.plan_mode {
@@ -722,7 +726,8 @@ impl Agent {
             self.compact().await;
             let _ = self.events.send(AgentEvent::Step(step));
 
-            let step_schemas: &[Value] = if step > base_run_step_limit {
+            let is_auto_repair_step = auto_repair_step == Some(step);
+            let step_schemas: &[Value] = if step > base_run_step_limit && !is_auto_repair_step {
                 &[]
             } else {
                 &schemas
@@ -743,7 +748,7 @@ impl Agent {
             let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
             last_text = result.text.clone();
 
-            if step > base_run_step_limit && !result.tool_calls.is_empty() {
+            if step > base_run_step_limit && !result.tool_calls.is_empty() && !is_auto_repair_step {
                 let mut final_text = final_with_verification(
                     &last_text,
                     verification_status.as_deref(),
@@ -762,9 +767,10 @@ impl Agent {
                 return Ok(final_text);
             }
 
+            let mut automatic_check_id = None;
             if result.tool_calls.is_empty()
                 && workspace_changes_pending
-                && !auto_verification_attempted
+                && auto_check_attempts < 1 + AUTO_REPAIR_LIMIT
                 && verify_runs_remaining.is_none()
             {
                 auto_verification_attempted = true;
@@ -772,8 +778,11 @@ impl Agent {
                     if step == run_step_limit {
                         run_step_limit += 1;
                     }
+                    let id = format!("dcode-auto-check-{step}");
+                    automatic_check_id = Some(id.clone());
+                    auto_check_attempts += 1;
                     result.tool_calls.push(dcode_core::ToolCall {
-                        id: format!("dcode-auto-check-{step}"),
+                        id,
                         name: "check".into(),
                         arguments: "{}".into(),
                     });
@@ -935,16 +944,35 @@ impl Agent {
                         "content": cap(&output, 20000),
                     }));
                     if matches!(tc.name.as_str(), "check" | "run_tests") {
+                        workspace_changes_pending = false;
                         if ok {
                             let passed = serde_json::from_str::<Value>(&output)
                                 .ok()
                                 .and_then(|value| value.get("passed").and_then(Value::as_bool))
                                 .unwrap_or(false);
                             if passed {
-                                workspace_changes_pending = false;
-                                verification_status = Some("passed".into());
+                                verification_status = Some(if auto_repair_attempts > 0 {
+                                    "passed after one automatic repair".into()
+                                } else {
+                                    "passed".into()
+                                });
                             } else {
-                                verification_status = Some("failed".into());
+                                verification_status = Some(if auto_repair_attempts > 0 {
+                                    "failed after one automatic repair".into()
+                                } else {
+                                    "failed".into()
+                                });
+                                if automatic_check_id.as_deref() == Some(tc.id.as_str())
+                                    && auto_repair_attempts < AUTO_REPAIR_LIMIT
+                                {
+                                    auto_repair_attempts += 1;
+                                    auto_repair_step = Some(step + 1);
+                                    run_step_limit = run_step_limit.max(step + 2);
+                                    self.history.push(json!({
+                                        "role": "user",
+                                        "content": "The automatic project check failed. Its full output is in the immediately preceding check result. Make one focused attempt to diagnose and fix the failure using approved tools only. Do not claim success unless a later check passes. If you cannot safely fix it, explain why and stop."
+                                    }));
+                                }
                             }
                         } else {
                             verification_status =
@@ -956,6 +984,9 @@ impl Agent {
                     }
                     self.checkpoint_session(prompt, &last_text).await;
                 }
+            }
+            if is_auto_repair_step {
+                auto_repair_step = None;
             }
             step += 1;
         }
@@ -2468,11 +2499,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_auto_check_is_returned_to_model_and_not_retried_automatically() {
-        let root = auto_verification_workspace(
-            "fail",
-            "test:\n\t@printf 'checked\\n' >> checks.log\n\t@exit 1\n",
-        );
+    async fn failed_auto_check_gets_one_repair_and_recheck() {
+        let root = auto_verification_workspace("repair", "test:\n\t@grep -q fixed output.rs\n");
         let config = Config {
             workspace: root.clone(),
             auto_approve: true,
@@ -2481,33 +2509,123 @@ mod tests {
             ..Config::default()
         };
         let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"fixed\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The check failure is fixed.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
         let mut agent = Agent::new(
             config,
-            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Box::new(ScriptedTransport::new(script)),
             Arc::new(AutoApprover),
             events,
         );
 
         let result = agent.run("write and verify").await.unwrap();
         assert!(
-            result.contains("Automatic verification: failed"),
+            result.contains("Automatic verification: passed after one automatic repair"),
             "{result}"
         );
         assert_eq!(
-            std::fs::read_to_string(root.join("checks.log")).unwrap(),
-            "checked\n"
+            std::fs::read_to_string(root.join("output.rs")).unwrap(),
+            "fixed\n"
         );
         assert!(agent.history.iter().any(|message| {
-            message.get("role").and_then(Value::as_str) == Some("tool")
+            message.get("role").and_then(Value::as_str) == Some("user")
                 && message
                     .get("content")
                     .and_then(Value::as_str)
-                    .is_some_and(|content| content.contains("\"passed\":false"))
+                    .is_some_and(|content| content.contains("Make one focused attempt"))
         }));
         let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
             .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
             .count();
-        assert_eq!(check_starts, 1);
+        assert_eq!(check_starts, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_auto_check_recovery_stops_after_one_attempt() {
+        let root = auto_verification_workspace("repair_limit", "test:\n\t@exit 1\n");
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"still broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "I tried a repair.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: failed after one automatic repair"),
+            "{result}"
+        );
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 2);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2537,6 +2655,71 @@ mod tests {
             "{result}"
         );
         assert!(!root.join("check-ran.txt").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn before_tool_hook_can_block_automatic_repair() {
+        let root =
+            auto_verification_workspace("repair_hook", "test:\n\t@touch check-failed\n\t@exit 1\n");
+        let mut config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        config.hooks.push(dcode_core::HookConfig {
+            event: "before_tool".into(),
+            command: "payload=$(cat); if [ -f check-failed ] && printf '%s' \"$payload\" | grep -q 'write_file'; then exit 1; fi".into(),
+            timeout_secs: Some(2),
+        });
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-broken".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"broken\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "repair-output".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path":"output.rs","content":"fixed\n"}).to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ];
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: failed"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("output.rs")).unwrap(),
+            "broken\n"
+        );
+        assert!(std::iter::from_fn(|| receiver.try_recv().ok()).any(|event| {
+            matches!(event, AgentEvent::ToolEnd { name, output, ok: false } if name == "write_file" && output.contains("blocked by before_tool hook"))
+        }));
         std::fs::remove_dir_all(root).unwrap();
     }
 

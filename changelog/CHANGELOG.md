@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A failed automatic project check now prompts one focused repair attempt and, after workspace changes, one policy-controlled recheck; recovery remains bounded and never bypasses approvals or hooks.
 - Reviewed isolated delegate diffs can now be adopted as staged parent changes; adoption validates the managed worktree and unchanged clean base, and never commits automatically.
 - Shared batch runs now persist a prompt cursor and results; `--resume-batch` continues safely, while interrupted prompts require explicit `--retry-interrupted`.
 - `dcode run --session` can share context and persist checkpoints across batch prompts, or resume a saved session with `--session latest` / `--session <id>`; isolated batches remain the default.

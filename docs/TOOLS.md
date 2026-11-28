@@ -52,12 +52,14 @@ respects that setting and returns the active session ID with prompt responses.
 
 For ordinary prompts, a successful workspace mutation creates verification debt.
 If the agent reaches a final answer without a later passing `check` or
-`run_tests`, DCode makes one bounded `check` attempt through the normal policy,
-approval, and hook path, then gives the result back to the model. A failed,
-unavailable, or declined check is reported explicitly; when no supported check
-commands are detected, DCode reports that without trying to run a missing check.
-The agent does not claim an unconfirmed check passed. Explicit `/verify` uses
-its existing three-call budget instead.
+`run_tests`, DCode makes a bounded `check` attempt through the normal policy,
+approval, and hook path. If that automatic check fails, the model gets one focused
+repair attempt; if it changes the workspace, DCode makes one recheck through the
+same path. Repair tools still use the normal permissions, approvals, hooks, and
+sandbox. Failed, unavailable, or declined checks remain explicit, and when no
+supported check commands are detected DCode reports that without trying to run a
+missing check. The agent does not claim an unconfirmed check passed. Explicit
+`/verify` keeps its existing three-call budget instead of this automatic recovery.
 
 The daemon accepts `{"stream":true}` to forward live agent events and
 `{"interactive_approval":true}` to request client decisions for risky actions.
