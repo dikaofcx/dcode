@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 39 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 43 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -76,7 +76,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
-| Quality | 24 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 25 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -155,6 +155,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
   `edit_file`, `multi_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`,
   `list_files`, `search`, `file_info`
 - **Shell (1):** `run_command`
+- **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
 - **Git (8):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`
 - **Environment (1):** `env_info`
@@ -329,7 +330,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    39 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    43 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

@@ -18,6 +18,20 @@ are skipped. The report is JSON:
 The batch runner disables session persistence. Approvals are still enforced;
 pass `--yes` only when the batch is trusted.
 
+## Background processes
+
+The agent can start long-running commands without blocking the loop:
+
+```text
+run_background {"command": "npm run dev"}
+process_output {"id": "bg-..."}
+process_list {}
+process_kill {"id": "bg-..."}
+```
+
+Logs go to `.dcode/processes/<id>.log`. Approval and the bubblewrap sandbox
+apply to `run_background` just like `run_command`.
+
 ## Review a diff
 
 ```bash

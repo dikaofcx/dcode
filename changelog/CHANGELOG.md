@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+
+- Added `run_background`, `process_output`, `process_list` and `process_kill`.
+- Background logs live in `.dcode/processes/`; approval and sandbox still apply.
+- Added a runtime test that starts a background command and reads its output.
+
 ## 0.2.4
 
 - Added `dcode run` for non-interactive batch prompts with a JSON report.

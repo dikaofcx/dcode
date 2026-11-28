@@ -4,8 +4,11 @@ use anyhow::{anyhow, Result};
 use dcode_core::{cap, Config, Risk};
 use integrations::Integrations;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::process::Stdio;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
 
 pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
     let terms: Vec<String> = query
@@ -94,10 +97,18 @@ pub fn render_todos(items: &[Value]) -> String {
     out.trim_end().to_string()
 }
 
+struct Background {
+    child: tokio::process::Child,
+    log: PathBuf,
+    command: String,
+    started: Instant,
+}
+
 pub struct ToolRegistry {
     pub workspace: PathBuf,
     pub config: Config,
     integrations: Integrations,
+    processes: Mutex<HashMap<String, Background>>,
 }
 
 impl ToolRegistry {
@@ -106,14 +117,14 @@ impl ToolRegistry {
             workspace,
             config,
             integrations: Integrations::default(),
+            processes: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn risk(&self, name: &str) -> Risk {
         match name {
-            "delete_file" | "run_command" | "git_commit" | "mcp_call" | "lsp_rename" => {
-                Risk::Destructive
-            }
+            "delete_file" | "run_command" | "run_background" | "process_kill" | "git_commit"
+            | "mcp_call" | "lsp_rename" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
             _ => Risk::Safe,
@@ -337,6 +348,30 @@ impl ToolRegistry {
                 "Run several read-only child agents concurrently.",
                 json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}),
                 &["prompts"],
+            ),
+            tool(
+                "run_background",
+                "Start a shell command in the background. Returns an id and log path.",
+                p(&[("command", "string")]),
+                &["command"],
+            ),
+            tool(
+                "process_output",
+                "Read a background process status and log output.",
+                json!({"id": {"type": "string"}, "tail": {"type": "integer"}}),
+                &["id"],
+            ),
+            tool(
+                "process_list",
+                "List background processes in this session.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "process_kill",
+                "Stop a background process by id.",
+                p(&[("id", "string")]),
+                &["id"],
             ),
             tool(
                 "multi_edit",
@@ -619,6 +654,124 @@ impl ToolRegistry {
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
             "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
+            "run_background" => {
+                let cmd = str_arg(args, "command")?;
+                let dir = self.workspace.join(".dcode").join("processes");
+                tokio::fs::create_dir_all(&dir).await?;
+                let id = format!(
+                    "bg-{}-{}",
+                    std::process::id(),
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0)
+                );
+                let log = dir.join(format!("{id}.log"));
+                let file = std::fs::File::create(&log)?;
+                let err = file.try_clone()?;
+                let mut command = tokio::process::Command::new("sh");
+                command
+                    .arg("-c")
+                    .arg(cmd)
+                    .current_dir(&self.workspace)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(file))
+                    .stderr(Stdio::from(err));
+                if self.config.sandbox_commands && Path::new("/usr/bin/bwrap").exists() {
+                    let ws = &self.workspace;
+                    command = tokio::process::Command::new("/usr/bin/bwrap");
+                    command
+                        .args([
+                            "--ro-bind",
+                            "/",
+                            "/",
+                            "--tmpfs",
+                            "/tmp",
+                            "--dev",
+                            "/dev",
+                            "--proc",
+                            "/proc",
+                            "--bind",
+                        ])
+                        .arg(ws)
+                        .arg(ws)
+                        .args(["--unshare-all", "--die-with-parent", "--chdir"])
+                        .arg(ws)
+                        .args(["sh", "-c"])
+                        .arg(cmd)
+                        .current_dir(ws)
+                        .stdin(Stdio::null());
+                    let out = std::fs::File::create(&log)?;
+                    let err = out.try_clone()?;
+                    command.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+                }
+                let child = command.spawn()?;
+                self.processes.lock().await.insert(
+                    id.clone(),
+                    Background {
+                        child,
+                        log: log.clone(),
+                        command: cmd.to_string(),
+                        started: Instant::now(),
+                    },
+                );
+                Ok(json!({"id": id, "log": log.display().to_string()}).to_string())
+            }
+            "process_output" => {
+                let id = str_arg(args, "id")?;
+                let mut map = self.processes.lock().await;
+                let Some(bg) = map.get_mut(id) else {
+                    return Err(anyhow!("no background process: {id}"));
+                };
+                let status = bg.child.try_wait()?;
+                let state = match status {
+                    Some(status) => format!("exited {}", status.code().unwrap_or(-1)),
+                    None => "running".into(),
+                };
+                let log = bg.log.clone();
+                let started = bg.started.elapsed().as_secs();
+                drop(map);
+                let text = tokio::fs::read_to_string(&log).await.unwrap_or_default();
+                let tail = args
+                    .get("tail")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20_000)
+                    .min(50_000) as usize;
+                let text = if text.len() > tail {
+                    text[text.len() - tail..].to_string()
+                } else {
+                    text
+                };
+                Ok(cap(&format!("{id} · {state} · {started}s\n{text}"), 50_000))
+            }
+            "process_list" => {
+                let mut map = self.processes.lock().await;
+                if map.is_empty() {
+                    return Ok("no background processes".into());
+                }
+                let mut out = String::new();
+                for (id, bg) in map.iter_mut() {
+                    let state = match bg.child.try_wait()? {
+                        Some(status) => format!("exited {}", status.code().unwrap_or(-1)),
+                        None => "running".into(),
+                    };
+                    out.push_str(&format!(
+                        "{id} · {state} · {}s · {}\n",
+                        bg.started.elapsed().as_secs(),
+                        bg.command
+                    ));
+                }
+                Ok(out.trim_end().to_string())
+            }
+            "process_kill" => {
+                let id = str_arg(args, "id")?;
+                let Some(mut bg) = self.processes.lock().await.remove(id) else {
+                    return Err(anyhow!("no background process: {id}"));
+                };
+                bg.child.kill().await?;
+                let _ = bg.child.wait().await;
+                Ok(format!("killed {id}"))
+            }
             "multi_edit" => {
                 let path = self.safe_path(str_arg(args, "path")?)?;
                 let edits = args
@@ -850,7 +1003,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 39);
+        assert_eq!(ToolRegistry::schemas().len(), 43);
     }
 
     #[test]
@@ -865,6 +1018,37 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[tokio::test]
+    async fn background_process_runs_and_outputs() {
+        let root = std::env::temp_dir().join(format!("dcode_bg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command": "printf hello; sleep 0.05"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let output = registry
+            .execute("process_output", &json!({"id": id}))
+            .await
+            .unwrap();
+        assert!(output.contains("hello"), "output: {output}");
+        assert!(output.contains("exited"), "output: {output}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
