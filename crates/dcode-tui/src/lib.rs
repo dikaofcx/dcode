@@ -12,13 +12,14 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::prelude::Stylize;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 use ratatui::Terminal;
 use std::io::Stdout;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{watch, Mutex};
 
 mod markdown;
+mod mascot;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/help", "show this list"),
@@ -93,11 +94,11 @@ fn palette(name: &str) -> Palette {
             bg: Color::Rgb(28, 18, 26),
         },
         _ => Palette {
-            accent: Color::LightCyan,
-            user: Color::Green,
-            tool: Color::Blue,
-            error: Color::Red,
-            bg: Color::Rgb(20, 20, 26),
+            accent: Color::Rgb(99, 161, 255),
+            user: Color::Rgb(112, 205, 255),
+            tool: Color::Rgb(104, 226, 190),
+            error: Color::Rgb(255, 112, 112),
+            bg: Color::Rgb(12, 17, 28),
         },
     }
 }
@@ -140,6 +141,7 @@ impl Approver for TuiApprover {
 struct App {
     transcript: Vec<Line<'static>>,
     input: String,
+    input_cursor: usize,
     history: Vec<String>,
     history_index: usize,
     pending: String,
@@ -157,6 +159,8 @@ struct App {
     workspace: String,
     theme_name: String,
     show_sidebar: bool,
+    welcome: bool,
+    active_tool: Option<String>,
 }
 
 enum Trigger {
@@ -207,13 +211,16 @@ async fn ui_loop(
     sessions: Vec<String>,
     workspace: String,
 ) -> Result<()> {
+    let mut welcome = mascot::lines();
+    welcome.push(styled(
+        "dcode · / commands · F1 help",
+        Color::DarkGray,
+        Modifier::empty(),
+    ));
     let mut app = App {
-        transcript: vec![styled(
-            "dcode · / commands · F1 help",
-            Color::DarkGray,
-            Modifier::empty(),
-        )],
+        transcript: welcome,
         input: String::new(),
+        input_cursor: 0,
         history: Vec::new(),
         history_index: 0,
         pending: String::new(),
@@ -231,11 +238,13 @@ async fn ui_loop(
         workspace,
         theme_name: "dark".into(),
         show_sidebar: false,
+        welcome: true,
+        active_tool: None,
     };
     let mut input_events = EventStream::new();
 
     while !app.quit {
-        terminal.draw(|frame| view(&app, frame))?;
+        terminal.draw(|frame| view(&mut app, frame))?;
         let trigger = tokio::select! {
             event = input_events.next() => Trigger::Input(event),
             event = events.recv() => Trigger::Agent(event),
@@ -262,26 +271,43 @@ async fn ui_loop(
     Ok(())
 }
 
-fn view(app: &App, frame: &mut ratatui::Frame) {
+fn view(app: &mut App, frame: &mut ratatui::Frame) {
     let theme = palette(&app.theme_name);
+    let composer_height = if app.waiting.is_some() {
+        3
+    } else {
+        (app.input.matches('\n').count() as u16 + 2).min(5)
+    };
     let rows = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(composer_height),
         Constraint::Length(1),
     ])
     .split(frame.area());
 
-    // Powerline-ish header: no boxes, just colored segments.
+    // Keep project, model, context, and run state visible without opening the sidebar.
     let short_model = shorten_model(&app.model);
     let pct = context_pct(&app.usage);
-    let header = Paragraph::new(Line::from(vec![
-        segment(" dcode ", Color::Cyan),
-        segment(&format!(" {short_model} "), Color::Blue),
-        segment(&format!(" ctx {pct}% "), Color::Green),
-    ]));
-    frame.render_widget(header, rows[0]);
+    let project = app
+        .workspace
+        .trim_end_matches(std::path::MAIN_SEPARATOR)
+        .rsplit(std::path::MAIN_SEPARATOR)
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("workspace");
+    let mut header = vec![
+        segment(" dcode ", Color::Rgb(41, 99, 181)),
+        Span::styled(format!(" {project} "), Style::new().fg(Color::Gray)),
+        segment(&format!(" {short_model} "), Color::Rgb(34, 63, 104)),
+        segment(&format!(" ctx {pct}% "), Color::Rgb(32, 91, 71)),
+    ];
+    if app.busy {
+        header.push(segment(" working ", Color::Yellow));
+    } else {
+        header.push(segment(" ready ", Color::Rgb(40, 77, 63)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(header)), rows[0]);
 
     let show_sidebar = app.show_sidebar && frame.area().width >= 72;
     let body_chunks = if show_sidebar {
@@ -298,54 +324,151 @@ fn view(app: &App, frame: &mut ratatui::Frame) {
     if !app.pending_lines.is_empty() {
         lines.extend(app.pending_lines.iter().cloned());
     }
-    let transcript_area = body_chunks[1];
+    let transcript_area = centered_rect(body_chunks[1], 112);
+    let text_width = transcript_area.width.saturating_sub(2).max(1) as usize;
+    let total_rows: usize = lines
+        .iter()
+        .map(|line| (line.width().max(1) + text_width - 1) / text_width)
+        .sum();
+    let scroll = scroll_offset(total_rows, transcript_area.height, app.scroll);
     let body = Paragraph::new(lines)
         .block(Block::new().padding(Padding::new(1, 1, 0, 0)))
         .wrap(Wrap { trim: false })
-        .scroll((app.scroll as u16, 0));
+        .scroll((scroll, 0));
     frame.render_widget(body, transcript_area);
 
-    if app.input.starts_with('/') {
+    if app.input.starts_with('/') && !app.input.contains(char::is_whitespace) {
         render_suggestions(app, frame, transcript_area, theme);
     }
     if app.help {
         render_help(frame, transcript_area, theme);
     }
 
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            "─".repeat(frame.area().width as usize),
-            Style::new().fg(Color::DarkGray),
-        )),
-        rows[2],
-    );
-
-    let input_line = match &app.waiting {
-        Some(description) => Line::from(vec![
-            Span::styled("allow? [y/N/a] ", Style::new().fg(Color::Yellow).bold()),
-            Span::styled(description.clone(), Style::new().fg(Color::Gray)),
-        ]),
-        None => Line::from(vec![
-            Span::styled("❯ ", Style::new().fg(theme.accent).bold()),
-            Span::styled(app.input.clone(), Style::new().fg(Color::White)),
-        ]),
+    let composer_area = centered_rect(rows[2], 112);
+    let (composer_lines, composer_label, composer_color) = match &app.waiting {
+        Some(description) => (
+            vec![
+                Line::from(Span::styled(
+                    "  y allow once  ·  a always  ·  n deny",
+                    Style::new().fg(Color::Yellow).bold(),
+                )),
+                Line::from(Span::styled(
+                    truncate(description, composer_area.width.saturating_sub(4) as usize),
+                    Style::new().fg(Color::Gray),
+                )),
+            ],
+            " APPROVAL REQUIRED ",
+            Color::Yellow,
+        ),
+        None => (
+            render_input(app, theme),
+            if app.busy {
+                " DRAFT · working; Enter waits · Ctrl+C cancels "
+            } else {
+                " MESSAGE · Enter send · Shift+Enter newline · / commands "
+            },
+            theme.accent,
+        ),
     };
-    frame.render_widget(Paragraph::new(input_line), rows[3]);
+    let composer = Paragraph::new(composer_lines)
+        .block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::new().fg(composer_color))
+                .title(Span::styled(
+                    composer_label,
+                    Style::new().fg(composer_color).bold(),
+                ))
+                .padding(Padding::new(1, 1, 0, 0)),
+        )
+        .wrap(Wrap { trim: false });
+    frame.render_widget(composer, composer_area);
 
-    let footer = Line::from(vec![
+    let mut footer = vec![
         Span::styled(
             format!(" {} ", app.status),
             Style::new().fg(theme.accent).bold(),
         ),
         Span::styled(
             format!(
-                "tokens {}/{} · {} ",
-                app.usage.prompt_tokens, app.usage.completion_tokens, app.theme_name
+                "{} · calls {} · {} · {} ",
+                app.usage.prompt_tokens + app.usage.completion_tokens,
+                app.usage.calls,
+                if app.scroll == 0 {
+                    "live"
+                } else {
+                    "scrollback"
+                },
+                app.theme_name,
             ),
             Style::new().fg(Color::DarkGray),
         ),
-    ]);
-    frame.render_widget(Paragraph::new(footer), rows[4]);
+    ];
+    if let Some(tool) = &app.active_tool {
+        footer.push(Span::styled(
+            format!(" · {tool}"),
+            Style::new().fg(theme.tool),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(footer)), rows[3]);
+}
+
+fn centered_rect(area: Rect, max_width: u16) -> Rect {
+    let width = area.width.min(max_width);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y,
+        width,
+        height: area.height,
+    }
+}
+
+fn render_input(app: &App, theme: Palette) -> Vec<Line<'static>> {
+    let cursor_prefix = &app.input[..app.input_cursor.min(app.input.len())];
+    let cursor_line = cursor_prefix.matches('\n').count();
+    let cursor_column = cursor_prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .count();
+    let input_lines: Vec<&str> = app.input.split('\n').collect();
+    let first_visible = cursor_line.saturating_sub(3);
+    let last_visible = (first_visible + 4).min(input_lines.len());
+    app.input
+        .split('\n')
+        .enumerate()
+        .skip(first_visible)
+        .take(last_visible - first_visible)
+        .map(|(line_index, text)| {
+            let mut spans = vec![Span::styled(
+                if line_index == 0 {
+                    "❯ "
+                } else if line_index == first_visible && first_visible > 0 {
+                    "⋯ "
+                } else {
+                    "  "
+                },
+                Style::new()
+                    .fg(if line_index == first_visible && first_visible > 0 {
+                        Color::DarkGray
+                    } else {
+                        theme.accent
+                    })
+                    .bold(),
+            )];
+            for (column, ch) in text.chars().enumerate() {
+                if line_index == cursor_line && column == cursor_column {
+                    spans.push(Span::styled(" ", Style::new().bg(theme.accent)));
+                }
+                spans.push(Span::styled(ch.to_string(), Style::new().fg(Color::White)));
+            }
+            if line_index == cursor_line && cursor_column >= text.chars().count() {
+                spans.push(Span::styled(" ", Style::new().bg(theme.accent)));
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
@@ -381,6 +504,15 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         Modifier::empty(),
     ));
     lines.push(styled(
+        &format!(
+            " usage  {} tok · {} calls",
+            app.usage.prompt_tokens + app.usage.completion_tokens,
+            app.usage.calls
+        ),
+        Color::Gray,
+        Modifier::empty(),
+    ));
+    lines.push(styled(
         &format!(" theme  {}", app.theme_name),
         Color::Gray,
         Modifier::empty(),
@@ -393,7 +525,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         Modifier::empty(),
     ));
     lines.push(styled(
-        "  ↑↓ scroll  F1 help",
+        "  ↑↓ history · PgUp scroll",
         Color::DarkGray,
         Modifier::empty(),
     ));
@@ -432,9 +564,16 @@ fn render_suggestions(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: 
         width: area.width,
         height,
     };
-    let mut lines = vec![styled(" commands ", theme.accent, Modifier::BOLD)];
-    for (name, _) in matches {
-        lines.push(Span::styled(format!("  {name}"), Style::new().fg(theme.tool)).into());
+    let mut lines = vec![styled(
+        " slash commands · Tab completes ",
+        theme.accent,
+        Modifier::BOLD,
+    )];
+    for (name, hint) in matches {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {name:<18}"), Style::new().fg(theme.tool)),
+            Span::styled(*hint, Style::new().fg(Color::Gray)),
+        ]));
     }
     frame.render_widget(Clear, popup);
     frame.render_widget(
@@ -461,7 +600,7 @@ fn render_help(frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
         lines.push(Line::from(spans));
     }
     lines.push(styled(
-        "  Enter send · ↑↓ scroll · Tab sidebar · Ctrl+L clear · Ctrl+C cancel/quit",
+        "  Enter send · Shift+Enter newline · ↑↓ history · PgUp/Dn scroll · Tab complete/sidebar",
         Color::DarkGray,
         Modifier::empty(),
     ));
@@ -479,6 +618,29 @@ fn render_help(frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
             .wrap(Wrap { trim: false }),
         popup,
     );
+}
+
+fn previous_char_boundary(text: &str, cursor: usize) -> usize {
+    text[..cursor.min(text.len())]
+        .char_indices()
+        .next_back()
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
+fn next_char_boundary(text: &str, cursor: usize) -> usize {
+    let cursor = cursor.min(text.len());
+    if cursor == text.len() {
+        return cursor;
+    }
+    cursor + text[cursor..].chars().next().map_or(0, char::len_utf8)
+}
+
+fn scroll_offset(total_rows: usize, viewport_height: u16, from_bottom: usize) -> u16 {
+    total_rows
+        .saturating_sub(viewport_height as usize)
+        .saturating_sub(from_bottom)
+        .min(u16::MAX as usize) as u16
 }
 
 fn handle_key(
@@ -501,11 +663,35 @@ fn handle_key(
     }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
         app.transcript.clear();
+        app.welcome = false;
         return;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('a') => {
+                app.input_cursor = 0;
+                return;
+            }
+            KeyCode::Char('e') => {
+                app.input_cursor = app.input.len();
+                return;
+            }
+            KeyCode::Char('u') => {
+                app.input.clear();
+                app.input_cursor = 0;
+                return;
+            }
+            _ => {}
+        }
     }
     match key.code {
         KeyCode::Esc => {
-            if app.busy {
+            if app.help {
+                app.help = false;
+            } else if !app.input.is_empty() {
+                app.input.clear();
+                app.input_cursor = 0;
+            } else if app.busy {
                 let _ = cancel.send(true);
                 app.status = "cancelling…".into();
             } else {
@@ -513,27 +699,110 @@ fn handle_key(
             }
         }
         KeyCode::F(1) => app.help = !app.help,
-        KeyCode::Tab => app.show_sidebar = !app.show_sidebar,
-        KeyCode::Up => app.scroll = app.scroll.saturating_sub(3),
-        KeyCode::Down => app.scroll = app.scroll.saturating_add(3),
+        KeyCode::Tab => {
+            if app.input.starts_with('/') && !app.input.contains(char::is_whitespace) {
+                if let Some((name, _)) = COMMANDS
+                    .iter()
+                    .find(|(name, _)| name.starts_with(&app.input))
+                {
+                    app.input = format!("{name} ");
+                    app.input_cursor = app.input.len();
+                } else {
+                    app.show_sidebar = !app.show_sidebar;
+                }
+            } else {
+                app.show_sidebar = !app.show_sidebar;
+            }
+        }
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.scroll = app.scroll.saturating_add(12);
+        }
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.scroll = app.scroll.saturating_sub(12);
+        }
+        KeyCode::PageUp => app.scroll = app.scroll.saturating_add(12),
+        KeyCode::PageDown => app.scroll = app.scroll.saturating_sub(12),
+        KeyCode::Up
+            if app.history_index > 0
+                && (app.input.is_empty() || app.history_index < app.history.len()) =>
+        {
+            app.history_index -= 1;
+            app.input = app.history[app.history_index].clone();
+            app.input_cursor = app.input.len();
+        }
+        KeyCode::Up => app.scroll = app.scroll.saturating_add(3),
+        KeyCode::Down if app.history_index < app.history.len() => {
+            app.history_index += 1;
+            app.input = app
+                .history
+                .get(app.history_index)
+                .cloned()
+                .unwrap_or_default();
+            app.input_cursor = app.input.len();
+        }
+        KeyCode::Down => app.scroll = app.scroll.saturating_sub(3),
+        KeyCode::Left => app.input_cursor = previous_char_boundary(&app.input, app.input_cursor),
+        KeyCode::Right => app.input_cursor = next_char_boundary(&app.input, app.input_cursor),
+        KeyCode::Home => {
+            app.input_cursor = app.input[..app.input_cursor]
+                .rfind('\n')
+                .map_or(0, |index| index + 1);
+        }
+        KeyCode::End => {
+            let rest = &app.input[app.input_cursor..];
+            app.input_cursor += rest.find('\n').unwrap_or(rest.len());
+        }
         KeyCode::Enter => {
-            if app.waiting.is_some() || app.input.trim().is_empty() {
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                || key.modifiers.contains(KeyModifiers::ALT)
+            {
+                if app.waiting.is_none() {
+                    app.input.insert(app.input_cursor, '\n');
+                    app.input_cursor += 1;
+                }
+                return;
+            }
+            if app.waiting.is_some() || app.busy || app.input.trim().is_empty() {
                 return;
             }
             let prompt = app.input.clone();
-            app.history.push(prompt.clone());
+            if matches!(prompt.trim(), "/quit" | "/exit") {
+                app.quit = true;
+                return;
+            }
+            if prompt.trim() == "/clear" {
+                app.transcript.clear();
+                app.welcome = false;
+            }
+            if app.welcome {
+                app.transcript.clear();
+                app.welcome = false;
+            }
+            if app.history.last() != Some(&prompt) {
+                app.history.push(prompt.clone());
+            }
             app.history_index = app.history.len();
             let theme = palette(&app.theme_name);
-            app.transcript
-                .push(styled(&format!("❯ {prompt}"), theme.user, Modifier::BOLD));
+            app.transcript.extend(render_user_message(&prompt, theme));
             app.input.clear();
+            app.input_cursor = 0;
             app.scroll = 0;
             app.busy = true;
             app.status = "working".into();
             let _ = commands.send(prompt);
         }
         KeyCode::Backspace => {
-            app.input.pop();
+            let previous = previous_char_boundary(&app.input, app.input_cursor);
+            if previous < app.input_cursor {
+                app.input.replace_range(previous..app.input_cursor, "");
+                app.input_cursor = previous;
+            }
+        }
+        KeyCode::Delete => {
+            let next = next_char_boundary(&app.input, app.input_cursor);
+            if next > app.input_cursor {
+                app.input.replace_range(app.input_cursor..next, "");
+            }
         }
         KeyCode::Char('y' | 'Y') if app.waiting.is_some() => {
             let _ = approvals.send(Approval::Once);
@@ -556,7 +825,8 @@ fn handle_key(
                 && !key.modifiers.contains(KeyModifiers::ALT)
                 && app.waiting.is_none() =>
         {
-            app.input.push(c);
+            app.input.insert(app.input_cursor, c);
+            app.input_cursor += c.len_utf8();
         }
         _ => {}
     }
@@ -572,26 +842,48 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
         AgentEvent::Step(step) => app.status = format!("step {step}"),
         AgentEvent::ToolStart { name, args: _ } => {
             flush_pending(app);
-            app.transcript.push(styled(
-                &format!("  · {name}"),
-                theme.tool,
-                Modifier::empty(),
-            ));
+            app.active_tool = Some(name.clone());
+            app.status = format!("running {name}");
+            app.transcript.push(Line::from(vec![
+                Span::styled("  ◇ ", Style::new().fg(theme.accent).bold()),
+                Span::styled("running ", Style::new().fg(Color::DarkGray)),
+                Span::styled(name, Style::new().fg(theme.tool).bold()),
+            ]));
         }
-        AgentEvent::ToolEnd {
-            name: _,
-            output,
-            ok,
-        } => {
-            let color = if ok { Color::DarkGray } else { theme.error };
-            let first = output.lines().next().unwrap_or("");
-            let first: String = first.chars().take(48).collect();
+        AgentEvent::ToolEnd { name, output, ok } => {
+            app.active_tool = None;
+            let color = if ok { theme.accent } else { theme.error };
             let glyph = if ok { "✓" } else { "✗" };
+            app.status = if ok {
+                format!("{name} done")
+            } else {
+                format!("{name} failed")
+            };
             app.transcript.push(styled(
-                &format!("    {glyph} {first}"),
+                &format!("    {glyph} {name}"),
                 color,
-                Modifier::empty(),
+                Modifier::BOLD,
             ));
+            let output = output.trim();
+            let output_lines: Vec<&str> = output.lines().collect();
+            for line in output_lines.iter().take(3) {
+                app.transcript.push(styled(
+                    &format!("      │ {}", truncate(line, 120)),
+                    if ok { Color::Gray } else { theme.error },
+                    Modifier::empty(),
+                ));
+            }
+            if output_lines.len() > 3 || output_lines.iter().any(|line| line.chars().count() > 120)
+            {
+                app.transcript.push(styled(
+                    &format!(
+                        "      … preview clipped · {} chars total",
+                        output.chars().count()
+                    ),
+                    Color::DarkGray,
+                    Modifier::empty(),
+                ));
+            }
         }
         AgentEvent::ApprovalRequired { description, key } => {
             app.waiting = Some(description);
@@ -601,6 +893,7 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
         AgentEvent::Usage(usage) => app.usage = usage,
         AgentEvent::Notice(message) => {
             app.busy = false;
+            app.active_tool = None;
             flush_pending(app);
             for line in markdown::render(&message) {
                 app.transcript.push(line);
@@ -617,11 +910,13 @@ fn handle_agent_event(app: &mut App, event: AgentEvent) {
         }
         AgentEvent::Done(_) => {
             app.busy = false;
+            app.active_tool = None;
             flush_pending(app);
             app.status = "ready".into();
         }
         AgentEvent::Error(message) => {
             app.busy = false;
+            app.active_tool = None;
             flush_pending(app);
             app.transcript.push(styled(
                 &format!("error: {message}"),
@@ -645,20 +940,36 @@ fn flush_pending(app: &mut App) {
 }
 
 fn render_assistant(text: &str, theme: Palette) -> Vec<Line<'static>> {
-    let mut out = vec![Line::from("")];
-    for (index, line) in markdown::render(text).into_iter().enumerate() {
-        let mut spans = if index == 0 {
-            vec![
-                Span::styled("dcode ", Style::new().fg(theme.accent).bold()),
-                Span::styled("│ ", Style::new().fg(Color::DarkGray)),
-            ]
-        } else {
-            vec![Span::styled("  │ ", Style::new().fg(Color::DarkGray))]
-        };
+    let mut out = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  DCODE ", Style::new().fg(theme.accent).bold()),
+            Span::styled("· response", Style::new().fg(Color::DarkGray)),
+        ]),
+    ];
+    for line in markdown::render(text) {
+        let mut spans = vec![Span::styled("  │ ", Style::new().fg(Color::DarkGray))];
         spans.extend(line.spans);
         out.push(Line::from(spans));
     }
     out
+}
+
+fn render_user_message(prompt: &str, theme: Palette) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  YOU ", Style::new().fg(theme.user).bold()),
+            Span::styled("· request", Style::new().fg(Color::DarkGray)),
+        ]),
+    ];
+    for text in prompt.split('\n') {
+        lines.push(Line::from(vec![
+            Span::styled("  │ ", Style::new().fg(theme.user)),
+            Span::styled(text.to_string(), Style::new().fg(Color::Rgb(222, 231, 244))),
+        ]));
+    }
+    lines
 }
 
 fn styled(text: &str, color: Color, modifier: Modifier) -> Line<'static> {
@@ -693,13 +1004,89 @@ fn truncate(text: &str, max: usize) -> String {
 
 fn short_session(name: &str) -> String {
     let stem = name.trim_end_matches(".json");
-    if stem.len() <= 10 {
+    if stem.chars().count() <= 10 {
         return stem.to_string();
     }
-    format!("{}…", &stem[..8])
+    format!("{}…", stem.chars().take(8).collect::<String>())
 }
 
 fn context_pct(usage: &Usage) -> u16 {
     let total = usage.prompt_tokens + usage.completion_tokens;
     ((total as f64 / 128_000.0) * 100.0).clamp(0.0, 100.0) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        next_char_boundary, previous_char_boundary, scroll_offset, short_session, view, App,
+    };
+    use dcode_core::Usage;
+    use ratatui::backend::TestBackend;
+    use ratatui::text::Line;
+    use ratatui::Terminal;
+
+    fn sample_app() -> App {
+        App {
+            transcript: vec![Line::from("dcode terminal render smoke test")],
+            input: "review this change\nand run the relevant tests".into(),
+            input_cursor: 45,
+            history: vec!["first prompt".into()],
+            history_index: 1,
+            pending: String::new(),
+            pending_lines: Vec::new(),
+            status: "working".into(),
+            usage: Usage::default(),
+            scroll: 0,
+            waiting: None,
+            approval_key: None,
+            busy: true,
+            help: false,
+            quit: false,
+            model: "openai/gpt-4o-mini".into(),
+            sessions: vec!["recent-session.json".into()],
+            workspace: "/workspace/dcode".into(),
+            theme_name: "dark".into(),
+            show_sidebar: true,
+            welcome: false,
+            active_tool: Some("run_tests".into()),
+        }
+    }
+
+    #[test]
+    fn cursor_moves_by_unicode_character_not_byte() {
+        let text = "a🌱b";
+        assert_eq!(previous_char_boundary(text, 5), 1);
+        assert_eq!(next_char_boundary(text, 1), 5);
+        assert_eq!(next_char_boundary(text, 5), 6);
+    }
+
+    #[test]
+    fn session_labels_truncate_without_splitting_unicode() {
+        assert_eq!(short_session("短い-session.json"), "短い-session");
+        assert_eq!(
+            short_session("にほんごのながい-session.json"),
+            "にほんごのながい…"
+        );
+    }
+
+    #[test]
+    fn transcript_follows_bottom_and_clamps_scrollback() {
+        assert_eq!(scroll_offset(100, 20, 0), 80);
+        assert_eq!(scroll_offset(100, 20, 3), 77);
+        assert_eq!(scroll_offset(100, 20, usize::MAX), 0);
+        assert_eq!(scroll_offset(8, 20, 0), 0);
+    }
+
+    #[test]
+    fn view_renders_at_narrow_normal_and_wide_terminal_sizes() {
+        let mut app = sample_app();
+        for (width, height) in [(44, 14), (80, 24), (144, 40)] {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| view(&mut app, frame)).unwrap();
+        }
+        app.waiting = Some("run a command that edits files?".into());
+        let mut terminal = Terminal::new(TestBackend::new(48, 14)).unwrap();
+        terminal.draw(|frame| view(&mut app, frame)).unwrap();
+    }
 }
