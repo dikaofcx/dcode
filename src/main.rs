@@ -1,6 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use dcode_agent::{Agent, SlashOutcome};
 use dcode_client::{ApiProtocol, HttpTransport};
 use dcode_core::opencode::OpenCode;
@@ -125,6 +125,32 @@ enum Command {
     Telemetry,
     /// Check toolchain, sandbox, browser, LSP and session health.
     Doctor,
+    /// Bootstrap .dcode config, memory, skills and AGENTS.md.
+    Init {
+        /// Overwrite existing files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print shell completions.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// Check or install the latest GitHub release.
+    Update {
+        /// Only check, do not download.
+        #[arg(long)]
+        check: bool,
+        /// Reinstall even when the version is current.
+        #[arg(long)]
+        force: bool,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// Target a specific tag instead of latest.
+        #[arg(long)]
+        tag: Option<String>,
+    },
     /// List saved sessions in this workspace.
     Sessions,
 }
@@ -259,6 +285,54 @@ async fn main() -> Result<()> {
             let report = dcode_doctor::check(&workspace);
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Some(Command::Init { force }) => run_init(&workspace, *force)?,
+        Some(Command::Completions { shell }) => {
+            let mut command = Args::command();
+            clap_complete::generate(*shell, &mut command, "dcode", &mut io::stdout());
+        }
+        Some(Command::Update {
+            check,
+            force,
+            json,
+            tag,
+        }) => {
+            let status = dcode_update::check(dcode_update::DEFAULT_REPO, tag.as_deref()).await?;
+            if *json || *check {
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    println!(
+                        "current {} · latest {} · {}",
+                        status.current,
+                        status.latest,
+                        if status.available {
+                            "update available"
+                        } else {
+                            "up to date"
+                        }
+                    );
+                    if status.available {
+                        println!("run: dcode update");
+                    }
+                }
+                return Ok(());
+            }
+            if !status.available && !*force {
+                println!("dcode {} is up to date", status.current);
+                return Ok(());
+            }
+            let report =
+                dcode_update::install(dcode_update::DEFAULT_REPO, tag.as_deref(), *force).await?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("updated {} -> {}", report.current, report.installed);
+                println!("binary: {}", report.binary);
+                if let Some(daemon) = report.daemon {
+                    println!("daemon: {daemon}");
+                }
+            }
+        }
         Some(Command::Sessions) => {
             for name in Agent::list_sessions(&workspace)? {
                 println!("{name}");
@@ -276,6 +350,47 @@ async fn main() -> Result<()> {
                 run_tui(config, opencode).await?;
             }
         }
+    }
+    Ok(())
+}
+
+fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
+    let dcode = workspace.join(".dcode");
+    std::fs::create_dir_all(dcode.join("skills"))?;
+    let files = [
+        (
+            dcode.join("config.json"),
+            "{\n  \"auto_approve\": false,\n  \"save_sessions\": true\n}\n",
+        ),
+        (dcode.join("memory.md"), "# Project memory\n\n"),
+        (
+            dcode.join("skills").join("README.md"),
+            "# Skills\n\nDrop `<name>.md` here and run `/skill <name>`.\n",
+        ),
+        (workspace.join("AGENTS.md"), "# Project instructions\n\n"),
+    ];
+    for (path, body) in files {
+        if force || !path.exists() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, body)?;
+            println!("wrote {}", path.display());
+        } else {
+            println!("kept {}", path.display());
+        }
+    }
+    let ignore = workspace.join(".gitignore");
+    let marker = ".dcode/sessions/";
+    let existing = std::fs::read_to_string(&ignore).unwrap_or_default();
+    if !existing.contains(marker) {
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(".dcode/sessions/\n.dcode/export.md\n.dcode/checkpoints/\n.dcode/updates/\n");
+        std::fs::write(ignore, next)?;
+        println!("updated .gitignore");
     }
     Ok(())
 }

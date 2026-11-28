@@ -26,4 +26,5 @@ main / TUI
 - `dcode-daemon`: headless JSONL integration surface.
 - `dcode-telemetry`: local-only aggregation of `.dcode/sessions`. No network.
 - `dcode-doctor`: read-only environment diagnostics.
+- `dcode-update`: GitHub release download, SHA-256 verification, atomic replacement.
 - `dcode-tui`: presentation only.

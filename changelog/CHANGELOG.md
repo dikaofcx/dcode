@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Added `dcode update` with GitHub release discovery, SHA-256 verification and atomic binary replacement.
+- Added `dcode init` workspace bootstrap and shell completions.
+- Added release automation workflow and Dependabot.
+- Formatting and clippy are now CI gates.
+
 ## 0.2.0
 
 - Split JSON-RPC stdio transport into `dcode-rpc` (newline + LSP `Content-Length`).
@@ -9,6 +16,7 @@
 - Verified MCP against the Python MCP SDK and LSP against real `rust-analyzer`.
 - Added `dcode-telemetry` local-only usage summary (`dcode telemetry`), no network.
 - Added Python SDK client for `dcode-daemon` (`sdk/python/`).
+- Added `dcode update` (GitHub releases, SHA-256 verified, atomic replace), `dcode init`, and shell completions.
 - Added `dcode doctor` environment diagnostics and `bench/compare.py`.
 - Added release tarball + sha256 script, CLI integration tests, CI workflow, packaging and docs.
 

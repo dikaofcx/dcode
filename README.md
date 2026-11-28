@@ -40,6 +40,23 @@ binary with the agent loop, tools, protocols, policy and UI in one place.
 
 dcode is not a fork. It is an independent Rust implementation.
 
+## Workspace
+
+Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
+
+- `dcode-core` — config, events, usage, shared types
+- `dcode-client` — streaming HTTP transport + scripted transport
+- `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
+- `dcode-tools` — 37 workspace-confined tools
+- `dcode-agent` — agent loop, policy, compaction, session persistence
+- `dcode-harness` — scripted eval cases and reports
+- `dcode-tui` — ratatui full-screen interface
+- `dcode-sdk` — embeddable `SessionBuilder` for Rust programs
+- `dcode-daemon` — headless JSONL server for editors and scripts
+- `dcode-telemetry` — local-only session usage summary
+- `dcode-doctor` — environment and integration diagnostics
+- `dcode-update` — GitHub release self-update with SHA-256 verification
+
 ## Features
 
 | Area | What you get |
@@ -57,7 +74,8 @@ dcode is not a fork. It is an independent Rust implementation.
 | Sessions | save, resume, rename, fork, delete, export, stats |
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory |
-| Quality | 18 unit/integration tests, 10 scripted harness cases, CI |
+| Maintenance | `dcode update`, `dcode init`, shell completions |
+| Quality | 20 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -226,6 +244,18 @@ denied by default; set `DCODE_AUTO_APPROVE=1` only for trusted integrations.
 
 Python client: [`sdk/python`](sdk/python/). Details: [`docs/DAEMON.md`](docs/DAEMON.md).
 
+## Update, init and completions
+
+```bash
+dcode update --check   # check GitHub releases, no download
+dcode update           # install latest release (SHA-256 verified)
+dcode update --force   # reinstall current release
+dcode init             # scaffold .dcode/config.json, memory, skills, AGENTS.md
+dcode completions bash # bash | zsh | fish | powershell
+```
+
+Details: [`docs/UPDATING.md`](docs/UPDATING.md).
+
 ## Local telemetry and diagnostics
 
 ```bash
@@ -293,7 +323,8 @@ dcode / dcode-daemon / TUI
         ├── dcode-sdk        embeddable SessionBuilder
         ├── dcode-daemon     JSONL integration surface
         ├── dcode-telemetry  local-only session metrics
-        └── dcode-doctor     environment diagnostics
+        ├── dcode-doctor     environment diagnostics
+        └── dcode-update     GitHub release self-update
 ```
 
 More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/TOOLS.md`](docs/TOOLS.md).
