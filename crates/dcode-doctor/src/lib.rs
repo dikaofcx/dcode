@@ -63,7 +63,7 @@ mod tests {
     fn diagnose_current_workspace() {
         let report = check(Path::new("."));
         assert!(report.writable);
-        assert!(report.tools >= 37);
+        assert!(report.tools >= 38);
         assert!(report.git);
     }
 }

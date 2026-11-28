@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 37 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 38 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -75,7 +75,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
-| Quality | 22 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 23 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -162,7 +162,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **LSP (7):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_hover`,
   `lsp_completion`, `lsp_diagnostics`, `lsp_rename`
 - **Search (1):** `semantic_search`
-- **Agent (2):** `delegate`, `parallel`
+- **Agent (3):** `delegate`, `parallel`, `todo`
 
 Paths cannot escape the workspace. Destructive and shell tools ask for approval
 unless `--yes` or a permission rule allows them. Block any tool with
@@ -216,7 +216,7 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 `/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
 `/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/saveprompt`,
 `/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,
-`/permissions`, `/hooks`, `/protocol`, `/plugins`, `/skills`, `/skill`,
+`/permissions`, `/hooks`, `/protocol`, `/plugins`, `/todos`, `/skills`, `/skill`,
 `/memory`, `/image`, `/quit`.
 
 ## SDK and daemon
@@ -315,7 +315,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    37 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    38 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Added the `todo` tool and `/todos`: read or replace a persistent workspace todo list.
+- Todo statuses: `pending`, `in_progress`, `completed`.
+
 ## 0.2.1
 
 - Added `dcode update` with GitHub release discovery, SHA-256 verification and atomic binary replacement.

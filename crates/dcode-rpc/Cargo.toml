@@ -1,6 +1,6 @@
 [package]
 name = "dcode-rpc"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "JSON-RPC stdio transport for dcode MCP and LSP clients"
 license = "MIT"

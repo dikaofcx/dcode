@@ -7,6 +7,23 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+pub fn render_todos(items: &[Value]) -> String {
+    if items.is_empty() {
+        return "no todos".into();
+    }
+    let mut out = String::new();
+    for item in items {
+        let content = item.get("content").and_then(Value::as_str).unwrap_or("");
+        let mark = match item.get("status").and_then(Value::as_str) {
+            Some("completed") => "x",
+            Some("in_progress") => "~",
+            _ => " ",
+        };
+        out.push_str(&format!("- [{mark}] {content}\n"));
+    }
+    out.trim_end().to_string()
+}
+
 pub struct ToolRegistry {
     pub workspace: PathBuf,
     pub config: Config,
@@ -28,7 +45,7 @@ impl ToolRegistry {
                 Risk::Destructive
             }
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
-            | "move_file" | "git_stage" | "git_unstage" => Risk::Write,
+            | "move_file" | "git_stage" | "git_unstage" | "todo" => Risk::Write,
             _ => Risk::Safe,
         }
     }
@@ -250,6 +267,24 @@ impl ToolRegistry {
                 "Run several read-only child agents concurrently.",
                 json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}),
                 &["prompts"],
+            ),
+            tool(
+                "todo",
+                "Read or replace the workspace todo list. Omit items to read.",
+                json!({
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "content": {"type": "string"},
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
+                            },
+                            "required": ["content"]
+                        }
+                    }
+                }),
+                &[],
             ),
             tool(
                 "delegate",
@@ -495,6 +530,44 @@ impl ToolRegistry {
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
             "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
+            "todo" => {
+                let path = self.safe_path(".dcode/todos.json")?;
+                if let Some(items) = args.get("items").and_then(Value::as_array) {
+                    let clean: Vec<Value> = items
+                        .iter()
+                        .filter_map(|item| {
+                            let content = item.get("content").and_then(Value::as_str)?.trim();
+                            if content.is_empty() {
+                                return None;
+                            }
+                            let status = match item.get("status").and_then(Value::as_str) {
+                                Some("completed") => "completed",
+                                Some("in_progress") => "in_progress",
+                                _ => "pending",
+                            };
+                            Some(json!({"content": content, "status": status}))
+                        })
+                        .collect();
+                    self.ensure_parent(&path).await?;
+                    let body = serde_json::to_string_pretty(&json!({"items": clean}))?;
+                    self.atomic_write(&path, body.as_bytes()).await?;
+                    Ok(format!("todo list updated ({} items)", clean.len()))
+                } else {
+                    match tokio::fs::read_to_string(&path).await {
+                        Ok(text) => {
+                            let value: Value = serde_json::from_str(&text)
+                                .unwrap_or_else(|_| json!({"items": []}));
+                            let items = value
+                                .get("items")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            Ok(render_todos(&items))
+                        }
+                        Err(_) => Ok("no todos".into()),
+                    }
+                }
+            }
             "env_info" => Ok(format!(
                 "workspace: {}\nmodel: {}\nauto_approve: {}\ndenied: {:?}",
                 self.workspace.display(),
@@ -663,6 +736,20 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 37);
+        assert_eq!(ToolRegistry::schemas().len(), 38);
+    }
+
+    #[test]
+    fn todo_render_marks_status() {
+        let items = vec![
+            json!({"content": "read code", "status": "completed"}),
+            json!({"content": "write patch", "status": "in_progress"}),
+            json!({"content": "run tests", "status": "pending"}),
+        ];
+        assert_eq!(
+            render_todos(&items),
+            "- [x] read code\n- [~] write patch\n- [ ] run tests"
+        );
+        assert_eq!(render_todos(&[]), "no todos");
     }
 }

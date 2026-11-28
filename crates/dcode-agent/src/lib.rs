@@ -353,6 +353,17 @@ impl Agent {
                 self.config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "),
                 self.config.lsp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
             )),
+            "todos" => {
+                let path = self.config.workspace.join(".dcode").join("todos.json");
+                match std::fs::read_to_string(path) {
+                    Ok(text) => {
+                        let value: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({"items": []}));
+                        let items = value.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                        Handled(dcode_tools::render_todos(&items))
+                    }
+                    Err(_) => Handled("no todos".into()),
+                }
+            }
             "skills" => {
                 let skills = load_skills(&self.config.workspace);
                 Handled(if skills.is_empty() {
@@ -1248,6 +1259,7 @@ const HELP: &str = "\
 /mcp               list configured MCP servers
 /lsp               list configured LSP servers
 /plugins           list plugin manifests and integrations
+/todos             show the workspace todo list
 /skills            list reusable workflows from .dcode/skills
 /skill <name>      load a workflow into the next prompt
 /memory [add ...]  show or append project memory

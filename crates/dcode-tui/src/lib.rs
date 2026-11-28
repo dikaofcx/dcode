@@ -30,6 +30,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/fork <name>", "fork session"),
     ("/rmsession <name>", "delete session"),
     ("/tools", "list tools"),
+    ("/todos", "workspace todos"),
     ("/config", "resolved endpoint"),
     ("/clear", "clear context"),
     ("/compact", "shrink context"),
@@ -368,7 +369,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         }
     }
     lines.push(Line::from(""));
-    lines.push(styled(" tools  37 ", theme.accent, Modifier::BOLD));
+    lines.push(styled(" tools  38 ", theme.accent, Modifier::BOLD));
     lines.push(styled(
         &format!(" model  {}", truncate(&shorten_model(&app.model), 24)),
         Color::Gray,

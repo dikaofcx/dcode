@@ -1,6 +1,6 @@
 # Tools
 
-37 tools, all workspace-confined unless explicitly networked.
+38 tools, all workspace-confined unless explicitly networked.
 
 - Files (12): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Shell (1): `run_command`
