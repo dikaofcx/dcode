@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 50 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 51 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -79,7 +79,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 30 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 31 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -161,8 +161,8 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Shell (1):** `run_command`
 - **Verify (1):** `run_tests`
 - **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
-- **Git (8):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
-  `git_stage`, `git_unstage`, `git_commit`
+- **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
+  `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - **Environment (1):** `env_info`
 - **Web (3):** `web_fetch`, `web_search`, `browser_open`
 - **MCP (2):** `mcp_tools`, `mcp_call`
@@ -366,7 +366,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    50 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    51 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

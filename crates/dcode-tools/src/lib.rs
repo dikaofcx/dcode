@@ -137,7 +137,8 @@ impl ToolRegistry {
             | "lsp_apply_code_action"
             | "apply_workspace_edit"
             | "apply_patch"
-            | "run_tests" => Risk::Destructive,
+            | "run_tests"
+            | "git_worktree" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
             _ => Risk::Safe,
@@ -223,6 +224,12 @@ impl ToolRegistry {
                 "Run a shell command in the workspace. Needs approval.",
                 p(&[("command", "string")]),
                 &["command"],
+            ),
+            tool(
+                "git_worktree",
+                "Create, list, or remove git worktrees for isolated parallel work.",
+                json!({"action": {"type": "string", "enum": ["add", "list", "remove"]}, "path": {"type": "string"}, "branch": {"type": "string"}}),
+                &["action"],
             ),
             tool(
                 "apply_patch",
@@ -630,6 +637,28 @@ impl ToolRegistry {
                 s.push_str(&String::from_utf8_lossy(&out.stdout));
                 s.push_str(&String::from_utf8_lossy(&out.stderr));
                 Ok(cap(&s, 20000))
+            }
+            "git_worktree" => {
+                let action = str_arg(args, "action")?;
+                match action {
+                    "list" => self.git(&["worktree", "list", "--porcelain"]).await,
+                    "add" => {
+                        let path = self.safe_path(str_arg(args, "path")?)?;
+                        let path = path.to_string_lossy().to_string();
+                        match opt_str(args, "branch") {
+                            Some(branch) => {
+                                self.git(&["worktree", "add", &path, "-b", branch]).await
+                            }
+                            None => self.git(&["worktree", "add", &path]).await,
+                        }
+                    }
+                    "remove" => {
+                        let path = self.safe_path(str_arg(args, "path")?)?;
+                        let path = path.to_string_lossy().to_string();
+                        self.git(&["worktree", "remove", &path, "--force"]).await
+                    }
+                    other => Err(anyhow!("unknown worktree action: {other}")),
+                }
             }
             "apply_patch" => {
                 let patch = str_arg(args, "patch")?;
@@ -1152,7 +1181,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 50);
+        assert_eq!(ToolRegistry::schemas().len(), 51);
     }
 
     #[test]
@@ -1218,6 +1247,65 @@ mod tests {
             .unwrap();
         assert!(out.contains("1 edits"), "output: {out}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn worktree_add_list_remove() {
+        let root = std::env::temp_dir().join(format!("dcode_wt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("f"), "hi").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "f"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "init"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "add", "path": ".dcode/wt", "branch": "wt"}),
+            )
+            .await
+            .unwrap();
+        assert!(root.join(".dcode/wt/f").exists());
+        let list = registry
+            .execute("git_worktree", &json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(list.contains("wt"));
+        registry
+            .execute(
+                "git_worktree",
+                &json!({"action": "remove", "path": ".dcode/wt"}),
+            )
+            .await
+            .unwrap();
+        assert!(!root.join(".dcode/wt/f").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13
+
+- Added `git_worktree`: add, list and remove isolated worktrees for parallel agent work.
+
 ## 0.2.12
 
 - Added `apply_patch`: apply unified diffs with `git apply --check` first.

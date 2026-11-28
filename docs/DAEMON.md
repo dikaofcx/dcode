@@ -18,7 +18,7 @@ Responses:
 
 ```json
 {"id":"1","ok":true,"pong":true}
-{"id":"2","ok":true,"kind":"handled","text":"tools (50): ..."}
+{"id":"2","ok":true,"kind":"handled","text":"tools (51): ..."}
 {"id":"3","ok":true,"text":"..."}
 ```
 
