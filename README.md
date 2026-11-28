@@ -80,7 +80,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 98 unit/integration tests, 11 scripted harness cases, CI |
+| Quality | 97 unit/integration tests, 11 scripted harness cases, CI |
 
 ## Install
 
