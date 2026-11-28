@@ -176,12 +176,18 @@
     opacity: .5; pointer-events: none;
   }
   .hero > .wrap { position: relative; }
-  .torus-wrap {
-    width: min(240px, 56vw); aspect-ratio: 1; margin: 0 auto 16px;
+  .brand-mark {
+    width: min(240px, 56vw); aspect-ratio: 1; margin: 0 auto 16px; color: var(--ink);
     animation: rise .9s var(--ease) both;
   }
-  #torus { width: 100%; height: 100%; color: var(--ink); cursor: grab; touch-action: pan-y; }
-  #torus:active { cursor: grabbing; }
+  .brand-mark svg {
+    width: 100%; height: 100%; overflow: visible; transform-origin: 50% 50%;
+    animation: mark-sway 10s ease-in-out infinite;
+  }
+  @keyframes mark-sway {
+    0%, 100% { transform: perspective(760px) rotateY(-9deg) rotateX(3deg); }
+    50% { transform: perspective(760px) rotateY(7deg) rotateX(-2deg); }
+  }
   .kicker {
     display: inline-flex; align-items: center; gap: 9px; margin: 0 0 12px;
     color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
@@ -392,7 +398,7 @@
     .nav a[data-optional] { display: none; }
     .mobile-nav { display: block; }
     .hero { padding-top: 26px; }
-    .torus-wrap { width: min(230px, 64vw); }
+    .brand-mark { width: min(230px, 64vw); }
     h1 { max-width: 13ch; }
     .install-bar { border-radius: 12px; padding-left: 12px; }
     .install-bar code { font-size: 10.5px; }
@@ -412,7 +418,7 @@
     .theme-toggle { width: 30px; height: 30px; }
     .mobile-nav > summary { min-height: 30px; padding-inline: 5px; font-size: 10px; }
     .hero { padding-top: 18px; }
-    .torus-wrap { width: min(178px, 56vw); margin-bottom: 10px; }
+    .brand-mark { width: min(178px, 56vw); margin-bottom: 10px; }
     h1 { max-width: 14ch; font-size: clamp(2.1rem, 10.5vw, 2.35rem); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -465,8 +471,20 @@
 <main id="main">
   <section class="hero" aria-labelledby="hero-title">
     <div class="wrap">
-      <div class="torus-wrap">
-        <canvas id="torus" width="300" height="300" tabindex="0" role="img" aria-label="Interactive dot-matrix torus. Use arrow keys or drag to rotate it.">Interactive dot-matrix torus. Use arrow keys or drag to rotate it.</canvas>
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 240 240">
+          <defs>
+            <pattern id="dmark-dots" width="10" height="10" patternUnits="userSpaceOnUse">
+              <circle cx="5" cy="5" r="2.15" fill="currentColor"/>
+            </pattern>
+            <path id="dmark-shape" fill-rule="evenodd" d="M33 22H109A98 98 0 0 1 109 218H33ZM71 60H109A60 60 0 0 1 109 180H71Z"/>
+          </defs>
+          <g fill="url(#dmark-dots)" opacity=".11">
+            <use href="#dmark-shape" x="7" y="7"/>
+            <use href="#dmark-shape" x="4" y="4"/>
+          </g>
+          <use href="#dmark-shape" fill="url(#dmark-dots)"/>
+        </svg>
       </div>
       <p class="kicker"><span class="status-dot" aria-hidden="true"></span>v{{stats.version}} · Rust · local-first · MIT</p>
       <h1 id="hero-title">A coding agent<br><span class="soft">you can audit.</span></h1>
@@ -886,147 +904,6 @@ dcode update --check</pre>
     root.classList.add("reveal-ready");
   }
 
-  /* ---------- dot-matrix torus ---------- */
-  var canvas = document.getElementById("torus");
-  if (!canvas) return;
-  var ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  var R = 92, r = 34, MAJOR = 88, MINOR = 20;
-  var points = [];
-  for (var i = 0; i < MAJOR; i++) {
-    var u = (i / MAJOR) * Math.PI * 2;
-    var cu = Math.cos(u), su = Math.sin(u);
-    for (var j = 0; j < MINOR; j++) {
-      var v = (j / MINOR) * Math.PI * 2;
-      var cv = Math.cos(v), sv = Math.sin(v);
-      points.push({
-        x: (R + r * cv) * cu,
-        y: (R + r * cv) * su,
-        z: r * sv,
-        nx: cv * cu,
-        ny: cv * su,
-        nz: sv
-      });
-    }
-  }
-
-  var width = 0, height = 0, dpr = 1;
-  var yaw = 0.6, pitch = 0.52;
-  var drag = null;
-  var raf = 0;
-  var visible = true;
-
-  function resize() {
-    var rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    width = rect.width;
-    height = rect.height;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    if (reduceMotion) draw();
-  }
-
-  function rotate(x, y, z) {
-    var cy = Math.cos(yaw), sy = Math.sin(yaw);
-    var x1 = x * cy + z * sy;
-    var z1 = -x * sy + z * cy;
-    var cp = Math.cos(pitch), sp = Math.sin(pitch);
-    var y1 = y * cp - z1 * sp;
-    var z2 = y * sp + z1 * cp;
-    return [x1, y1, z2];
-  }
-
-  function draw() {
-    if (!width || !height) return;
-    var color = getComputedStyle(canvas).color;
-    var scale = Math.min(width, height) / 310;
-    var lx = -0.42, ly = -0.55, lz = 0.72;
-    var projected = [];
-
-    for (var k = 0; k < points.length; k++) {
-      var p = points[k];
-      var point = rotate(p.x, p.y, p.z);
-      var normal = rotate(p.nx, p.ny, p.nz);
-      var perspective = 430 / (430 - point[2]);
-      projected.push({
-        x: width / 2 + point[0] * perspective * scale,
-        y: height / 2 + point[1] * perspective * scale,
-        z: point[2],
-        s: perspective * scale,
-        lum: Math.max(0, normal[0] * lx + normal[1] * ly + normal[2] * lz)
-      });
-    }
-    projected.sort(function (a, b) { return a.z - b.z; });
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = color;
-    for (var n = 0; n < projected.length; n++) {
-      var dot = projected[n];
-      var light = Math.pow(dot.lum, 1.35);
-      ctx.globalAlpha = Math.min(0.96, 0.1 + light * 0.84);
-      ctx.beginPath();
-      ctx.arc(dot.x, dot.y, Math.max(0.45, (0.55 + light * 1.55) * dot.s), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function frame() {
-    if (!reduceMotion) {
-      yaw += 0.0034;
-      draw();
-      if (visible) raf = requestAnimationFrame(frame);
-    }
-  }
-
-  canvas.addEventListener("pointerdown", function (event) {
-    drag = { x: event.clientX, y: event.clientY };
-    canvas.setPointerCapture(event.pointerId);
-  });
-  canvas.addEventListener("keydown", function (event) {
-    var step = event.shiftKey ? 0.18 : 0.08;
-    if (event.key === "ArrowLeft") yaw -= step;
-    else if (event.key === "ArrowRight") yaw += step;
-    else if (event.key === "ArrowUp") pitch = Math.max(-1.15, pitch - step);
-    else if (event.key === "ArrowDown") pitch = Math.min(1.15, pitch + step);
-    else return;
-    event.preventDefault();
-    draw();
-  });
-  canvas.addEventListener("pointermove", function (event) {
-    if (!drag) return;
-    yaw += (event.clientX - drag.x) * 0.009;
-    pitch = Math.max(-1.15, Math.min(1.15, pitch + (event.clientY - drag.y) * 0.006));
-    drag = { x: event.clientX, y: event.clientY };
-    draw();
-  });
-  function endDrag() { drag = null; }
-  canvas.addEventListener("pointerup", endDrag);
-  canvas.addEventListener("pointercancel", endDrag);
-
-  document.addEventListener("visibilitychange", function () {
-    visible = !document.hidden;
-    if (visible && !reduceMotion) {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(frame);
-    }
-  });
-
-  document.addEventListener("dcode:theme", function () {
-    if (reduceMotion) draw();
-  });
-
-  if ("ResizeObserver" in window) {
-    new ResizeObserver(resize).observe(canvas);
-  } else {
-    window.addEventListener("resize", resize);
-  }
-  resize();
-  draw();
-  if (!reduceMotion) raf = requestAnimationFrame(frame);
 })();
 </script>
 </body>
