@@ -324,6 +324,6 @@ MIT © [dikaofcx](https://github.com/dikaofcx)
 
 **dcode** — small binary, serious agent.
 
-[GitHub](https://github.com/dikaofcx/dcode) · [Telegram](https://t.me/dikaacode)
+[GitHub](https://github.com/dikaofcx/dcode) · [Website](https://dikaofcx.github.io/dcode/) · [Telegram](https://t.me/dikaacode)
 
 </div>
