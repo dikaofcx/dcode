@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.12
+
+- Added `apply_patch`: apply unified diffs with `git apply --check` first.
+- Added `run_tests`: auto-detect Cargo, npm, Go, pytest or Make and return pass/fail plus output.
+
 ## 0.2.11
 
 - Added `lsp_apply_code_action` and `dcode fix <path> <line> <character> [--title]`: apply a preferred or title-matched code action.

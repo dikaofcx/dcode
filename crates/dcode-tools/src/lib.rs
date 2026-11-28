@@ -135,7 +135,9 @@ impl ToolRegistry {
             | "lsp_rename"
             | "lsp_formatting"
             | "lsp_apply_code_action"
-            | "apply_workspace_edit" => Risk::Destructive,
+            | "apply_workspace_edit"
+            | "apply_patch"
+            | "run_tests" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
             _ => Risk::Safe,
@@ -221,6 +223,18 @@ impl ToolRegistry {
                 "Run a shell command in the workspace. Needs approval.",
                 p(&[("command", "string")]),
                 &["command"],
+            ),
+            tool(
+                "apply_patch",
+                "Apply a unified diff inside the workspace with git apply.",
+                json!({"patch": {"type": "string"}}),
+                &["patch"],
+            ),
+            tool(
+                "run_tests",
+                "Run the project test command and return pass/fail plus output.",
+                json!({"command": {"type": "string"}, "timeout": {"type": "integer"}}),
+                &[],
             ),
             tool(
                 "git_status",
@@ -617,6 +631,46 @@ impl ToolRegistry {
                 s.push_str(&String::from_utf8_lossy(&out.stderr));
                 Ok(cap(&s, 20000))
             }
+            "apply_patch" => {
+                let patch = str_arg(args, "patch")?;
+                self.git_stdin(&["apply", "--check", "-"], patch.as_bytes())
+                    .await?;
+                self.git_stdin(&["apply", "-"], patch.as_bytes()).await?;
+                Ok("applied patch".to_string())
+            }
+            "run_tests" => {
+                let command = match opt_str(args, "command") {
+                    Some(command) => command.to_string(),
+                    None => detect_test_command(&self.workspace)
+                        .ok_or_else(|| anyhow!("no test command detected"))?
+                        .to_string(),
+                };
+                let timeout = args
+                    .get("timeout")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(180)
+                    .clamp(5, 900);
+                let out = tokio::time::timeout(
+                    std::time::Duration::from_secs(timeout),
+                    tokio::process::Command::new("sh")
+                        .arg("-c")
+                        .arg(&command)
+                        .current_dir(&self.workspace)
+                        .stdin(Stdio::null())
+                        .output(),
+                )
+                .await
+                .map_err(|_| anyhow!("tests timed out after {timeout}s"))??;
+                let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                Ok(json!({
+                    "command": command,
+                    "exit_code": out.status.code().unwrap_or(-1),
+                    "passed": out.status.success(),
+                    "output": cap(text.trim(), 8000)
+                })
+                .to_string())
+            }
             "git_status" => self.git(&["status", "--short"]).await,
             "git_diff" => self.git(&["diff", "--stat"]).await,
             "git_log" => {
@@ -921,6 +975,27 @@ impl ToolRegistry {
         Ok(cap(if s.trim().is_empty() { "(clean)" } else { &s }, 10000))
     }
 
+    async fn git_stdin(&self, args: &[&str], input: &[u8]) -> Result<String> {
+        use tokio::io::AsyncWriteExt;
+        let mut child = tokio::process::Command::new("git")
+            .args(args)
+            .current_dir(&self.workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input).await?;
+        }
+        let out = child.wait_with_output().await?;
+        let mut s = String::from_utf8_lossy(&out.stdout).to_string();
+        s.push_str(&String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            return Err(anyhow!("git {}: {}", args.join(" "), s.trim()));
+        }
+        Ok(cap(s.trim(), 4000).to_string())
+    }
+
     /// Write via temp file + rename: a crash mid-write cannot truncate the target.
     async fn atomic_write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.ensure_parent(path).await?;
@@ -1025,6 +1100,22 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+fn detect_test_command(root: &Path) -> Option<&'static str> {
+    if root.join("Cargo.toml").exists() {
+        Some("cargo test --workspace -q")
+    } else if root.join("package.json").exists() {
+        Some("npm test --silent")
+    } else if root.join("go.mod").exists() {
+        Some("go test ./...")
+    } else if root.join("pyproject.toml").exists() || root.join("setup.py").exists() {
+        Some("python3 -m pytest -q")
+    } else if root.join("Makefile").exists() {
+        Some("make test")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1061,7 +1152,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 48);
+        assert_eq!(ToolRegistry::schemas().len(), 50);
     }
 
     #[test]
@@ -1076,6 +1167,28 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[tokio::test]
+    async fn applies_unified_patch() {
+        let root = std::env::temp_dir().join(format!("dcode_patch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.rs");
+        std::fs::write(&file, "fn old() {}\n").unwrap();
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn new() {}\n";
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let out = registry
+            .execute("apply_patch", &json!({"patch": patch}))
+            .await
+            .unwrap();
+        assert_eq!(out, "applied patch");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -1105,6 +1218,27 @@ mod tests {
             .unwrap();
         assert!(out.contains("1 edits"), "output: {out}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn run_tests_reports_exit_code() {
+        let root = std::env::temp_dir().join(format!("dcode_tests_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let out = registry
+            .execute("run_tests", &json!({"command": "printf hello"}))
+            .await
+            .unwrap();
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["passed"], true);
+        assert_eq!(report["exit_code"], 0);
+        assert!(report["output"].as_str().unwrap().contains("hello"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
