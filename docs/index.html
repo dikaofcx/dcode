@@ -311,6 +311,328 @@
       *, *::before, *::after { animation: none !important; transition: none !important; }
       .motion-ready .reveal { opacity: 1; transform: none; }
     }
+/* Benchmark, evaluation and tool catalog. */
+.dcode-a-section { padding: clamp(68px, 8vw, 104px) 0; border-top: 1px solid var(--line, #28364d); }
+.dcode-a-section-head { display: grid; grid-template-columns: minmax(155px, .34fr) minmax(0, 1fr); gap: 36px; align-items: start; margin-bottom: 42px; }
+.dcode-a-kicker { margin: 5px 0 0; color: var(--quiet, #75849d); font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; }
+.dcode-a-kicker span { display: inline-block; margin-right: 10px; color: var(--blue, #78adff); }
+.dcode-a-section h2 { max-width: 18ch; margin: 0; color: var(--text, #edf3ff); font-size: clamp(32px, 5vw, 58px); font-weight: 500; line-height: 1.04; letter-spacing: -.055em; }
+.dcode-a-intro { max-width: 66ch; margin: 16px 0 0; color: var(--muted, #a5b2c7); font-size: 16px; }
+.dcode-a-section code { color: var(--text, #edf3ff); font: .92em/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-bench-layout { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: clamp(28px, 6vw, 78px); align-items: start; }
+.dcode-a-terminal { overflow: hidden; border: 1px solid var(--line, #28364d); border-radius: 7px; background: var(--code, #080d18); }
+.dcode-a-terminal-bar { display: flex; justify-content: space-between; gap: 14px; padding: 11px 14px; border-bottom: 1px solid rgba(165,178,199,.2); color: #9ba9be; font: 10px/1.4 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em; }
+.dcode-a-status { color: var(--amber, #ffc46e); }
+.dcode-a-terminal pre { margin: 0; overflow: auto; padding: 18px 16px 20px; color: #e5edf8; font: 12px/1.85 "IBM Plex Mono", ui-monospace, monospace; tab-size: 2; }
+.dcode-a-prompt { color: #70e2be; }
+.dcode-a-key { color: #8ebaff; }
+.dcode-a-string { color: #70e2be; }
+.dcode-a-bool { color: #ffd080; }
+.dcode-a-note { margin: 18px 0 0; padding: 15px 16px; border-left: 2px solid var(--amber, #ffc46e); background: var(--bg-soft, #101729); color: var(--muted, #a5b2c7); font-size: 12px; }
+.dcode-a-note strong { color: var(--text, #edf3ff); }
+.dcode-a-note-blue { border-left-color: var(--blue, #78adff); }
+.dcode-a-table-wrap { min-width: 0; }
+.dcode-a-table { width: 100%; border-collapse: collapse; color: var(--muted, #a5b2c7); font-size: 13px; }
+.dcode-a-table caption { margin-bottom: 14px; color: var(--quiet, #75849d); text-align: left; font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-table th, .dcode-a-table td { padding: 14px 12px; border-top: 1px solid var(--line, #28364d); text-align: right; }
+.dcode-a-table th:first-child, .dcode-a-table td:first-child { text-align: left; }
+.dcode-a-table thead th { color: var(--quiet, #75849d); font: 10px/1.4 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.dcode-a-table tbody th { color: var(--text, #edf3ff); font-weight: 600; }
+.dcode-a-table-foot { margin: 14px 0 0; color: var(--quiet, #75849d); font-size: 11px; line-height: 1.55; }
+.dcode-a-source-links { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 18px 0 0; font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-source-links a { color: var(--muted, #a5b2c7); }
+.dcode-a-source-links a:hover { color: var(--blue, #78adff); }
+.dcode-a-harness-grid { display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); gap: clamp(28px, 6vw, 76px); align-items: start; }
+.dcode-a-steps { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line, #28364d); }
+.dcode-a-steps li { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 15px; padding: 19px 0; border-bottom: 1px solid var(--line, #28364d); }
+.dcode-a-steps li > span { color: var(--blue, #78adff); font: 11px/1.6 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-steps h3 { margin: 0; color: var(--text, #edf3ff); font-size: 16px; font-weight: 600; }
+.dcode-a-steps p { margin: 5px 0 0; color: var(--muted, #a5b2c7); font-size: 13px; }
+.dcode-a-code-stack { display: grid; gap: 18px; min-width: 0; }
+.dcode-a-tool-catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line, #28364d); border-left: 1px solid var(--line, #28364d); }
+.dcode-a-tool-group { min-width: 0; padding: 20px 20px 22px; border-right: 1px solid var(--line, #28364d); border-bottom: 1px solid var(--line, #28364d); }
+.dcode-a-tool-group h3 { margin: 0; color: var(--text, #edf3ff); font-size: 16px; font-weight: 600; }
+.dcode-a-tool-group h3 span { display: inline-block; min-width: 25px; margin-right: 8px; color: var(--blue, #78adff); font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-tool-group p { margin: 8px 0 0; color: var(--muted, #a5b2c7); font-size: 12px; line-height: 1.55; }
+.dcode-a-tool-group .dcode-a-tool-list { display: flex; flex-wrap: wrap; gap: 5px 9px; margin-top: 14px; }
+.dcode-a-tool-list code { color: var(--blue, #78adff); font-size: 10px; overflow-wrap: anywhere; }
+.dcode-a-catalog-footer { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 18px; color: var(--quiet, #75849d); font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcode-a-catalog-footer a { color: var(--muted, #a5b2c7); }
+.dcode-a-catalog-footer a:hover { color: var(--blue, #78adff); }
+@media (max-width: 850px) {
+  .dcode-a-bench-layout, .dcode-a-harness-grid { grid-template-columns: 1fr; }
+  .dcode-a-tool-catalog { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .dcode-a-section-head { grid-template-columns: 1fr; gap: 15px; margin-bottom: 30px; }
+  .dcode-a-section h2 { max-width: 16ch; }
+  .dcode-a-tool-catalog { grid-template-columns: 1fr; }
+  .dcode-a-catalog-footer { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 460px) {
+  .dcode-a-section { padding: 60px 0; }
+  .dcode-a-table { font-size: 12px; }
+  .dcode-a-table th, .dcode-a-table td { padding-inline: 7px; }
+  .dcode-a-terminal pre { font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcode-a-section *, .dcode-a-section *::before, .dcode-a-section *::after { scroll-behavior: auto !important; transition: none !important; }
+}
+
+.dcb-section {
+  padding: 92px 0;
+  border-top: 1px solid var(--line);
+}
+.dcb-section--tint { background: var(--bg-soft); }
+.dcb-section h2 { max-width: 18ch; }
+.dcb-section-head {
+  display: grid;
+  grid-template-columns: minmax(155px, .34fr) minmax(0, 1fr);
+  gap: 36px;
+  align-items: start;
+  margin-bottom: 42px;
+}
+.dcb-section-head .section-kicker { margin: 5px 0 0; }
+.dcb-section-head .section-intro { max-width: 64ch; }
+.dcb-session-grid {
+  display: grid;
+  grid-template-columns: 1.2fr .8fr;
+  gap: 1px;
+  border: 1px solid var(--line);
+  background: var(--line);
+}
+.dcb-session-card {
+  min-width: 0;
+  min-height: 238px;
+  padding: clamp(22px, 3vw, 34px);
+  background: var(--surface);
+}
+.dcb-session-card--wide { grid-row: span 2; }
+.dcb-card-top, .dcb-terminal-bar, .dcb-release-head, .dcb-transparency {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.dcb-index, .dcb-file, .dcb-overline, .dcb-command-label {
+  color: var(--quiet);
+  font: 10px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.dcb-session-card h3, .dcb-custom-card h3, .dcb-release-item h3 {
+  margin: 25px 0 10px;
+  font-size: 21px;
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+.dcb-session-card p, .dcb-custom-card p, .dcb-release-item p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dcb-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 23px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font: 9px/1.1 "IBM Plex Mono", ui-monospace, monospace;
+  white-space: nowrap;
+}
+.dcb-chip--mint { border-color: color-mix(in srgb, var(--mint) 45%, var(--line)); color: var(--mint); }
+.dcb-chip--amber { border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); color: var(--amber); }
+.dcb-chip--rose { border-color: color-mix(in srgb, var(--rose) 45%, var(--line)); color: var(--rose); }
+.dcb-key-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 14px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font: 11px/1.45 "IBM Plex Mono", ui-monospace, monospace;
+}
+.dcb-key-grid kbd {
+  display: inline-block;
+  min-width: 25px;
+  margin-right: 5px;
+  padding: 3px 5px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
+.dcb-card-note { margin-top: 20px !important; color: var(--quiet) !important; font-size: 11px !important; }
+.dcb-session-card code, .dcb-automation-copy code, .dcb-custom-card code, .dcb-release-item code { color: var(--text); font: .9em "IBM Plex Mono", ui-monospace, monospace; }
+.dcb-arrow-link, .dcb-custom-card a, .dcb-release-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 24px;
+  color: var(--blue);
+  font: 11px/1.4 "IBM Plex Mono", ui-monospace, monospace;
+  text-underline-offset: .24em;
+}
+.dcb-command-rail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 18px 2px 0;
+}
+.dcb-command-rail code { color: var(--muted); font: 11px/1.4 "IBM Plex Mono", ui-monospace, monospace; }
+.dcb-automation-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(250px, .9fr);
+  gap: clamp(30px, 7vw, 92px);
+  align-items: start;
+}
+.dcb-terminal {
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--code);
+  box-shadow: var(--shadow);
+}
+.dcb-terminal-bar {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-bottom: 1px solid rgba(165,178,199,.18);
+  color: #9ba9be;
+  font: 10px/1.3 "IBM Plex Mono", ui-monospace, monospace;
+}
+.dcb-terminal-bar > span:first-child { display: inline-flex; gap: 5px; }
+.dcb-terminal-bar i { width: 7px; height: 7px; border-radius: 50%; background: #627089; }
+.dcb-terminal-bar i:first-child { background: #ff7d91; }
+.dcb-terminal-bar i:nth-child(2) { background: #ffc46e; }
+.dcb-terminal-bar i:nth-child(3) { background: #61e5c3; }
+.dcb-terminal pre { padding: 24px 22px 28px; color: #e5edf8; font: 12px/2 "IBM Plex Mono", ui-monospace, monospace; overflow: auto; }
+.dcb-prompt { color: #70e2be; }
+.dcb-dim { color: #7f8ea8; }
+.dcb-automation-copy { border-top: 1px solid var(--line); }
+.dcb-stat-row { display: grid; grid-template-columns: 36px minmax(0,1fr); gap: 14px; padding: 18px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+.dcb-stat-row strong { color: var(--blue); font: 11px/1.5 "IBM Plex Mono", ui-monospace, monospace; }
+.dcb-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 45px;
+  margin-top: 24px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--text);
+  font: 11px/1.25 "IBM Plex Mono", ui-monospace, monospace;
+  text-decoration: none;
+}
+.dcb-button:hover { border-color: var(--blue); text-decoration: none; }
+.dcb-button--solid { border-color: var(--blue); background: var(--blue); color: var(--blue-ink); }
+.dcb-subagent-board { display: grid; grid-template-columns: minmax(180px, .5fr) 80px minmax(0, 1.5fr); align-items: center; gap: 0; padding: clamp(22px, 4vw, 42px); border: 1px solid var(--line); background: var(--surface); }
+.dcb-branch { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.dcb-branch strong { display: block; color: var(--text); font-size: 14px; line-height: 1.35; }
+.dcb-branch small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.dcb-node { display: grid; flex: 0 0 38px; place-items: center; width: 38px; height: 38px; border: 1px solid var(--blue); border-radius: 50%; color: var(--blue); font: 11px/1 "IBM Plex Mono", ui-monospace, monospace; }
+.dcb-branch--parent { align-self: start; padding-top: 28px; }
+.dcb-branch-list { display: grid; gap: 10px; }
+.dcb-branch-list .dcb-branch { padding: 15px; border: 1px solid var(--line); background: var(--bg-soft); }
+.dcb-branch-list .dcb-chip { margin-left: auto; }
+.dcb-branch--read .dcb-node { border-color: var(--mint); color: var(--mint); }
+.dcb-branch--write .dcb-node { border-color: var(--amber); color: var(--amber); }
+.dcb-branch--guard .dcb-node { border-color: var(--rose); color: var(--rose); }
+.dcb-fork-lines { position: relative; height: 150px; }
+.dcb-fork-lines::before { content: ""; position: absolute; top: 50%; right: 0; left: 0; border-top: 1px dashed var(--line-strong); }
+.dcb-fork-lines span { position: absolute; right: 0; width: 50%; border-top: 1px dashed var(--line-strong); }
+.dcb-fork-lines span:first-child { top: 23%; }
+.dcb-fork-lines span:nth-child(2) { top: 50%; }
+.dcb-fork-lines span:nth-child(3) { top: 77%; }
+.dcb-footnote { margin: 15px 0 0; color: var(--quiet); font-size: 11px; }
+.dcb-custom-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; border: 1px solid var(--line); background: var(--line); }
+.dcb-custom-card { min-width: 0; min-height: 287px; padding: 25px 21px; background: var(--surface); }
+.dcb-custom-card--accent { box-shadow: inset 0 3px 0 var(--mint); }
+.dcb-custom-card h3 { margin-top: 32px; }
+.dcb-custom-card a { margin-top: 23px; font-size: 10px; }
+.dcb-transparency { align-items: start; margin-top: 30px; padding: 25px 0 0; border-top: 1px solid var(--line); }
+.dcb-transparency h3 { margin: 8px 0 0; font-size: 20px; letter-spacing: -.03em; }
+.dcb-transparency p { max-width: 54ch; margin: 0; color: var(--muted); font-size: 13px; }
+.dcb-release { padding-bottom: 110px; }
+.dcb-release-head { align-items: end; margin-bottom: 38px; }
+.dcb-release-head .section-intro { max-width: 57ch; }
+.dcb-release-head .dcb-button { flex: 0 0 auto; margin: 0; }
+.dcb-release-list { border-top: 1px solid var(--line); }
+.dcb-release-item { display: grid; grid-template-columns: minmax(155px, .34fr) minmax(0, 1fr); gap: 36px; padding: 26px 0; border-bottom: 1px solid var(--line); }
+.dcb-release-item--latest { border-left: 3px solid var(--mint); padding-left: 18px; }
+.dcb-version span { display: block; color: var(--text); font: 600 17px/1.35 "IBM Plex Mono", ui-monospace, monospace; }
+.dcb-version b { display: block; margin-top: 7px; color: var(--quiet); font: 9px/1.4 "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.dcb-release-item h3 { margin: 0 0 8px; }
+.dcb-release-footer { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 24px 0 0; color: var(--quiet); font: 11px/1.4 "IBM Plex Mono", ui-monospace, monospace; }
+
+@media (max-width: 900px) {
+  .dcb-session-grid { grid-template-columns: 1fr 1fr; }
+  .dcb-session-card--wide { grid-row: auto; grid-column: 1 / -1; }
+  .dcb-automation-layout { grid-template-columns: 1fr; }
+  .dcb-custom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dcb-subagent-board { grid-template-columns: 1fr; gap: 22px; }
+  .dcb-branch--parent { padding-top: 0; }
+  .dcb-fork-lines { display: none; }
+}
+@media (max-width: 720px) {
+  .dcb-section { padding: 68px 0; }
+  .dcb-section-head { grid-template-columns: 1fr; gap: 15px; margin-bottom: 30px; }
+  .dcb-session-grid { grid-template-columns: 1fr; }
+  .dcb-session-card { min-height: 0; }
+  .dcb-key-grid { grid-template-columns: 1fr; }
+  .dcb-release-head, .dcb-transparency { display: block; }
+  .dcb-release-head .dcb-button { margin-top: 24px; }
+  .dcb-transparency p { margin-top: 18px; }
+  .dcb-release-item { grid-template-columns: 1fr; gap: 13px; }
+  .dcb-branch-list .dcb-branch { align-items: flex-start; flex-wrap: wrap; }
+  .dcb-branch-list .dcb-chip { margin-left: 52px; }
+}
+@media (max-width: 460px) {
+  .dcb-custom-grid { grid-template-columns: 1fr; }
+  .dcb-custom-card { min-height: 0; }
+  .dcb-terminal pre { padding-inline: 15px; font-size: 11px; }
+  .dcb-command-rail { gap: 8px 13px; }
+  .dcb-subagent-board { padding: 18px; }
+  .dcb-branch-list .dcb-branch { padding: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcb-section *, .dcb-section *::before, .dcb-section *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
+
+
+    .brand-avatar { width: 42px; height: 42px; border: 1px solid var(--line-strong); border-radius: 50%; object-fit: cover; }
+    .hero-product { position: relative; padding: 1px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
+    .hero-product-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding: 14px 17px; color:var(--muted); font: 10px/1.4 "IBM Plex Mono",monospace; letter-spacing:.07em; }
+    .hero-product-head span:last-child { color:var(--mint); }
+    .hero-screen { display:block; width:100%; height:auto; border-radius: 0 0 9px 9px; }
+    .hero-mascot { position:absolute; right:-30px; bottom:-64px; width:clamp(125px, 17vw, 220px); height:auto; pointer-events:none; filter:drop-shadow(0 18px 16px rgba(0,0,0,.3)); }
+    .hero-visual .visual-caption { max-width:70%; margin-top:14px; }
+    .screen-gallery { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; }
+    .screen-shot { min-width:0; margin:0; }
+    .screen-shot a { display:block; border:1px solid var(--line-strong); border-radius:7px; overflow:hidden; background:var(--code); }
+    .screen-shot img { display:block; width:100%; height:auto; }
+    .screen-shot figcaption { display:grid; gap:4px; padding:12px 2px 0; }
+    .screen-shot figcaption span { color:var(--quiet); font:10px/1.5 "IBM Plex Mono",monospace; }
+    .screen-shot figcaption b { color:var(--text); font-size:14px; }
+    .gallery-note { margin:22px 0 0; color:var(--quiet); font-size:11px; }
+    .sandbox-result { display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:24px; padding:24px; margin-bottom:35px; border:1px solid var(--line); background:var(--surface); }
+    .sandbox-result small { display:block; color:var(--quiet); font:10px/1.5 "IBM Plex Mono",monospace; }
+    .sandbox-result strong { display:block; margin-top:8px; color:var(--blue); font-size:28px; letter-spacing:-.04em; }
+    .sandbox-result strong span { display:block; color:var(--muted); font-size:12px; letter-spacing:0; font-weight:400; }
+    .sandbox-result p { margin:0; color:var(--muted); font-size:12px; }
+    .dcode-a-terminal pre code { color:#e5edf8; }
+    .dcode-a-terminal .dcode-a-prompt { color:#61e5c3; }
+    .dcode-a-terminal-bar span:last-child { color:#ffc46e; }
+    @media(max-width:720px) { .screen-gallery { display:flex; overflow-x:auto; gap:14px; padding-bottom:10px; scroll-snap-type:x proximity; } .screen-shot { flex:0 0 86%; scroll-snap-align:start; } .sandbox-result { grid-template-columns:1fr 1fr; } .sandbox-result p { grid-column:1/-1; } .hero-mascot { right:-12px; bottom:-48px; } }
+    @media(max-width:460px) { .sandbox-result { padding:18px; gap:18px; } .sandbox-result strong { font-size:23px; } }
+
   </style>
 </head>
 <body>
@@ -318,6 +640,7 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="./" aria-label="dcode home">
+        <img class="brand-avatar" src="site-assets/anime-girl-avatar.webp" alt="" width="42" height="42">
         <span>
           <span class="brand-word">dcode<span>_</span></span>
           <span class="brand-note">local coding agent</span>
@@ -327,10 +650,11 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
       <nav class="nav-links" id="primary-nav" aria-label="Primary navigation" data-open="false">
+        <a href="#screenshots">Screenshots</a>
         <a href="#workflow">Workflow</a>
-        <a href="#control">Control</a>
+        <a href="#dcode-a-benchmarks">Bench</a>
+        <a href="#dcode-a-tools">Tools</a>
         <a href="#install">Install</a>
-        <a href="#architecture">Architecture</a>
         <a class="nav-github" href="https://github.com/dikaofcx/dcode">GitHub ↗</a>
       </nav>
     </div>
@@ -342,7 +666,7 @@
         <div class="hero-copy-block reveal">
           <p class="eyebrow">Rust-native <span aria-hidden="true">·</span> local-first <span aria-hidden="true">·</span> MIT</p>
           <h1 id="hero-title">A coding agent that <em>shows its work.</em></h1>
-          <p class="hero-copy">dcode plans before execution, runs <strong>independent read-only investigations in parallel</strong>, and keeps every side effect behind policy—so the work stays visible in your workspace.</p>
+          <p class="hero-copy">dcode plans before execution, runs <strong>independent read-only investigations in parallel</strong>, and routes tool actions through configurable rules and approvals—so the work stays visible in your workspace.</p>
           <div class="hero-actions">
             <a class="button primary" href="#install">Get started <span aria-hidden="true">↓</span></a>
             <a class="button" href="https://github.com/dikaofcx/dcode">Browse the source <span aria-hidden="true">↗</span></a>
@@ -358,36 +682,25 @@
           </div>
         </div>
 
-        <div class="hero-visual reveal" aria-label="Illustrative dcode workflow">
-          <div class="workflow-board">
-            <div class="board-head">
-              <span>EXAMPLE WORKFLOW</span>
-              <span class="board-state"><span class="state-dot" aria-hidden="true"></span> in your workspace</span>
-            </div>
-            <div class="board-body">
-              <div class="flow-row">
-                <span class="flow-index">01</span>
-                <div class="flow-copy"><b>Plan before editing</b><span>--plan · /plan</span></div>
-                <span class="flow-tag">inspect</span>
-              </div>
-              <div class="flow-row">
-                <span class="flow-index">02</span>
-                <div class="flow-copy"><b>Split independent reads</b><span>parallel · read-only children</span></div>
-                <span class="flow-tag">investigate</span>
-              </div>
-              <div class="flow-row">
-                <span class="flow-index">03</span>
-                <div class="flow-copy"><b>Review the result</b><span>run_tests · dcode review</span></div>
-                <span class="flow-tag">verify</span>
-              </div>
-              <div class="board-foot">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2.5 17 5v4.7c0 4.1-2.8 6.5-7 7.8-4.2-1.3-7-3.7-7-7.8V5l7-2.5Z"/><path d="m7 9.7 2 2 4-4"/></svg>
-                This is a suggested sequence, not an automatic promise. You choose the task and policy.
-              </div>
-            </div>
+        <div class="hero-visual reveal">
+          <div class="hero-product">
+            <div class="hero-product-head"><span>DCODE / LINUX TERMINAL</span><span>REAL SESSION</span></div>
+            <img class="hero-screen" src="site-assets/dcode-tui-tools.png" alt="Dcode terminal showing the /tools command and its 54 tools" width="1324" height="820">
+            <img class="hero-mascot" src="site-assets/dcode-mascot.webp" alt="" width="1024" height="1024">
           </div>
-          <p class="visual-caption">A work loop you can inspect—not a screenshot of a hidden service.</p>
+          <p class="visual-caption">Actual Linux TUI, captured from dcode 0.2.15. Mascot shown as artwork.</p>
         </div>
+      </section>
+
+
+      <section class="section screenshot-section" id="screenshots" aria-labelledby="screenshots-title">
+        <div class="section-head"><p class="section-kicker"><b>00</b> From the terminal</p><div><h2 id="screenshots-title">See what you actually run.</h2><p class="section-intro">Not a mockup: these screenshots were captured from the Linux release build of dcode 0.2.15. Use the keyboard, inspect the available commands, and see the tools in your session.</p></div></div>
+        <div class="screen-gallery" role="region" aria-label="Dcode product screenshots, scroll horizontally" tabindex="0">
+          <figure class="screen-shot"><a href="site-assets/dcode-tui-start.png"><img src="site-assets/dcode-tui-start.png" width="1324" height="820" alt="Dcode TUI startup with context meter and ready prompt" loading="lazy"></a><figcaption><span>01 / START</span><b>A fresh local session</b><span>Open full image ↗</span></figcaption></figure>
+          <figure class="screen-shot"><a href="site-assets/dcode-tui-help.png"><img src="site-assets/dcode-tui-help.png" width="1324" height="820" alt="Dcode F1 help overlay listing slash commands and keyboard controls" loading="lazy"></a><figcaption><span>02 / F1</span><b>Commands at your fingertips</b><span>Open full image ↗</span></figcaption></figure>
+          <figure class="screen-shot"><a href="site-assets/dcode-tui-tools.png"><img src="site-assets/dcode-tui-tools.png" width="1324" height="820" alt="Dcode showing 54 tools in response to the /tools command" loading="lazy"></a><figcaption><span>03 / TOOLS</span><b>Inspect the tool registry</b><span>Open full image ↗</span></figcaption></figure>
+        </div>
+        <p class="gallery-note">Captured locally with no provider request. Visual appearance varies by terminal and configuration.</p>
       </section>
 
       <section class="section" id="workflow" aria-labelledby="workflow-title">
@@ -455,11 +768,11 @@
           <div class="trust-rail reveal">
             <article class="trust-item">
               <span class="trust-num">01</span>
-              <div><h3>Workspace-confined tools</h3><p>Path guards prevent file operations from escaping the configured workspace.</p></div>
+              <div><h3>Workspace path guards</h3><p>File tools validate paths against the workspace. Shell-backed tools may access beyond the workspace; verify sandbox coverage and permissions for each tool.</p></div>
             </article>
             <article class="trust-item">
               <span class="trust-num">02</span>
-              <div><h3>Permission before side effects</h3><p>Rules, deny lists, hooks, approval prompts, and the Linux bubblewrap sandbox govern tool calls.</p></div>
+              <div><h3>Permission before side effects</h3><p>Configure rules, deny lists, hooks and approval prompts. The optional Linux bubblewrap sandbox does not cover every shell-backed tool.</p></div>
             </article>
             <article class="trust-item">
               <span class="trust-num">03</span>
@@ -471,8 +784,8 @@
             <div class="policy-line"><span class="policy-key">agent</span><span class="policy-value">requests a tool action</span></div>
             <div class="policy-line"><span class="policy-key">registry</span><span class="policy-value"><strong>checks paths, rules, hooks</strong></span></div>
             <div class="policy-line"><span class="policy-key">approval</span><span class="policy-value">approve once · deny · allow prefix</span></div>
-            <div class="policy-line"><span class="policy-key">workspace</span><span class="policy-value">change runs within the configured boundary</span></div>
-            <span class="policy-status">No action skips the registry.</span>
+            <div class="policy-line"><span class="policy-key">workspace</span><span class="policy-value">file paths are checked; sandboxing shell commands is opt-in</span></div>
+            <span class="policy-status">Rules and approval settings can change what runs; inspect them before trusting a task.</span>
           </div>
         </div>
         <div class="integration-strip reveal" aria-label="Integration summary">
@@ -487,10 +800,221 @@
         </div>
       </section>
 
+
+<section class="dcode-a-section" id="dcode-a-benchmarks" aria-labelledby="dcode-a-benchmarks-title">
+  <div class="dcode-a-section-head">
+    <p class="dcode-a-kicker"><span>03</span> Evidence, not theater</p>
+    <div>
+      <h2 id="dcode-a-benchmarks-title">Measure the binary you actually run.</h2>
+      <p class="dcode-a-intro">Dcode’s bundled comparison is deliberately narrow: cold <code>--version</code> startup and peak resident memory for each child process. It is a startup measurement, not an agent-quality score.</p>
+    </div>
+  </div>
+
+  <div class="sandbox-result"><div><small>LINUX SANDBOX · 0.2.15 RELEASE BUILD · 2 SESSIONS / 3 RUNS</small><strong>5.7 MB <span>first headless session</span></strong></div><div><small>LOCAL SAMPLE · MEDIAN</small><strong>1.9 ms <span>to first prompt</span></strong></div><p>Native <code>dcode bench --sessions 2 --runs 3</code> sample, measured in this Linux sandbox. It measures session memory and prompt startup, separately from the cold <code>--version</code> comparison below. Results vary by build and machine; this is not a model-quality test.</p></div>
+  <div class="dcode-a-bench-layout">
+    <div class="dcode-a-bench-copy">
+      <div class="dcode-a-terminal" aria-label="Benchmark commands">
+        <div class="dcode-a-terminal-bar"><span>RUN LOCALLY</span><span class="dcode-a-status">machine-specific</span></div>
+        <pre><code><span class="dcode-a-prompt">$</span> dcode bench --sessions 5 --runs 10
+<span class="dcode-a-prompt">$</span> python3 bench/compare.py</code></pre>
+      </div>
+      <p class="dcode-a-note"><strong>Read the method.</strong> The comparison script skips missing binaries, invokes each command in its own child process, records elapsed milliseconds and <code>ru_maxrss</code>, then prints the detected version line.</p>
+      <p class="dcode-a-source-links"><a href="https://github.com/dikaofcx/dcode/blob/main/bench/README.md">Benchmark README ↗</a><a href="https://github.com/dikaofcx/dcode/blob/main/bench/compare.py">Read <code>compare.py</code> ↗</a></p>
+    </div>
+
+    <div class="dcode-a-table-wrap">
+      <table class="dcode-a-table">
+        <caption>Documented example development-machine result for cold <code>--version</code></caption>
+        <thead>
+          <tr><th scope="col">Agent</th><th scope="col">Time</th><th scope="col">Peak RSS</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">dcode</th><td>3.9 ms</td><td>14.2 MB</td></tr>
+          <tr><th scope="row">Claude Code 2.1.318</th><td>62.9 ms</td><td>20.1 MB</td></tr>
+          <tr><th scope="row">Codex CLI 0.166.0</th><td>70.7 ms</td><td>58.9 MB</td></tr>
+        </tbody>
+      </table>
+      <p class="dcode-a-table-foot">These are the README’s documented development-machine numbers, not a universal claim. Hardware, OS, installation, versions, and process state can change the result.</p>
+    </div>
+  </div>
+</section>
+
+<section class="dcode-a-section" id="dcode-a-harness" aria-labelledby="dcode-a-harness-title">
+  <div class="dcode-a-section-head">
+    <p class="dcode-a-kicker"><span>04</span> Scripted evaluation</p>
+    <div>
+      <h2 id="dcode-a-harness-title">A repeatable loop without a live API.</h2>
+      <p class="dcode-a-intro">The harness feeds scripted stream results into the agent loop, creates an isolated temporary workspace for each case, and checks observable outcomes. It is an evaluation surface—not a claim that a model will choose the same tools in production.</p>
+    </div>
+  </div>
+
+  <div class="dcode-a-harness-grid">
+    <ol class="dcode-a-steps">
+      <li><span>01</span><div><h3>Seed a case</h3><p>Give the case a prompt, optional <code>seed_files</code>, and a scripted sequence of text and tool calls.</p></div></li>
+      <li><span>02</span><div><h3>Run locally</h3><p>The scripted transport needs no API key or network. The harness disables session persistence and auto-approves the test workspace.</p></div></li>
+      <li><span>03</span><div><h3>Assert the result</h3><p>Check returned text, expected or forbidden tools, exact file contents, and whether an error was expected.</p></div></li>
+    </ol>
+    <div class="dcode-a-code-stack">
+      <div class="dcode-a-terminal">
+        <div class="dcode-a-terminal-bar"><span>ILLUSTRATIVE FIELDS</span><span>NOT A RUNNABLE CASE</span></div>
+        <pre><code>{
+  <span class="dcode-a-key">"seed_files"</span>: { <span class="dcode-a-string">"note.txt"</span>: <span class="dcode-a-string">"hello harness"</span> },
+  <span class="dcode-a-key">"expect_tools"</span>: [<span class="dcode-a-string">"read_file"</span>],
+  <span class="dcode-a-key">"expect_text_contains"</span>: <span class="dcode-a-string">"hello harness"</span>,
+  <span class="dcode-a-key">"expect_files"</span>: { <span class="dcode-a-string">"edit.txt"</span>: <span class="dcode-a-string">"new value\n"</span> },
+  <span class="dcode-a-key">"expect_error"</span>: <span class="dcode-a-bool">true</span>
+}</code></pre>
+      </div>
+      <div class="dcode-a-terminal">
+        <div class="dcode-a-terminal-bar"><span>CLI</span><span>JSON REPORT</span></div>
+        <pre><code><span class="dcode-a-prompt">$</span> dcode harness --file examples/cases.json --jobs 4
+<span class="dcode-a-prompt">$</span> dcode harness --file examples/cases.json --filter read --only-failed --out report.json</code></pre>
+      </div>
+    </div>
+  </div>
+  <p class="dcode-a-note dcode-a-note-blue"><strong>What it does not prove:</strong> these cases do not measure model intelligence, production latency, or behavior against a real provider. They verify the scripted agent/tool boundary and filesystem outcomes.</p>
+  <p class="dcode-a-source-links"><a href="https://github.com/dikaofcx/dcode/tree/main/crates/dcode-harness">Harness implementation ↗</a><a href="https://github.com/dikaofcx/dcode/blob/main/examples/cases.json">Example cases ↗</a><a href="https://github.com/dikaofcx/dcode/blob/main/docs/AUTOMATION.md">Automation guide ↗</a></p>
+</section>
+
+<section class="dcode-a-section" id="dcode-a-tools" aria-labelledby="dcode-a-tools-title">
+  <div class="dcode-a-section-head">
+    <p class="dcode-a-kicker"><span>05</span> Tool catalog</p>
+    <div>
+      <h2 id="dcode-a-tools-title">54 names, grouped by the work they perform.</h2>
+      <p class="dcode-a-intro">File tools validate workspace paths; network tools and shell-backed tools can reach beyond them. The optional sandbox applies to supported commands, while <code>check</code> and <code>run_tests</code> launch shell commands without bubblewrap. Configure permissions and approvals for your threat model.</p>
+    </div>
+  </div>
+
+  <div class="dcode-a-tool-catalog">
+    <article class="dcode-a-tool-group"><h3><span>14</span> Files</h3><p>Read, create, change, move, remove, inspect, list, and search workspace files.</p><p class="dcode-a-tool-list"><code>read_file</code> <code>read_many</code> <code>write_file</code> <code>append_file</code> <code>edit_file</code> <code>multi_edit</code> <code>apply_workspace_edit</code> <code>create_dir</code> <code>delete_file</code> <code>copy_file</code> <code>move_file</code> <code>list_files</code> <code>search</code> <code>file_info</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>01</span> Patch</h3><p>Apply a structured patch within the workspace.</p><p class="dcode-a-tool-list"><code>apply_patch</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>01</span> Shell</h3><p>Run a command subject to the configured approval and sandbox policy.</p><p class="dcode-a-tool-list"><code>run_command</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>02</span> Verify</h3><p>Detect common test runners or run a project check.</p><p class="dcode-a-tool-list"><code>run_tests</code> <code>check</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>04</span> Background</h3><p>Start, inspect, list, and stop background processes.</p><p class="dcode-a-tool-list"><code>run_background</code> <code>process_output</code> <code>process_list</code> <code>process_kill</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>09</span> Git</h3><p>Inspect repository state and manage branches, worktrees, staging, and commits.</p><p class="dcode-a-tool-list"><code>git_status</code> <code>git_diff</code> <code>git_log</code> <code>git_branch</code> <code>git_show</code> <code>git_stage</code> <code>git_unstage</code> <code>git_commit</code> <code>git_worktree</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>01</span> Environment</h3><p>Inspect the available environment.</p><p class="dcode-a-tool-list"><code>env_info</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>04</span> Web</h3><p>Fetch, request, search, or open web content through the available integrations.</p><p class="dcode-a-tool-list"><code>web_fetch</code> <code>http_request</code> <code>web_search</code> <code>browser_open</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>02</span> MCP</h3><p>Discover and call tools exposed by MCP servers over stdio.</p><p class="dcode-a-tool-list"><code>mcp_tools</code> <code>mcp_call</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>11</span> LSP</h3><p>Navigate symbols and apply language-server-assisted edits and fixes.</p><p class="dcode-a-tool-list"><code>lsp_definition</code> <code>lsp_references</code> <code>lsp_symbols</code> <code>lsp_workspace_symbols</code> <code>lsp_hover</code> <code>lsp_completion</code> <code>lsp_diagnostics</code> <code>lsp_code_actions</code> <code>lsp_formatting</code> <code>lsp_apply_code_action</code> <code>lsp_rename</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>01</span> Search</h3><p>Query the incremental workspace text index.</p><p class="dcode-a-tool-list"><code>semantic_search</code></p></article>
+    <article class="dcode-a-tool-group"><h3><span>04</span> Agent</h3><p>Delegate work, run independent tasks, track todos, and persist a memory note.</p><p class="dcode-a-tool-list"><code>delegate</code> <code>parallel</code> <code>todo</code> <code>remember</code></p></article>
+  </div>
+  <div class="dcode-a-catalog-footer"><span>54 documented tools</span><a href="https://github.com/dikaofcx/dcode/blob/main/docs/TOOLS.md">Open the full tool reference ↗</a></div>
+</section>
+
+
+<section class="dcb-section" id="dcb-sessions" aria-labelledby="dcb-sessions-title">
+    <div class="dcb-section-head">
+      <p class="section-kicker"><b>06</b> session surface</p>
+      <div>
+        <h2 id="dcb-sessions-title">A workbench, not a black box.</h2>
+        <p class="section-intro">Dcode keeps the loop close to the terminal: stream a response, inspect each tool call, approve side effects, and leave with a resumable record of what happened.</p>
+      </div>
+    </div>
+
+    <div class="dcb-session-grid">
+      <article class="dcb-session-card dcb-session-card--wide">
+        <div class="dcb-card-top"><span class="dcb-index">01 / TUI</span><span class="dcb-chip dcb-chip--mint">ratatui</span></div>
+        <h3>Stay in the conversation</h3>
+        <p>The full-screen TUI renders markdown, shows a live context meter, and keeps the session sidebar hidden until you need it. It is designed for keyboard-first work without hiding the controls that matter.</p>
+        <div class="dcb-key-grid" aria-label="TUI keyboard controls">
+          <span><kbd>Enter</kbd> send / reload</span><span><kbd>Tab</kbd> sessions</span><span><kbd>F1</kbd> commands</span><span><kbd>Esc</kbd> cancel / quit</span><span><kbd>y n a</kbd> approval choices</span><span><kbd>↑ ↓</kbd> transcript</span>
+        </div>
+        <p class="dcb-card-note"><code>/theme dark</code>, <code>/theme mint</code>, and <code>/theme rose</code> switch palettes in-session.</p>
+      </article>
+      <article class="dcb-session-card">
+        <div class="dcb-card-top"><span class="dcb-index">02 / REPL</span><span class="dcb-chip">line mode</span></div>
+        <h3>Script the same agent</h3>
+        <p>Prefer a pipe, a prompt, or an editor integration? Run a one-shot prompt, use <code>--repl</code>, embed a Rust <code>SessionBuilder</code>, or speak JSONL with <code>dcode-daemon</code>.</p>
+        <a class="dcb-arrow-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/DAEMON.md">Read the daemon contract <span aria-hidden="true">↗</span></a>
+      </article>
+      <article class="dcb-session-card">
+        <div class="dcb-card-top"><span class="dcb-index">03 / RECORD</span><span class="dcb-chip dcb-chip--amber">local</span></div>
+        <h3>Resume with context</h3>
+        <p>Sessions can be saved, resumed, renamed, forked, exported, and inspected with <code>/stats</code> or <code>/context</code>. Local usage summaries stay in <code>.dcode/</code>; there is no telemetry worker or upload service.</p>
+        <a class="dcb-arrow-link" href="https://github.com/dikaofcx/dcode/blob/main/README.md#local-telemetry-and-diagnostics">See local diagnostics <span aria-hidden="true">↗</span></a>
+      </article>
+    </div>
+
+    <div class="dcb-command-rail" aria-label="Session commands">
+      <span class="dcb-command-label">use the surface</span>
+      <code>/plan</code><code>/compact</code><code>/resume</code><code>/fork</code><code>/export</code><code>/review</code><code>/test</code>
+    </div>
+</section>
+
+<section class="dcb-section dcb-section--tint" id="dcb-automation" aria-labelledby="dcb-automation-title">
+    <div class="dcb-section-head">
+      <p class="section-kicker"><b>07</b> repeatable work</p>
+      <div>
+        <h2 id="dcb-automation-title">From a prompt to a dependable run.</h2>
+        <p class="section-intro">Automation is deliberately plain: line-oriented prompts, explicit approval policy, and a JSON report you can archive or inspect in CI.</p>
+      </div>
+    </div>
+    <div class="dcb-automation-layout">
+      <div class="dcb-terminal" aria-label="Dcode automation commands">
+        <div class="dcb-terminal-bar"><span><i></i><i></i><i></i></span><span>automation.sh</span><span>JSON</span></div>
+        <pre><span class="dcb-prompt">$</span> dcode run prompts.txt --out report.json
+<span class="dcb-dim">  one prompt per line · blank lines and # comments skipped</span>
+<span class="dcb-prompt">$</span> dcode run prompts.txt --stop-on-error --yes
+<span class="dcb-dim">  --yes is for trusted batches; approvals are enforced otherwise</span>
+<span class="dcb-prompt">$</span> dcode review --base main
+<span class="dcb-dim">  correctness · regressions · security · missing tests</span></pre>
+      </div>
+      <div class="dcb-automation-copy">
+        <div class="dcb-stat-row"><strong>01</strong><span>Batch prompts write <code>total</code>, <code>passed</code>, <code>failed</code>, and per-prompt <code>text</code> to JSON.</span></div>
+        <div class="dcb-stat-row"><strong>02</strong><span>Batch mode disables session persistence. It does not silently remove approvals.</span></div>
+        <div class="dcb-stat-row"><strong>03</strong><span>Long-running commands can use <code>run_background</code>, with logs in <code>.dcode/processes/</code> and the same approval and sandbox rules.</span></div>
+        <a class="dcb-button" href="https://github.com/dikaofcx/dcode/blob/main/docs/AUTOMATION.md">Read automation docs <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+</section>
+
+<section class="dcb-section" id="dcb-subagents" aria-labelledby="dcb-subagents-title">
+    <div class="dcb-section-head">
+      <p class="section-kicker"><b>08</b> parallel thinking</p>
+      <div>
+        <h2 id="dcb-subagents-title">Concurrency with a boundary.</h2>
+        <p class="section-intro">Use read-only child agents to split investigations, or ask for an isolated write-capable child when a change needs its own branch. The parent gets the result and, for isolated work, the diff to review. Isolated children may execute permitted write and shell actions without an interactive prompt; use this mode only for trusted tasks.</p>
+      </div>
+    </div>
+    <div class="dcb-subagent-board">
+      <div class="dcb-branch dcb-branch--parent">
+        <span class="dcb-node">P</span><div><strong>parent session</strong><small>plans · delegates · reviews</small></div>
+      </div>
+      <div class="dcb-fork-lines" aria-hidden="true"><span></span><span></span><span></span></div>
+      <div class="dcb-branch-list">
+        <article class="dcb-branch dcb-branch--read"><span class="dcb-node">A</span><div><strong><code>parallel</code> · investigation</strong><small>runs up to 8 at a time; results return in input order</small></div><b class="dcb-chip dcb-chip--mint">read-only child</b></article>
+        <article class="dcb-branch dcb-branch--write"><span class="dcb-node">B</span><div><strong><code>delegate isolate=true</code></strong><small>own git worktree + branch; parent receives summary and diff</small></div><b class="dcb-chip dcb-chip--amber">reviewable write</b></article>
+        <article class="dcb-branch dcb-branch--guard"><span class="dcb-node">!</span><div><strong>child policy</strong><small>children cannot recurse; persistence, hooks, MCP/LSP and many write tools are disabled</small></div><b class="dcb-chip dcb-chip--rose">bounded</b></article>
+      </div>
+    </div>
+    <p class="dcb-footnote">Isolation here means a separate Git worktree and branch for the child’s edits—not a claim that every operation is magically sandboxed. Review and merge remain yours.</p>
+</section>
+
+<section class="dcb-section dcb-section--tint" id="dcb-customize" aria-labelledby="dcb-customize-title">
+    <div class="dcb-section-head">
+      <p class="section-kicker"><b>09</b> make it yours</p>
+      <div>
+        <h2 id="dcb-customize-title">Instructions that live with the repo.</h2>
+        <p class="section-intro">Dcode’s customization is file-shaped and inspectable. Scaffold the workspace with <code>dcode init</code>, then keep repeatable guidance, durable facts, and integrations close to the code they describe.</p>
+      </div>
+    </div>
+    <div class="dcb-custom-grid">
+      <article class="dcb-custom-card dcb-custom-card--accent"><span class="dcb-file">.dcode/skills/&lt;name&gt;.md</span><h3>Skills</h3><p>Reusable workflows are listed in the agent context and loaded explicitly with <code>/skill &lt;name&gt;</code>. Good for review checklists, release steps, or project-specific procedures.</p><a href="https://github.com/dikaofcx/dcode/blob/main/README.md#update-init-and-completions">Scaffold with dcode init ↗</a></article>
+      <article class="dcb-custom-card"><span class="dcb-file">.dcode/memory.md</span><h3>Memory</h3><p>Project facts can be read or appended with <code>/memory</code>; the <code>remember</code> tool writes durable facts here. It is a local markdown file you can edit, review, or delete.</p><a href="https://github.com/dikaofcx/dcode/blob/main/README.md#features">See the feature map ↗</a></article>
+      <article class="dcb-custom-card"><span class="dcb-file">.dcode/plugins/*.json</span><h3>Plugins &amp; protocols</h3><p>Local plugin manifests sit beside MCP and LSP configuration. Connect stdio tools and language services without changing the core agent loop.</p><a href="https://github.com/dikaofcx/dcode/blob/main/README.md#mcp-and-lsp">Configure MCP / LSP ↗</a></article>
+      <article class="dcb-custom-card"><span class="dcb-file">AGENTS.md + config</span><h3>Project contract</h3><p><code>dcode init</code> scaffolds <code>AGENTS.md</code>. Project instructions and loaded skills become part of the agent’s working context. Built-in instructions ask dcode to read before editing, keep changes focused, and verify them.</p><a href="https://github.com/dikaofcx/dcode/blob/main/README.md#update-init-and-completions">Initialization details ↗</a></article>
+    </div>
+    <div class="dcb-transparency">
+      <div><span class="dcb-overline">prompt assembly</span><h3>Visible ingredients, honest limits.</h3></div>
+      <p>The agent starts with built-in instructions and may add project instructions, plugin instructions, skill summaries, and <code>.dcode/memory.md</code> when present. <code>/context</code> reports context size; <code>/export</code> gives you the transcript. Dcode does not claim confidence scores or expose a secret “reasoning trace.”</p>
+    </div>
+</section>
+
       <section class="section" id="install" aria-labelledby="install-title">
         <div class="install-section">
           <div class="install-copy reveal">
-            <p class="section-kicker"><b>03</b> Start local</p>
+            <p class="section-kicker"><b>10</b> Start local</p>
             <h2 id="install-title">Your first run is still yours.</h2>
             <p>Choose a prebuilt Linux x86_64 release or compile from source. dcode uses Rust stable; optional integrations are checked by <code>dcode doctor</code>.</p>
             <ul class="requirements">
@@ -542,7 +1066,7 @@ dcode "summarize this repository"</code></pre>
       <section class="section" id="architecture" aria-labelledby="architecture-title">
         <div class="architecture">
           <div class="architecture-copy reveal">
-            <p class="section-kicker"><b>04</b> Under the hood</p>
+            <p class="section-kicker"><b>11</b> Under the hood</p>
             <h2 id="architecture-title">Small layers. Clear boundaries.</h2>
             <p>Thirteen Rust crates, two binaries, and a Python SDK client. The agent orchestrates; the tools own side effects; the client owns provider wire formats.</p>
             <div class="link-row">
@@ -565,6 +1089,21 @@ dcode "summarize this repository"</code></pre>
           <p><strong>Measure it on your machine.</strong> <code>dcode bench</code> and <code>python3 bench/compare.py</code> measure startup behavior—not agent quality. <a href="https://github.com/dikaofcx/dcode/tree/main/bench">See the method ↗</a></p>
         </div>
       </section>
+
+<section class="dcb-section dcb-release" id="dcb-releases" aria-labelledby="dcb-releases-title">
+    <div class="dcb-release-head">
+      <div><p class="section-kicker"><b>12</b> shipped, not promised</p><h2 id="dcb-releases-title">The release line.</h2><p class="section-intro">A compact view of the real changelog. Follow the repository for the complete history, checksums, and release artifacts.</p></div>
+      <a class="dcb-button dcb-button--solid" href="https://github.com/dikaofcx/dcode/releases">Browse GitHub releases <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="dcb-release-list">
+      <article class="dcb-release-item dcb-release-item--latest"><div class="dcb-version"><span>0.2.15</span><b>latest in changelog</b></div><div><h3>Isolated child worktrees</h3><p><code>delegate isolate=true</code> now gives a write-capable child its own Git worktree and branch; non-isolated children restrict write and shell tools, while isolated children regain selected actions without interactive approval.</p></div></article>
+      <article class="dcb-release-item"><div class="dcb-version"><span>0.2.14</span><b>durable context</b></div><div><h3>Remember, check, request</h3><p>Added <code>remember</code>, the <code>http_request</code> tool, and <code>check</code> for auto-detected format, lint, and test steps.</p></div></article>
+      <article class="dcb-release-item"><div class="dcb-version"><span>0.2.13 → 0.2.10</span><b>tooling depth</b></div><div><h3>Worktrees, patches, tests, LSP edits</h3><p>Added Git worktree operations, guarded patch application, test discovery, formatting, rename, code actions, and workspace edits.</p></div></article>
+      <article class="dcb-release-item"><div class="dcb-version"><span>0.2.5 → 0.2.0</span><b>foundations</b></div><div><h3>Background work and extensibility</h3><p>Background processes, batch automation, SDK and daemon surfaces, skills, project memory, browser input, parallel subagents, plugins, local telemetry, and diagnostics arrived across this line.</p></div></article>
+    </div>
+    <p class="dcb-release-footer"><a href="https://github.com/dikaofcx/dcode/blob/main/changelog/CHANGELOG.md">Read the full changelog ↗</a><span aria-hidden="true">·</span><a href="https://github.com/dikaofcx/dcode/blob/main/README.md#security">Read the security notes ↗</a></p>
+</section>
+
     </div>
   </main>
 
