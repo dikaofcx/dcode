@@ -344,6 +344,7 @@ dependencies = [
  "dcode-tui",
  "dcode-update",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 

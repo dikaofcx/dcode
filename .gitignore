@@ -1,5 +1,6 @@
 /target
 /.dcode/sessions/
+/.dcode/batches/
 /.dcode/export.md
 /.dcode/checkpoints/
 /.dcode/index.json

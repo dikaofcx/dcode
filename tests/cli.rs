@@ -36,6 +36,8 @@ fn run_help_documents_shared_session_mode() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("--session"), "run help: {text}");
     assert!(text.contains("latest"), "run help: {text}");
+    assert!(text.contains("--resume-batch"), "run help: {text}");
+    assert!(text.contains("--retry-interrupted"), "run help: {text}");
 }
 
 #[test]
@@ -43,6 +45,7 @@ fn init_scaffolds_workspace() {
     let root = std::env::temp_dir().join(format!("dcode_init_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".gitignore"), ".dcode/sessions/\n").unwrap();
     let out = bin()
         .arg("init")
         .current_dir(&root)
@@ -52,6 +55,9 @@ fn init_scaffolds_workspace() {
     assert!(root.join(".dcode/config.json").exists());
     assert!(root.join(".dcode/memory.md").exists());
     assert!(root.join("AGENTS.md").exists());
+    assert!(std::fs::read_to_string(root.join(".gitignore"))
+        .unwrap()
+        .contains(".dcode/batches/"));
     let _ = std::fs::remove_dir_all(&root);
 }
 

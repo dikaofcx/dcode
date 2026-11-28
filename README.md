@@ -319,14 +319,21 @@ dcode run prompts.txt --out report.json
 dcode run prompts.txt --stop-on-error --yes
 dcode run prompts.txt --session       # one persistent session for the batch
 dcode run followup.txt --session latest
+dcode run prompts.txt --resume-batch <batch_id>
+dcode run prompts.txt --resume-batch latest
+dcode run prompts.txt --resume-batch <batch_id> --retry-interrupted
 dcode review                          # review git diff HEAD
 dcode review --base main              # review against a branch
 ```
 
 By default, each batch prompt gets a fresh agent and session persistence is off.
 Use `--session` to share context and checkpoint one session after each prompt;
-resume a saved session with `--session latest` or `--session <id>`. The JSON report
-includes `session_id` in shared mode. See [`docs/AUTOMATION.md`](docs/AUTOMATION.md).
+resume a saved conversation with `--session latest` or `--session <id>`. Its JSON
+report includes `session_id` and `batch_id` (printed as soon as the batch starts).
+Use `--resume-batch <batch_id>` or `--resume-batch latest` to continue a batch from
+its saved prompt cursor; this checks that the original prompt file is unchanged. An interrupted active prompt is not replayed unless you pass
+`--retry-interrupted`, since its side effects may already have happened. See
+[`docs/AUTOMATION.md`](docs/AUTOMATION.md).
 
 ## Harness
 

@@ -6,8 +6,9 @@ use dcode_client::{ApiProtocol, HttpTransport};
 use dcode_core::opencode::OpenCode;
 use dcode_core::{AgentEvent, Approval, Approver, Config};
 use dcode_tools::ToolRegistry;
+use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command as ProcCommand, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -200,6 +201,12 @@ enum Command {
         /// Share and persist one session; optionally resume an ID or `latest`.
         #[arg(long, num_args = 0..=1, default_missing_value = "new", value_name = "ID|latest")]
         session: Option<String>,
+        /// Resume a checkpointed batch by its report's batch_id.
+        #[arg(long, value_name = "ID|latest", conflicts_with = "session")]
+        resume_batch: Option<String>,
+        /// Explicitly rerun a prompt interrupted before its result was saved.
+        #[arg(long, requires = "resume_batch")]
+        retry_interrupted: bool,
     },
     /// Review the current Git diff with the agent.
     Review {
@@ -499,6 +506,8 @@ async fn main() -> Result<()> {
             out,
             stop_on_error,
             session,
+            resume_batch,
+            retry_interrupted,
         }) => {
             let config = make_config(&args, workspace, &opencode)?;
             run_batch(
@@ -507,6 +516,8 @@ async fn main() -> Result<()> {
                 out.as_deref(),
                 *stop_on_error,
                 session.as_deref(),
+                resume_batch.as_deref(),
+                *retry_interrupted,
             )
             .await?;
         }
@@ -562,14 +573,30 @@ fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
         }
     }
     let ignore = workspace.join(".gitignore");
-    let marker = ".dcode/sessions/";
     let existing = std::fs::read_to_string(&ignore).unwrap_or_default();
-    if !existing.contains(marker) {
+    let entries = [
+        ".dcode/sessions/",
+        ".dcode/batches/",
+        ".dcode/export.md",
+        ".dcode/checkpoints/",
+        ".dcode/updates/",
+        ".dcode/index.json",
+        ".dcode/processes/",
+    ];
+    let missing: Vec<&str> = entries
+        .iter()
+        .copied()
+        .filter(|entry| !existing.lines().any(|line| line.trim() == *entry))
+        .collect();
+    if !missing.is_empty() {
         let mut next = existing;
         if !next.is_empty() && !next.ends_with('\n') {
             next.push('\n');
         }
-        next.push_str(".dcode/sessions/\n.dcode/export.md\n.dcode/checkpoints/\n.dcode/updates/\n.dcode/index.json\n.dcode/processes/\n");
+        for entry in missing {
+            next.push_str(entry);
+            next.push('\n');
+        }
         std::fs::write(ignore, next)?;
         println!("updated .gitignore");
     }
@@ -653,10 +680,12 @@ fn make_config(
 
 async fn run_batch(
     config: Config,
-    file: &std::path::Path,
-    out: Option<&std::path::Path>,
+    file: &Path,
+    out: Option<&Path>,
     stop_on_error: bool,
     session: Option<&str>,
+    resume_batch: Option<&str>,
+    retry_interrupted: bool,
 ) -> Result<()> {
     let text = std::fs::read_to_string(file)?;
     let prompts: Vec<String> = text
@@ -668,14 +697,68 @@ async fn run_batch(
     if prompts.is_empty() {
         return Err(anyhow::anyhow!("no prompts in {}", file.display()));
     }
-    let mut results = Vec::new();
-    let mut failed = 0usize;
-    let mut shared_agent = if let Some(session) = session {
-        if !config.persist_sessions {
-            return Err(anyhow::anyhow!(
-                "shared batch sessions require save_sessions=true"
-            ));
+    let source_path = file.canonicalize()?;
+    let source = source_path.to_string_lossy().into_owned();
+    let fingerprint = batch_fingerprint(&source, &text)?;
+    if session.is_some() && resume_batch.is_some() {
+        return Err(anyhow::anyhow!(
+            "choose either --session or --resume-batch, not both"
+        ));
+    }
+    if retry_interrupted && resume_batch.is_none() {
+        return Err(anyhow::anyhow!(
+            "--retry-interrupted requires --resume-batch"
+        ));
+    }
+    if (session.is_some() || resume_batch.is_some()) && !config.persist_sessions {
+        return Err(anyhow::anyhow!(
+            "shared batch sessions require save_sessions=true"
+        ));
+    }
+    let _report_path = ensure_report_output_safe(&config.workspace, out, &source_path)?;
+
+    let resolved_batch_id = resume_batch
+        .map(|id| resolve_batch_id(&config.workspace, id))
+        .transpose()?;
+    let mut _batch_lock = resolved_batch_id
+        .as_deref()
+        .map(|id| acquire_batch_lock(&config.workspace, id))
+        .transpose()?;
+    let mut batch_state = if let Some(id) = resolved_batch_id.as_deref() {
+        let path = batch_state_path(&config.workspace, id)?;
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path)?).map_err(|error| {
+                anyhow::anyhow!("invalid batch checkpoint {}: {error}", path.display())
+            })?;
+        validate_batch_state(
+            &state,
+            id,
+            &source,
+            &fingerprint,
+            prompts.len(),
+            retry_interrupted,
+        )?;
+        Some(state)
+    } else {
+        None
+    };
+
+    let mut shared_agent = if let Some(state) = batch_state.as_ref() {
+        let session_id = state["session_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("batch checkpoint has no session_id"))?;
+        let mut agent = cli_agent(config.clone());
+        match agent.slash(&format!("/resume {session_id}")) {
+            SlashOutcome::Handled(message) if message.starts_with("resumed ") => {}
+            SlashOutcome::Handled(message) => {
+                return Err(anyhow::anyhow!(
+                    "cannot resume batch session {session_id}: {message}"
+                ));
+            }
+            _ => return Err(anyhow::anyhow!("cannot resume batch session {session_id}")),
         }
+        Some(agent)
+    } else if let Some(session) = session {
         let mut agent = cli_agent(config.clone());
         if !session.eq_ignore_ascii_case("new") {
             match agent.slash(&format!("/resume {session}")) {
@@ -695,29 +778,94 @@ async fn run_batch(
     let session_id = shared_agent
         .as_ref()
         .map(|agent| agent.session_id().to_string());
-    for prompt in prompts {
+
+    if batch_state.is_none() {
+        if let Some(session_id) = session_id.as_deref() {
+            let id = new_batch_id();
+            _batch_lock = Some(acquire_batch_lock(&config.workspace, &id)?);
+            let state = serde_json::json!({
+                "version": 1,
+                "id": id,
+                "session_id": session_id,
+                "source": source,
+                "fingerprint": fingerprint,
+                "next_index": 0,
+                "active_index": null,
+                "results": []
+            });
+            save_batch_state(&batch_state_path(&config.workspace, &id)?, &state)?;
+            eprintln!("batch checkpoint: {id} (resume with --resume-batch {id})");
+            batch_state = Some(state);
+        }
+    }
+    let mut run_results = batch_state
+        .as_ref()
+        .and_then(|state| state["results"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let start_index = batch_state
+        .as_ref()
+        .and_then(|state| state["next_index"].as_u64())
+        .unwrap_or(0) as usize;
+
+    for (index, prompt) in prompts.iter().enumerate().skip(start_index) {
+        if let Some(state) = batch_state.as_mut() {
+            state["active_index"] = serde_json::json!(index);
+            save_batch_state(
+                &batch_state_path(&config.workspace, state["id"].as_str().unwrap())?,
+                state,
+            )?;
+        }
         let result = if let Some(agent) = shared_agent.as_mut() {
-            agent.run(&prompt).await
+            agent.run(prompt).await
         } else {
             let mut run_config = config.clone();
             run_config.persist_sessions = false;
-            cli_agent(run_config).run(&prompt).await
+            cli_agent(run_config).run(prompt).await
         };
-        match result {
-            Ok(text) => {
-                results.push(serde_json::json!({"prompt": prompt, "ok": true, "text": text}))
-            }
-            Err(error) => {
-                failed += 1;
-                results.push(
-                    serde_json::json!({"prompt": prompt, "ok": false, "error": error.to_string()}),
-                );
-                if stop_on_error {
-                    break;
-                }
-            }
+        let stored_result = match result {
+            Ok(text) => serde_json::json!({"ok": true, "text": text}),
+            Err(error) => serde_json::json!({"ok": false, "error": error.to_string()}),
+        };
+        let failed = stored_result["ok"] == false;
+        run_results.push(stored_result);
+        if let Some(state) = batch_state.as_mut() {
+            state["results"] = serde_json::json!(run_results);
+            state["next_index"] = serde_json::json!(index + 1);
+            state["active_index"] = serde_json::Value::Null;
+            save_batch_state(
+                &batch_state_path(&config.workspace, state["id"].as_str().unwrap())?,
+                state,
+            )?;
+        }
+        if failed && stop_on_error {
+            break;
         }
     }
+
+    let results: Vec<serde_json::Value> = run_results
+        .iter()
+        .enumerate()
+        .map(|(index, result)| {
+            if result["ok"] == true {
+                serde_json::json!({
+                    "prompt": prompts[index],
+                    "ok": true,
+                    "text": result["text"]
+                })
+            } else {
+                serde_json::json!({
+                    "prompt": prompts[index],
+                    "ok": false,
+                    "error": result["error"]
+                })
+            }
+        })
+        .collect();
+    let failed = results
+        .iter()
+        .filter(|result| result["ok"] == false)
+        .count();
     let mut report = serde_json::json!({
         "total": results.len(),
         "passed": results.len().saturating_sub(failed),
@@ -727,13 +875,256 @@ async fn run_batch(
     if let Some(session_id) = session_id {
         report["session_id"] = serde_json::json!(session_id);
     }
+    if let Some(state) = batch_state {
+        report["batch_id"] = state["id"].clone();
+    }
+    if resume_batch.is_some() {
+        report["resumed_from"] = serde_json::json!(start_index);
+    }
     let body = serde_json::to_string_pretty(&report)?;
-    match out {
-        Some(path) => std::fs::write(path, body)?,
-        None => println!("{body}"),
+    if let Some(path) = out {
+        let report_path = ensure_report_output_safe(&config.workspace, Some(path), &source_path)?
+            .ok_or_else(|| anyhow::anyhow!("report output path is missing"))?;
+        write_report(&report_path, &body)?;
+    } else {
+        println!("{body}");
     }
     if failed > 0 {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn new_batch_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos}-{}", std::process::id())
+}
+
+fn batch_state_path(workspace: &Path, id: &str) -> Result<PathBuf> {
+    if !valid_batch_id(id) {
+        return Err(anyhow::anyhow!("invalid batch ID"));
+    }
+    Ok(workspace
+        .join(".dcode")
+        .join("batches")
+        .join(format!("{id}.json")))
+}
+
+#[derive(Debug)]
+struct BatchLock {
+    _file: std::fs::File,
+}
+
+fn acquire_batch_lock(workspace: &Path, id: &str) -> Result<BatchLock> {
+    let mut lock_path = batch_state_path(workspace, id)?;
+    std::fs::create_dir_all(lock_path.parent().unwrap())?;
+    lock_path.set_extension("lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    file.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => {
+            anyhow::anyhow!("batch {id} is already running")
+        }
+        std::fs::TryLockError::Error(error) => anyhow::Error::from(error),
+    })?;
+    Ok(BatchLock { _file: file })
+}
+
+fn valid_batch_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn resolve_batch_id(workspace: &Path, requested: &str) -> Result<String> {
+    if !requested.eq_ignore_ascii_case("latest") {
+        batch_state_path(workspace, requested)?;
+        return Ok(requested.to_string());
+    }
+    let dir = workspace.join(".dcode").join("batches");
+    std::fs::read_dir(dir)?
+        .filter_map(std::result::Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?;
+            valid_batch_id(id).then(|| id.to_string())
+        })
+        .max()
+        .ok_or_else(|| anyhow::anyhow!("no batch checkpoints found"))
+}
+
+fn batch_fingerprint(source: &str, file_contents: &str) -> Result<String> {
+    let payload = serde_json::to_vec(&(source, file_contents))?;
+    Ok(format!("{:x}", Sha256::digest(payload)))
+}
+
+fn resolve_path(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let mut existing = normalized.clone();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        if std::fs::symlink_metadata(&existing).is_ok() {
+            return Err(anyhow::anyhow!(
+                "cannot resolve dangling symlink in path {}",
+                existing.display()
+            ));
+        }
+        let name = existing
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve path {}", normalized.display()))?;
+        suffix.push(name.to_os_string());
+        if !existing.pop() {
+            return Err(anyhow::anyhow!(
+                "cannot resolve path {}",
+                normalized.display()
+            ));
+        }
+    }
+    let mut resolved = existing.canonicalize()?;
+    for component in suffix.iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
+}
+
+fn ensure_report_output_safe(
+    workspace: &Path,
+    out: Option<&Path>,
+    prompt_source: &Path,
+) -> Result<Option<PathBuf>> {
+    let Some(out) = out else { return Ok(None) };
+    let output = resolve_path(out)?;
+    if output == prompt_source {
+        return Err(anyhow::anyhow!(
+            "--out cannot overwrite the prompt file used by this batch"
+        ));
+    }
+    for internal in ["sessions", "batches"] {
+        let protected = resolve_path(&workspace.join(".dcode").join(internal))?;
+        if output.starts_with(&protected) {
+            return Err(anyhow::anyhow!(
+                "--out cannot write inside .dcode/{internal} because it stores resumable state"
+            ));
+        }
+    }
+    Ok(Some(output))
+}
+
+fn write_report(path: &Path, body: &str) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temporary = parent.join(format!(".dcode-report-{}.tmp", new_batch_id()));
+    let result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(body.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn save_batch_state(path: &Path, state: &serde_json::Value) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("batch checkpoint has no parent directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(state)?)?;
+    std::fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn validate_batch_state(
+    state: &serde_json::Value,
+    id: &str,
+    source: &str,
+    fingerprint: &str,
+    prompt_count: usize,
+    retry_interrupted: bool,
+) -> Result<()> {
+    if state["version"] != 1 {
+        return Err(anyhow::anyhow!("unsupported batch checkpoint version"));
+    }
+    if state["id"].as_str() != Some(id) {
+        return Err(anyhow::anyhow!("batch checkpoint ID does not match"));
+    }
+    if state["source"].as_str() != Some(source)
+        || state["fingerprint"].as_str() != Some(fingerprint)
+    {
+        return Err(anyhow::anyhow!(
+            "prompt file changed or does not match this batch checkpoint"
+        ));
+    }
+    let next_index = state["next_index"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("batch checkpoint has no valid next_index"))?
+        as usize;
+    let result_count = state["results"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("batch checkpoint has no results"))?
+        .len();
+    if next_index > prompt_count || result_count != next_index {
+        return Err(anyhow::anyhow!("batch checkpoint progress is inconsistent"));
+    }
+    match state["active_index"].as_u64().map(|index| index as usize) {
+        Some(index) if index == next_index && index < prompt_count => {
+            if !retry_interrupted {
+                return Err(anyhow::anyhow!(
+                    "prompt {} was interrupted before its result was saved; use --retry-interrupted to run it again (side effects may repeat)",
+                    index + 1
+                ));
+            }
+        }
+        Some(_) => {
+            return Err(anyhow::anyhow!(
+                "batch checkpoint active prompt is inconsistent"
+            ))
+        }
+        None if retry_interrupted => {
+            return Err(anyhow::anyhow!(
+                "--retry-interrupted is only valid when a prompt was interrupted"
+            ));
+        }
+        None => {}
+    }
+    if state["session_id"].as_str().is_none() {
+        return Err(anyhow::anyhow!("batch checkpoint has no session_id"));
     }
     Ok(())
 }
@@ -1113,5 +1504,169 @@ fn print_event(event: AgentEvent) {
         AgentEvent::Theme(name) => eprintln!("theme → {name}"),
         AgentEvent::Done(_) => println!(),
         AgentEvent::Error(message) => eprintln!("error: {message}"),
+    }
+}
+
+#[cfg(test)]
+mod batch_state_tests {
+    use super::*;
+
+    fn sample_state(active_index: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "version": 1,
+            "id": "batch-123",
+            "session_id": "session-123",
+            "source": "/workspace/prompts.txt",
+            "fingerprint": "fingerprint-123",
+            "next_index": 1,
+            "active_index": active_index,
+            "results": [{"ok": true, "text": "done"}]
+        })
+    }
+
+    #[test]
+    fn batch_fingerprint_is_stable_and_changes_with_file_contents() {
+        let file_contents = "first task\n# note\nsecond task\n";
+        assert_eq!(
+            batch_fingerprint("/workspace/prompts.txt", file_contents).unwrap(),
+            batch_fingerprint("/workspace/prompts.txt", file_contents).unwrap()
+        );
+        assert_ne!(
+            batch_fingerprint("/workspace/prompts.txt", file_contents).unwrap(),
+            batch_fingerprint("/workspace/prompts.txt", "first task\nsecond task\n").unwrap()
+        );
+    }
+
+    #[test]
+    fn batch_ids_cannot_escape_checkpoint_directory() {
+        let root = std::env::temp_dir().join(format!("dcode_batch_id_{}", std::process::id()));
+        assert!(batch_state_path(&root, "../outside").is_err());
+        assert!(batch_state_path(&root, "").is_err());
+        assert!(batch_state_path(&root, "batch-123").is_ok());
+    }
+
+    #[test]
+    fn latest_batch_id_selects_the_newest_checkpoint() {
+        let root = std::env::temp_dir().join(format!("dcode_batch_latest_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for id in ["100-1", "200-1"] {
+            let path = batch_state_path(&root, id).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"{}").unwrap();
+        }
+        assert_eq!(resolve_batch_id(&root, "latest").unwrap(), "200-1");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn batch_lock_rejects_a_second_runner_and_releases_on_drop() {
+        let root = std::env::temp_dir().join(format!("dcode_batch_lock_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let first = acquire_batch_lock(&root, "batch-123").unwrap();
+        assert!(acquire_batch_lock(&root, "batch-123")
+            .unwrap_err()
+            .to_string()
+            .contains("already running"));
+        drop(first);
+        let second = acquire_batch_lock(&root, "batch-123").unwrap();
+        drop(second);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn report_output_cannot_overwrite_internal_state() {
+        let root = std::env::temp_dir().join(format!("dcode_batch_output_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".dcode/batches")).unwrap();
+        std::fs::create_dir_all(root.join(".dcode/sessions")).unwrap();
+        let prompt = root.join("prompts.txt");
+        std::fs::write(&prompt, "task\n").unwrap();
+        let prompt = prompt.canonicalize().unwrap();
+        assert!(ensure_report_output_safe(&root, Some(&root.join("report.json")), &prompt).is_ok());
+        assert!(ensure_report_output_safe(&root, Some(&prompt), &prompt).is_err());
+        assert!(ensure_report_output_safe(
+            &root,
+            Some(&root.join(".dcode/batches/batch.json")),
+            &prompt
+        )
+        .is_err());
+        assert!(ensure_report_output_safe(
+            &root,
+            Some(&root.join(".dcode/sessions/session.json")),
+            &prompt
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn atomic_report_write_does_not_truncate_hard_linked_checkpoint() {
+        let root =
+            std::env::temp_dir().join(format!("dcode_batch_hardlink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let checkpoint = root.join(".dcode/batches/batch.json");
+        std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
+        std::fs::write(&checkpoint, "checkpoint").unwrap();
+        let report = root.join("report.json");
+        std::fs::hard_link(&checkpoint, &report).unwrap();
+
+        let prompt = root.join("prompts.txt");
+        std::fs::write(&prompt, "task\n").unwrap();
+        let prompt = prompt.canonicalize().unwrap();
+        let safe_report = ensure_report_output_safe(&root, Some(&report), &prompt)
+            .unwrap()
+            .unwrap();
+        write_report(&safe_report, "report").unwrap();
+
+        assert_eq!(std::fs::read_to_string(checkpoint).unwrap(), "checkpoint");
+        assert_eq!(std::fs::read_to_string(report).unwrap(), "report");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_batch_requires_explicit_retry_and_matches_input() {
+        let state = sample_state(serde_json::json!(1));
+        let error = validate_batch_state(
+            &state,
+            "batch-123",
+            "/workspace/prompts.txt",
+            "fingerprint-123",
+            2,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("--retry-interrupted"));
+        validate_batch_state(
+            &state,
+            "batch-123",
+            "/workspace/prompts.txt",
+            "fingerprint-123",
+            2,
+            true,
+        )
+        .unwrap();
+        assert!(validate_batch_state(
+            &state,
+            "batch-123",
+            "/workspace/prompts.txt",
+            "different-fingerprint",
+            2,
+            true,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn batch_checkpoint_round_trips_without_leaving_temp_file() {
+        let root = std::env::temp_dir().join(format!("dcode_batch_state_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = batch_state_path(&root, "batch-123").unwrap();
+        let state = sample_state(serde_json::Value::Null);
+        save_batch_state(&path, &state).unwrap();
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(restored, state);
+        assert!(!path.with_extension("json.tmp").exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
