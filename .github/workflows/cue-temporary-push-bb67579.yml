@@ -1,4 +1,4 @@
-name: temporary verified transfer bb67579
+name: temporary verified transfer of tested merge
 on:
   push:
     branches: [cue-transfer-bb67579]
@@ -8,17 +8,19 @@ jobs:
   transfer:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify and publish original commit on new branch
+      - name: Verify and publish tested commit on new branch
         shell: bash
         env:
           TRANSFER_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          base=87214c2266038bea1d6fd3a6bad1d035a21b061e
-          target=bb675797d4bb32409057278a3b8ee5d77eb2d259
+          base=384d5c1f67027f9b36fc591f41ffb71fe9621fbe
+          original=bb675797d4bb32409057278a3b8ee5d77eb2d259
+          target=a55999f8f1edfe3c29f0c04ba219f139551ba57e
+          tree=2396a95c80fdf5d60fe1ed39f1908a8b678efb45
           bundle="$RUNNER_TEMP/transfer.bundle"
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-bb67579.bundle" --output "$bundle"
-          echo "820bf282643a234d7f7b464187b5196888984b5e0733ecd7975a66c99208eb1d  $bundle" | sha256sum --check -
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-merged.bundle" --output "$bundle"
+          echo "5e4552db577c11311da45aaaf24eab7bd65981798aeb53acdd2f608cfdd51fac  $bundle" | sha256sum --check -
           mkdir "$RUNNER_TEMP/transfer-repo"
           cd "$RUNNER_TEMP/transfer-repo"
           git init --quiet
@@ -28,7 +30,11 @@ jobs:
           git bundle verify "$bundle"
           git fetch --quiet "$bundle" HEAD:refs/heads/verified-transfer
           test "$(git rev-parse refs/heads/verified-transfer)" = "$target"
-          test "$(git rev-parse refs/heads/verified-transfer^)" = "$base"
+          test "$(git rev-parse refs/heads/verified-transfer^{tree})" = "$tree"
+          test "$(git rev-parse refs/heads/verified-transfer^1)" = "$original"
+          test "$(git rev-parse refs/heads/verified-transfer^2)" = "$base"
+          git merge-base --is-ancestor "$base" "$target"
+          git merge-base --is-ancestor "$original" "$target"
           cat > "$RUNNER_TEMP/transfer-askpass" <<'ASKPASS'
           #!/bin/sh
           case "$1" in
@@ -38,4 +44,4 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$RUNNER_TEMP/transfer-askpass"
-          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-verified-bb67579
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-verified-merge-a55999f
