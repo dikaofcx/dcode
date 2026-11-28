@@ -151,6 +151,23 @@ enum Command {
         #[arg(long)]
         tag: Option<String>,
     },
+    /// Run prompts from a file in a non-interactive batch.
+    Run {
+        /// One prompt per line; blank lines and # comments are skipped.
+        file: PathBuf,
+        /// Write a JSON report here instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Stop at the first failure.
+        #[arg(long)]
+        stop_on_error: bool,
+    },
+    /// Review the current Git diff with the agent.
+    Review {
+        /// Git revision to diff against (default: HEAD).
+        #[arg(long)]
+        base: Option<String>,
+    },
     /// List saved sessions in this workspace.
     Sessions,
 }
@@ -333,6 +350,18 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Some(Command::Run {
+            file,
+            out,
+            stop_on_error,
+        }) => {
+            let config = make_config(&args, workspace, &opencode)?;
+            run_batch(config, file, out.as_deref(), *stop_on_error).await?;
+        }
+        Some(Command::Review { base }) => {
+            let config = make_config(&args, workspace, &opencode)?;
+            run_review(config, base.as_deref(), opencode.clone()).await?;
+        }
         Some(Command::Sessions) => {
             for name in Agent::list_sessions(&workspace)? {
                 println!("{name}");
@@ -468,6 +497,89 @@ fn make_config(
         plan_mode: args.plan || settings.plan_mode.unwrap_or(false),
         sandbox_commands: args.sandbox || settings.sandbox_commands.unwrap_or(false),
     })
+}
+
+async fn run_batch(
+    config: Config,
+    file: &std::path::Path,
+    out: Option<&std::path::Path>,
+    stop_on_error: bool,
+) -> Result<()> {
+    let text = std::fs::read_to_string(file)?;
+    let prompts: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    if prompts.is_empty() {
+        return Err(anyhow::anyhow!("no prompts in {}", file.display()));
+    }
+    let mut results = Vec::new();
+    let mut failed = 0usize;
+    for prompt in prompts {
+        let mut run_config = config.clone();
+        run_config.persist_sessions = false;
+        let protocol = run_config
+            .protocol
+            .parse::<ApiProtocol>()
+            .unwrap_or_default();
+        let transport = Box::new(HttpTransport::with_protocol(
+            run_config.base_url.clone(),
+            run_config.api_key.clone(),
+            run_config.model.clone(),
+            protocol,
+        ));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(run_config, transport, Arc::new(CliApprover), tx);
+        match agent.run(&prompt).await {
+            Ok(text) => {
+                results.push(serde_json::json!({"prompt": prompt, "ok": true, "text": text}))
+            }
+            Err(error) => {
+                failed += 1;
+                results.push(
+                    serde_json::json!({"prompt": prompt, "ok": false, "error": error.to_string()}),
+                );
+                if stop_on_error {
+                    break;
+                }
+            }
+        }
+    }
+    let report = serde_json::json!({
+        "total": results.len(),
+        "passed": results.len().saturating_sub(failed),
+        "failed": failed,
+        "results": results,
+    });
+    let body = serde_json::to_string_pretty(&report)?;
+    match out {
+        Some(path) => std::fs::write(path, body)?,
+        None => println!("{body}"),
+    }
+    if failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+async fn run_review(config: Config, base: Option<&str>, opencode: Option<OpenCode>) -> Result<()> {
+    let base = base.unwrap_or("HEAD");
+    let output = ProcCommand::new("git")
+        .args(["diff", base])
+        .current_dir(&config.workspace)
+        .output()?;
+    let diff = String::from_utf8_lossy(&output.stdout).into_owned();
+    if diff.trim().is_empty() {
+        println!("no changes to review against {base}");
+        return Ok(());
+    }
+    let prompt = format!(
+        "Review this git diff against {base}. Prioritize correctness, regressions, security and missing tests. Cite file:line and keep the review actionable.\n\n{}",
+        dcode_core::cap(&diff, 80_000)
+    );
+    run_cli(config, &[prompt], opencode).await
 }
 
 async fn run_cli(config: Config, prompt_args: &[String], opencode: Option<OpenCode>) -> Result<()> {

@@ -75,6 +75,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
+| Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Quality | 24 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
@@ -265,6 +266,19 @@ dcode doctor      # git, bwrap, Chrome, rust-analyzer, python, tools, sessions
 
 No network, no upload, no telemetry worker. See [`docs/TELEMETRY.md`](docs/TELEMETRY.md)
 and [`docs/DOCTOR.md`](docs/DOCTOR.md).
+
+## Automation
+
+```bash
+dcode run prompts.txt                 # one prompt per line
+dcode run prompts.txt --out report.json
+dcode run prompts.txt --stop-on-error --yes
+dcode review                          # review git diff HEAD
+dcode review --base main              # review against a branch
+```
+
+The batch runner writes a JSON report and disables session persistence. See
+[`docs/AUTOMATION.md`](docs/AUTOMATION.md).
 
 ## Harness
 

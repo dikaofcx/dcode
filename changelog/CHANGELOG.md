@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- Added `dcode run` for non-interactive batch prompts with a JSON report.
+- Added `dcode review` to send the current Git diff to the agent for review.
+- Added `docs/AUTOMATION.md`.
+
 ## 0.2.3
 
 - Added `multi_edit` for atomic multi-hunk edits.
