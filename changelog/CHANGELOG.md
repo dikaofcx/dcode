@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Configured MCP tools are exposed directly with validated input schemas and remain subject to `mcp_call` policy, hooks and approval.
+
 ## 0.2.15
 
 - `delegate isolate=true`: write-capable child agent in its own git worktree and branch.

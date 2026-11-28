@@ -15,6 +15,14 @@ pub struct Integrations {
     opened: Mutex<HashSet<String>>,
 }
 
+#[derive(Clone, Debug)]
+pub struct McpTool {
+    pub server: String,
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
 impl Default for Integrations {
     fn default() -> Self {
         Self {
@@ -78,6 +86,102 @@ fn strip_html(input: &str) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn normalized_mcp_input_schema(input: Option<&Value>) -> Result<Value> {
+    let mut schema = match input {
+        Some(value) if value.is_object() => value.clone(),
+        Some(_) => return Err(anyhow!("inputSchema must be an object")),
+        None => return Err(anyhow!("inputSchema is missing")),
+    };
+    let object = schema
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("inputSchema must be an object"))?;
+    match object.get("type") {
+        Some(value) if value.as_str() == Some("object") => {}
+        Some(_) => return Err(anyhow!("root type must be object")),
+        None => {
+            object.insert("type".into(), json!("object"));
+        }
+    }
+    validate_schema_node(&schema)?;
+    Ok(schema)
+}
+
+fn validate_schema_node(schema: &Value) -> Result<()> {
+    if schema.is_boolean() {
+        return Ok(());
+    }
+    let object = schema
+        .as_object()
+        .ok_or_else(|| anyhow!("schema nodes must be objects or booleans"))?;
+    if let Some(kind) = object.get("type") {
+        const TYPES: &[&str] = &[
+            "null", "boolean", "object", "array", "number", "string", "integer",
+        ];
+        let valid_type = match kind {
+            Value::String(kind) => TYPES.contains(&kind.as_str()),
+            Value::Array(kinds) => {
+                !kinds.is_empty()
+                    && kinds
+                        .iter()
+                        .all(|kind| kind.as_str().is_some_and(|kind| TYPES.contains(&kind)))
+            }
+            _ => false,
+        };
+        if !valid_type {
+            return Err(anyhow!("type must name a JSON Schema type"));
+        }
+    }
+    if let Some(properties) = object.get("properties") {
+        let properties = properties
+            .as_object()
+            .ok_or_else(|| anyhow!("properties must be an object"))?;
+        for property in properties.values() {
+            validate_schema_node(property)?;
+        }
+    }
+    if let Some(required) = object.get("required") {
+        let required = required
+            .as_array()
+            .ok_or_else(|| anyhow!("required must be an array of strings"))?;
+        if required.iter().any(|name| !name.is_string()) {
+            return Err(anyhow!("required must be an array of strings"));
+        }
+    }
+    if let Some(items) = object.get("items") {
+        if let Some(items) = items.as_array() {
+            for item in items {
+                validate_schema_node(item)?;
+            }
+        } else {
+            validate_schema_node(items)?;
+        }
+    }
+    for key in [
+        "additionalProperties",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contains",
+        "propertyNames",
+    ] {
+        if let Some(value) = object.get(key) {
+            validate_schema_node(value)?;
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+        if let Some(value) = object.get(key) {
+            let schemas = value
+                .as_array()
+                .ok_or_else(|| anyhow!("{key} must be an array of schemas"))?;
+            for child in schemas {
+                validate_schema_node(child)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Integrations {
@@ -271,6 +375,51 @@ impl Integrations {
             .unwrap_or_default();
         map.insert(name.to_string(), (conn, tools));
         Ok(())
+    }
+
+    /// Connect to configured MCP servers and return their tools and input schemas.
+    /// A broken server is reported without preventing other servers from loading.
+    pub async fn discover_mcp_tools(&self, config: &Config) -> (Vec<McpTool>, Vec<String>) {
+        let mut discovered = Vec::new();
+        let mut errors = Vec::new();
+        for server in &config.mcp_servers {
+            if let Err(error) = self.mcp_connection(config, &server.name).await {
+                errors.push(format!("{}: {error}", server.name));
+                continue;
+            }
+            let map = self.mcp.lock().await;
+            let Some((_, tools)) = map.get(&server.name) else {
+                errors.push(format!("{}: connection returned no tools", server.name));
+                continue;
+            };
+            for tool in tools {
+                let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                    errors.push(format!("{}: skipped MCP tool without a name", server.name));
+                    continue;
+                };
+                let input_schema = match normalized_mcp_input_schema(tool.get("inputSchema")) {
+                    Ok(schema) => schema,
+                    Err(error) => {
+                        errors.push(format!(
+                            "{}/{}: invalid inputSchema: {error}",
+                            server.name, name
+                        ));
+                        continue;
+                    }
+                };
+                discovered.push(McpTool {
+                    server: server.name.clone(),
+                    name: name.to_string(),
+                    description: tool
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    input_schema,
+                });
+            }
+        }
+        (discovered, errors)
     }
 
     pub async fn mcp_tools(&self, config: &Config, args: &Value) -> Result<String> {
@@ -972,5 +1121,28 @@ mod tests {
         let allowed = vec!["example.com".to_string()];
         assert!(host_allowed("https://docs.example.com/a", &allowed));
         assert!(!host_allowed("https://evil.net", &allowed));
+    }
+
+    #[test]
+    fn mcp_schema_validation_rejects_invalid_provider_shapes() {
+        assert!(normalized_mcp_input_schema(None).is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!("object"))).is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!([]))).is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!({"type": 7}))).is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!({
+            "type": "object",
+            "properties": {"query": {"type": 7}}
+        })))
+        .is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!({
+            "type": "object",
+            "not": [true]
+        })))
+        .is_err());
+        assert!(normalized_mcp_input_schema(Some(&json!({
+            "type": "object",
+            "required": ["query"]
+        })))
+        .is_ok());
     }
 }

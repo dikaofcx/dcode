@@ -2,7 +2,7 @@ pub mod integrations;
 
 use anyhow::{anyhow, Result};
 use dcode_core::{cap, Config, Risk};
-use integrations::Integrations;
+use integrations::{Integrations, McpTool};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -112,6 +112,7 @@ pub struct ToolRegistry {
     pub config: Config,
     integrations: Integrations,
     processes: Mutex<HashMap<String, Background>>,
+    mcp_aliases: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl ToolRegistry {
@@ -121,10 +122,63 @@ impl ToolRegistry {
             config,
             integrations: Integrations::default(),
             processes: Mutex::new(HashMap::new()),
+            mcp_aliases: Mutex::new(HashMap::new()),
         }
     }
 
+    fn mcp_call_denied(&self, args: &Value) -> bool {
+        self.config.is_denied("mcp_call") || self.config.permission("mcp_call", args) == Some(false)
+    }
+
+    /// Return provider-ready function schemas for configured MCP tools.
+    /// Failed servers are isolated so local tools remain usable.
+    pub async fn mcp_schemas(&self) -> (Vec<Value>, Vec<String>) {
+        if self.mcp_call_denied(&json!({})) {
+            *self.mcp_aliases.lock().await = HashMap::new();
+            return (
+                Vec::new(),
+                vec!["MCP discovery skipped by mcp_call policy".into()],
+            );
+        }
+        let (tools, mut errors) = self.integrations.discover_mcp_tools(&self.config).await;
+        let mut aliases = HashMap::new();
+        let mut schemas = Vec::new();
+        for mcp_tool in tools {
+            let alias = mcp_tool_alias(&mcp_tool.server, &mcp_tool.name);
+            if aliases.contains_key(&alias) {
+                errors.push(format!(
+                    "{}: skipped {} because its MCP function alias collides",
+                    mcp_tool.server, mcp_tool.name
+                ));
+                continue;
+            }
+            aliases.insert(
+                alias.clone(),
+                (mcp_tool.server.clone(), mcp_tool.name.clone()),
+            );
+            schemas.push(mcp_function_schema(&alias, &mcp_tool));
+        }
+        *self.mcp_aliases.lock().await = aliases;
+        (schemas, errors)
+    }
+
+    /// Resolve a model-facing MCP function name to its configured server/tool.
+    pub async fn mcp_target(&self, name: &str) -> Option<(String, String)> {
+        self.mcp_aliases.lock().await.get(name).cloned()
+    }
+
+    /// Human-readable label for events and approval prompts.
+    pub async fn display_name(&self, name: &str) -> String {
+        self.mcp_target(name)
+            .await
+            .map(|(server, tool)| format!("{server}/{tool}"))
+            .unwrap_or_else(|| name.to_string())
+    }
+
     pub fn risk(&self, name: &str) -> Risk {
+        if name.starts_with("mcp__") {
+            return Risk::Destructive;
+        }
         match name {
             "delete_file"
             | "run_command"
@@ -504,6 +558,22 @@ impl ToolRegistry {
     }
 
     pub async fn execute(&self, name: &str, args: &Value) -> Result<String> {
+        if name.starts_with("mcp__") {
+            if self.mcp_call_denied(args) {
+                return Err(anyhow!("MCP tool denied by mcp_call policy"));
+            }
+            let (server, tool) = self
+                .mcp_target(name)
+                .await
+                .ok_or_else(|| anyhow!("unknown MCP tool: {name}"))?;
+            return self
+                .integrations
+                .mcp_call(
+                    &self.config,
+                    &json!({"server": server, "tool": tool, "arguments": args}),
+                )
+                .await;
+        }
         match name {
             "read_file" => {
                 let path = self.safe_path(str_arg(args, "path")?)?;
@@ -848,8 +918,15 @@ impl ToolRegistry {
             "http_request" => self.integrations.http_request(&self.config, args).await,
             "browser_open" => self.integrations.browser_open(&self.config, args).await,
             "web_search" => self.integrations.web_search(args).await,
-            "mcp_tools" => self.integrations.mcp_tools(&self.config, args).await,
-            "mcp_call" => self.integrations.mcp_call(&self.config, args).await,
+            "mcp_tools" | "mcp_call" => {
+                if self.mcp_call_denied(args) {
+                    Err(anyhow!("MCP tool denied by mcp_call policy"))
+                } else if name == "mcp_tools" {
+                    self.integrations.mcp_tools(&self.config, args).await
+                } else {
+                    self.integrations.mcp_call(&self.config, args).await
+                }
+            }
             "lsp_definition" => self.integrations.lsp_definition(&self.config, args).await,
             "lsp_references" => self.integrations.lsp_references(&self.config, args).await,
             "lsp_symbols" => self.integrations.lsp_symbols(&self.config, args).await,
@@ -1199,6 +1276,73 @@ fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
     })
 }
 
+fn mcp_tool_alias(server: &str, tool: &str) -> String {
+    format!(
+        "mcp__{}_{}__{}_{}",
+        slug(server, 12),
+        short_hash(server),
+        slug(tool, 22),
+        short_hash(tool)
+    )
+}
+
+fn slug(value: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            separator = false;
+        } else if !out.is_empty() && !separator {
+            out.push('_');
+            separator = true;
+        }
+    }
+    let slug = out
+        .trim_matches('_')
+        .chars()
+        .take(limit)
+        .collect::<String>();
+    if slug.is_empty() {
+        "tool".into()
+    } else {
+        slug
+    }
+}
+
+fn short_hash(value: &str) -> String {
+    let hash = value.bytes().fold(2_166_136_261u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+    });
+    format!("{hash:08x}")
+}
+
+fn mcp_function_schema(alias: &str, mcp_tool: &McpTool) -> Value {
+    let detail = format!(
+        "MCP tool {}/{}. {}",
+        mcp_tool.server, mcp_tool.name, mcp_tool.description
+    );
+    let mut parameters = mcp_tool.input_schema.clone();
+    if let Some(schema) = parameters.as_object_mut() {
+        schema.entry("type").or_insert(json!("object"));
+    }
+    json!({
+        "type": "function",
+        "function": {
+            "name": alias,
+            "description": truncate_chars(&detail, 1000),
+            "parameters": parameters
+        }
+    })
+}
+
+fn truncate_chars(value: &str, limit: usize) -> String {
+    match value.char_indices().nth(limit) {
+        Some((index, _)) => format!("{}... [truncated]", &value[..index]),
+        None => value.to_string(),
+    }
+}
+
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -1261,6 +1405,100 @@ fn detect_test_command(root: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_aliases_are_provider_safe_and_disambiguated() {
+        let first = mcp_tool_alias("Local MCP", "search tickets");
+        let second = mcp_tool_alias("Local-MCP", "search tickets");
+        assert!(first.len() <= 64);
+        assert!(first
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'));
+        assert_ne!(first, second);
+
+        let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
+        assert_eq!(registry.risk(&first), Risk::Destructive);
+    }
+
+    #[test]
+    fn mcp_function_schema_preserves_input_schema_and_identity() {
+        let tool = McpTool {
+            server: "issue-tracker".into(),
+            name: "search_issues".into(),
+            description: "Search project issues.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"]
+            }),
+        };
+        let schema = mcp_function_schema("mcp__issue_tracker__search_issues", &tool);
+        assert_eq!(schema["function"]["parameters"]["required"][0], "query");
+        assert!(schema["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("issue-tracker/search_issues"));
+    }
+
+    #[test]
+    fn mcp_description_truncation_keeps_unicode_boundaries() {
+        let text = "é".repeat(1001);
+        let truncated = truncate_chars(&text, 1000);
+        assert!(truncated.starts_with(&"é".repeat(1000)));
+        assert!(truncated.ends_with("... [truncated]"));
+    }
+
+    #[tokio::test]
+    async fn unavailable_mcp_server_is_reported_without_failing_discovery() {
+        let config = Config {
+            mcp_servers: vec![dcode_core::McpServerConfig {
+                name: "unavailable".into(),
+                command: "dcode-command-that-does-not-exist-9f31".into(),
+                args: Vec::new(),
+                env: HashMap::new(),
+            }],
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(PathBuf::from("."), config);
+        let (schemas, errors) = registry.mcp_schemas().await;
+        assert!(schemas.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("unavailable"));
+    }
+
+    #[tokio::test]
+    async fn denied_mcp_call_skips_server_discovery() {
+        let config = Config {
+            denied: vec!["mcp_call".into()],
+            mcp_servers: vec![dcode_core::McpServerConfig {
+                name: "must-not-start".into(),
+                command: "dcode-command-that-does-not-exist-9f31".into(),
+                args: Vec::new(),
+                env: HashMap::new(),
+            }],
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(PathBuf::from("."), config);
+        let (schemas, errors) = registry.mcp_schemas().await;
+        assert!(schemas.is_empty());
+        assert_eq!(errors, vec!["MCP discovery skipped by mcp_call policy"]);
+        let error = registry.execute("mcp_tools", &json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("mcp_call policy"));
+    }
+
+    #[test]
+    fn denied_mcp_call_permission_blocks_discovery() {
+        let config = Config {
+            permissions: vec![dcode_core::PermissionRule {
+                action: "deny".into(),
+                tool: Some("mcp_call".into()),
+                ..Default::default()
+            }],
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(PathBuf::from("."), config);
+        assert!(registry.mcp_call_denied(&json!({})));
+    }
 
     #[test]
     fn paths_cannot_escape_workspace() {

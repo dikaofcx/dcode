@@ -1,6 +1,7 @@
 # Tools
 
-54 tools, all workspace-confined unless explicitly networked.
+54 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
+are workspace-confined unless explicitly networked.
 
 - Files (14): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Patch (1): `apply_patch`
@@ -10,9 +11,34 @@
 - Git (9): `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`, `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - Environment (1): `env_info`
 - Web (4): `web_fetch`, `http_request`, `web_search`, `browser_open`
-- MCP (2): `mcp_tools`, `mcp_call`
+- MCP (2 built-in): `mcp_tools`, `mcp_call`; configured MCP tools are also exposed
+  directly with their server-provided input schemas.
 - LSP (11): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`, `lsp_apply_code_action`, `lsp_rename`
 - Search (1): `semantic_search`
 - Agent (4): `delegate`, `parallel`, `todo`, `remember`
 
-Every call goes through path validation, permission rules, approval and hooks.
+Every call goes through permission rules, approval and hooks; workspace path
+validation applies where relevant.
+
+## MCP servers
+
+Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/config.json`:
+
+```json
+{
+  "mcp_servers": [
+    {"name": "my-tools", "command": "/absolute/path/to/mcp-server", "args": []}
+  ]
+}
+```
+
+When a session first connects to a configured server, Dcode discovers its tools
+and gives each one to the model with its original JSON input schema. Connections
+and schemas are reused for later prompts in that session. The model can call those
+tools directly; `mcp_tools` and `mcp_call` remain available as a fallback. Dynamic
+tools are displayed as `server/tool` and use an internal provider-safe function name.
+They follow the same deny rules, permission rules, hooks, and approval flow as
+`mcp_call`; MCP calls require approval unless explicitly allowed. If one server is
+unavailable, its discovery error is reported and other tools remain usable.
+Malformed or missing input schemas are skipped individually. Denying `mcp_call`
+also prevents schema discovery and `mcp_tools` from starting configured servers.

@@ -578,7 +578,16 @@ impl Agent {
         self.history
             .push(json!({"role": "user", "content": content}));
         self.hook("user_prompt", &json!({"prompt": prompt})).await;
-        let schemas = ToolRegistry::schemas();
+        let mut schemas = ToolRegistry::schemas();
+        if !self.config.mcp_servers.is_empty() {
+            let (mcp_schemas, errors) = self.tools.mcp_schemas().await;
+            schemas.extend(mcp_schemas);
+            for error in errors {
+                let _ = self.events.send(AgentEvent::Notice(format!(
+                    "MCP discovery skipped: {error}"
+                )));
+            }
+        }
         let mut last_text = String::new();
         let mut cancel_rx = self.cancel.subscribe();
 
@@ -676,8 +685,16 @@ impl Agent {
                 }
                 let args: Value = serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
                 let display = compact_args(&tc.arguments);
+                let tool_label = self.tools.display_name(&tc.name).await;
+                let (hook_tool, hook_args) = match self.tools.mcp_target(&tc.name).await {
+                    Some((server, tool)) => (
+                        "mcp_call".to_string(),
+                        json!({"server": server, "tool": tool, "arguments": args}),
+                    ),
+                    None => (tc.name.clone(), args.clone()),
+                };
                 let _ = self.events.send(AgentEvent::ToolStart {
-                    name: tc.name.clone(),
+                    name: tool_label.clone(),
                     args: display.clone(),
                 });
 
@@ -699,12 +716,15 @@ impl Agent {
                 }
 
                 if !self
-                    .hook("before_tool", &json!({"tool": &tc.name, "args": &args}))
+                    .hook(
+                        "before_tool",
+                        &json!({"tool": &hook_tool, "args": &hook_args}),
+                    )
                     .await
                 {
                     let output = "tool blocked by before_tool hook".to_string();
                     let _ = self.events.send(AgentEvent::ToolEnd {
-                        name: tc.name.clone(),
+                        name: tool_label.clone(),
                         output: output.clone(),
                         ok: false,
                     });
@@ -718,12 +738,12 @@ impl Agent {
                 let (output, ok) = self.dispatch(&tc.name, &args, &display).await;
                 self.hook(
                     "after_tool",
-                    &json!({"tool": &tc.name, "output": cap(&output, 2000)}),
+                    &json!({"tool": &hook_tool, "output": cap(&output, 2000)}),
                 )
                 .await;
                 self.tools_used += 1;
                 let _ = self.events.send(AgentEvent::ToolEnd {
-                    name: tc.name.clone(),
+                    name: tool_label,
                     output: output.clone(),
                     ok,
                 });
@@ -806,16 +826,33 @@ impl Agent {
     }
 
     async fn dispatch(&mut self, name: &str, args: &Value, display: &str) -> (String, bool) {
-        if self.config.is_denied(name) {
-            return (format!("tool denied by policy: {name}"), false);
+        let policy_name = if name.starts_with("mcp__") {
+            "mcp_call"
+        } else {
+            name
+        };
+        let mcp_target = self.tools.mcp_target(name).await;
+        let display_name = mcp_target
+            .as_ref()
+            .map(|(server, tool)| format!("MCP {server}/{tool}"))
+            .unwrap_or_else(|| name.to_string());
+        if self.config.is_denied(name) || self.config.is_denied(policy_name) {
+            return (format!("tool denied by policy: {display_name}"), false);
         }
 
-        match self.config.permission(name, args) {
-            Some(false) => return (format!("tool denied by permission rule: {name}"), false),
-            Some(true) => {}
-            None => {}
+        let exact_permission = self.config.permission(name, args);
+        let shared_permission = if policy_name == name {
+            None
+        } else {
+            self.config.permission(policy_name, args)
+        };
+        if exact_permission == Some(false) || shared_permission == Some(false) {
+            return (
+                format!("tool denied by permission rule: {display_name}"),
+                false,
+            );
         }
-        let explicitly_allowed = self.config.permission(name, args) == Some(true);
+        let explicitly_allowed = exact_permission == Some(true) || shared_permission == Some(true);
 
         // Isolated child agent: read-only tools, its own transport, no recursion.
         if name == "delegate" {
@@ -987,7 +1024,7 @@ impl Agent {
             && !explicitly_allowed
             && !remembered
         {
-            let description = format!("{name} {display}");
+            let description = format!("{display_name} {display}");
             match self
                 .approver
                 .approve_command(&description, command_prefix.as_deref())
