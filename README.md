@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 51 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 54 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -79,7 +79,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 31 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 34 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -159,18 +159,18 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
   `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - **Patch (1):** `apply_patch`
 - **Shell (1):** `run_command`
-- **Verify (1):** `run_tests`
+- **Verify (2):** `run_tests`, `check`
 - **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
 - **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - **Environment (1):** `env_info`
-- **Web (3):** `web_fetch`, `web_search`, `browser_open`
+- **Web (4):** `web_fetch`, `http_request`, `web_search`, `browser_open`
 - **MCP (2):** `mcp_tools`, `mcp_call`
 - **LSP (11):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`,
   `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`,
   `lsp_apply_code_action`, `lsp_rename`
 - **Search (1):** `semantic_search`
-- **Agent (3):** `delegate`, `parallel`, `todo`
+- **Agent (4):** `delegate`, `parallel`, `todo`, `remember`
 
 Paths cannot escape the workspace. Destructive and shell tools ask for approval
 unless `--yes` or a permission rule allows them. Block any tool with
@@ -366,7 +366,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    51 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    54 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

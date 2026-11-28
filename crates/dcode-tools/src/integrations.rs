@@ -81,6 +81,48 @@ fn strip_html(input: &str) -> String {
 }
 
 impl Integrations {
+    pub async fn http_request(&self, config: &Config, args: &Value) -> Result<String> {
+        let url = args
+            .get("url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("url required"))?;
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return Err(anyhow!("only http/https URLs allowed"));
+        }
+        if !host_allowed(url, &config.web_allow_hosts) {
+            return Err(anyhow!("host not in web_allow_hosts"));
+        }
+        let method = args
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        if !["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"].contains(&method.as_str()) {
+            return Err(anyhow!("method not allowed: {method}"));
+        }
+        let mut req = self
+            .http
+            .request(reqwest::Method::from_bytes(method.as_bytes())?, url);
+        if let Some(headers) = args.get("headers").and_then(Value::as_object) {
+            for (key, value) in headers {
+                if let Some(value) = value.as_str() {
+                    req = req.header(key, value);
+                }
+            }
+        }
+        if let Some(json) = args.get("json") {
+            req = req.json(json);
+        } else if let Some(body) = args.get("body").and_then(Value::as_str) {
+            req = req.body(body.to_string());
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        let bytes = &bytes[..bytes.len().min(200_000)];
+        let text = String::from_utf8_lossy(bytes);
+        Ok(format!("status: {status}\n{}", cap(&text, 20_000)))
+    }
+
     pub async fn web_fetch(&self, config: &Config, args: &Value) -> Result<String> {
         let url = args
             .get("url")

@@ -138,9 +138,13 @@ impl ToolRegistry {
             | "apply_workspace_edit"
             | "apply_patch"
             | "run_tests"
-            | "git_worktree" => Risk::Destructive,
+            | "git_worktree"
+            | "check"
+            | "http_request" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
-            | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
+            | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" | "remember" => {
+                Risk::Write
+            }
             _ => Risk::Safe,
         }
     }
@@ -232,6 +236,18 @@ impl ToolRegistry {
                 &["action"],
             ),
             tool(
+                "remember",
+                "Append a durable fact to project memory (.dcode/memory.md).",
+                json!({"text": {"type": "string"}}),
+                &["text"],
+            ),
+            tool(
+                "check",
+                "Run detected format, lint and test checks; return per-step pass/fail.",
+                json!({}),
+                &[],
+            ),
+            tool(
                 "apply_patch",
                 "Apply a unified diff inside the workspace with git apply.",
                 json!({"patch": {"type": "string"}}),
@@ -296,6 +312,12 @@ impl ToolRegistry {
                 "Show workspace, model and policy settings.",
                 json!({}),
                 &[],
+            ),
+            tool(
+                "http_request",
+                "Send an HTTP request with method, headers and JSON or raw body.",
+                json!({"url": {"type": "string"}, "method": {"type": "string"}, "headers": {"type": "object"}, "body": {"type": "string"}, "json": {}}),
+                &["url"],
             ),
             tool(
                 "web_fetch",
@@ -660,6 +682,63 @@ impl ToolRegistry {
                     other => Err(anyhow!("unknown worktree action: {other}")),
                 }
             }
+            "remember" => {
+                let text = str_arg(args, "text")?.trim();
+                if text.is_empty() {
+                    return Err(anyhow!("text required"));
+                }
+                let path = self.safe_path(".dcode/memory.md")?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut body = std::fs::read_to_string(&path).unwrap_or_default();
+                if body.lines().any(|line| line.trim() == text) {
+                    return Ok("already remembered".to_string());
+                }
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(text);
+                body.push('\n');
+                std::fs::write(&path, &body)?;
+                Ok(format!("remembered ({} lines)", body.lines().count()))
+            }
+            "check" => {
+                let steps = check_commands(&self.workspace);
+                if steps.is_empty() {
+                    return Err(anyhow!("no check commands detected"));
+                }
+                let mut reports = Vec::new();
+                for (name, command) in steps {
+                    let out = tokio::time::timeout(
+                        std::time::Duration::from_secs(300),
+                        tokio::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(command)
+                            .current_dir(&self.workspace)
+                            .stdin(Stdio::null())
+                            .output(),
+                    )
+                    .await;
+                    let (passed, text) = match out {
+                        Ok(Ok(out)) => {
+                            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                            text.push_str(&String::from_utf8_lossy(&out.stderr));
+                            (out.status.success(), text)
+                        }
+                        Ok(Err(error)) => (false, error.to_string()),
+                        Err(_) => (false, "timed out after 300s".to_string()),
+                    };
+                    reports.push(json!({
+                        "name": name,
+                        "command": command,
+                        "passed": passed,
+                        "output": cap(text.trim(), 4000)
+                    }));
+                }
+                let passed = reports.iter().all(|report| report["passed"] == true);
+                Ok(json!({"passed": passed, "steps": reports}).to_string())
+            }
             "apply_patch" => {
                 let patch = str_arg(args, "patch")?;
                 self.git_stdin(&["apply", "--check", "-"], patch.as_bytes())
@@ -766,6 +845,7 @@ impl ToolRegistry {
                     .await
             }
             "web_fetch" => self.integrations.web_fetch(&self.config, args).await,
+            "http_request" => self.integrations.http_request(&self.config, args).await,
             "browser_open" => self.integrations.browser_open(&self.config, args).await,
             "web_search" => self.integrations.web_search(args).await,
             "mcp_tools" => self.integrations.mcp_tools(&self.config, args).await,
@@ -1129,6 +1209,39 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
+fn check_commands(root: &Path) -> Vec<(&'static str, &'static str)> {
+    if root.join("Cargo.toml").exists() {
+        vec![
+            ("fmt", "cargo fmt --all -- --check"),
+            (
+                "clippy",
+                "cargo clippy --workspace --all-targets -q -- -D warnings",
+            ),
+            ("test", "cargo test --workspace -q"),
+        ]
+    } else if root.join("package.json").exists() {
+        vec![
+            ("lint", "npm run lint --if-present"),
+            ("test", "npm test --silent"),
+        ]
+    } else if root.join("go.mod").exists() {
+        vec![
+            ("fmt", "test -z \"$(gofmt -l .)\""),
+            ("vet", "go vet ./..."),
+            ("test", "go test ./..."),
+        ]
+    } else if root.join("pyproject.toml").exists() || root.join("setup.py").exists() {
+        vec![
+            ("compile", "python3 -m compileall -q ."),
+            ("test", "python3 -m pytest -q"),
+        ]
+    } else if root.join("Makefile").exists() {
+        vec![("test", "make test")]
+    } else {
+        Vec::new()
+    }
+}
+
 fn detect_test_command(root: &Path) -> Option<&'static str> {
     if root.join("Cargo.toml").exists() {
         Some("cargo test --workspace -q")
@@ -1181,7 +1294,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 51);
+        assert_eq!(ToolRegistry::schemas().len(), 54);
     }
 
     #[test]
@@ -1247,6 +1360,83 @@ mod tests {
             .unwrap();
         assert!(out.contains("1 edits"), "output: {out}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn remember_appends_once() {
+        let root = std::env::temp_dir().join(format!("dcode_mem_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let first = registry
+            .execute("remember", &json!({"text": "prefer small diffs"}))
+            .await
+            .unwrap();
+        assert!(first.starts_with("remembered"));
+        let second = registry
+            .execute("remember", &json!({"text": "prefer small diffs"}))
+            .await
+            .unwrap();
+        assert_eq!(second, "already remembered");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".dcode/memory.md")).unwrap(),
+            "prefer small diffs\n"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn check_commands_follow_manifest() {
+        let root = std::env::temp_dir().join(format!("dcode_check_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        let steps = check_commands(&root);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2].1, "cargo test --workspace -q");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn http_request_posts_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            req
+        });
+        let root = std::env::temp_dir().join(format!("dcode_http_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let out = registry
+            .execute(
+                "http_request",
+                &json!({"url": format!("http://127.0.0.1:{port}/x"), "method": "POST", "json": {"a": 1}}),
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("status: 200"), "{out}");
+        assert!(out.ends_with("ok"), "{out}");
+        let req = server.await.unwrap();
+        assert!(req.contains("\"a\":1"), "{req}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

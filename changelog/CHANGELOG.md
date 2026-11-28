@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.14
+
+- Added `remember`: agent writes durable project facts to `.dcode/memory.md`.
+- Added `http_request`: GET/POST/PUT/PATCH/DELETE/HEAD with headers, JSON or raw body.
+- Added `check`: auto-detect and run format, lint and test steps with per-step pass/fail.
+
 ## 0.2.13
 
 - Added `git_worktree`: add, list and remove isolated worktrees for parallel agent work.
