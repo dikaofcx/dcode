@@ -607,7 +607,7 @@
 }
 
 
-    .brand-avatar { width: 42px; height: 42px; border: 1px solid var(--line-strong); border-radius: 50%; object-fit: cover; }
+    .brand-avatar { width: 42px; height: 42px; padding: 2px; border: 1px solid color-mix(in srgb, var(--blue) 48%, var(--line-strong)); border-radius: 50%; background: var(--surface-raised); object-fit: contain; }
     .hero-product { position: relative; padding: 1px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
     .hero-product-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding: 14px 17px; color:var(--muted); font: 10px/1.4 "IBM Plex Mono",monospace; letter-spacing:.07em; }
     .hero-product-head span:last-child { color:var(--mint); }
@@ -640,7 +640,7 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="./" aria-label="dcode home">
-        <img class="brand-avatar" src="site-assets/anime-girl-avatar.webp" alt="" width="42" height="42">
+        <img class="brand-avatar" src="site-assets/dcode-mascot-blue.webp" alt="" width="42" height="42">
         <span>
           <span class="brand-word">dcode<span>_</span></span>
           <span class="brand-note">local coding agent</span>
@@ -686,7 +686,7 @@
           <div class="hero-product">
             <div class="hero-product-head"><span>DCODE / LINUX TERMINAL</span><span>REAL SESSION</span></div>
             <img class="hero-screen" src="site-assets/dcode-tui-tools.png" alt="Dcode terminal showing the /tools command and its 54 tools" width="1324" height="820">
-            <img class="hero-mascot" src="site-assets/dcode-mascot.webp" alt="" width="1024" height="1024">
+            <img class="hero-mascot" src="site-assets/dcode-mascot-blue.webp" alt="" width="576" height="648">
           </div>
           <p class="visual-caption">Actual Linux TUI, captured from dcode 0.2.15. Mascot shown as artwork.</p>
         </div>
@@ -916,9 +916,9 @@
       <article class="dcb-session-card dcb-session-card--wide">
         <div class="dcb-card-top"><span class="dcb-index">01 / TUI</span><span class="dcb-chip dcb-chip--mint">ratatui</span></div>
         <h3>Stay in the conversation</h3>
-        <p>The full-screen TUI renders markdown, shows a live context meter, and keeps the session sidebar hidden until you need it. It is designed for keyboard-first work without hiding the controls that matter.</p>
+        <p>The full-screen TUI renders markdown, follows live output, and keeps the session sidebar hidden until you need it. Its centered transcript and multi-line composer keep longer coding tasks readable without leaving the terminal.</p>
         <div class="dcb-key-grid" aria-label="TUI keyboard controls">
-          <span><kbd>Enter</kbd> send / reload</span><span><kbd>Tab</kbd> sessions</span><span><kbd>F1</kbd> commands</span><span><kbd>Esc</kbd> cancel / quit</span><span><kbd>y n a</kbd> approval choices</span><span><kbd>↑ ↓</kbd> transcript</span>
+          <span><kbd>Enter</kbd> send</span><span><kbd>Shift+Enter</kbd> new line</span><span><kbd>↑ ↓</kbd> prompt history</span><span><kbd>PgUp/Dn</kbd> transcript</span><span><kbd>Tab</kbd> command / sessions</span><span><kbd>F1</kbd> commands</span><span><kbd>Esc</kbd> clear / cancel / quit</span><span><kbd>y n a</kbd> approval choices</span>
         </div>
         <p class="dcb-card-note"><code>/theme dark</code>, <code>/theme mint</code>, and <code>/theme rose</code> switch palettes in-session.</p>
       </article>
