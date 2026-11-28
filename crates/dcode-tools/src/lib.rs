@@ -203,6 +203,36 @@ impl ToolRegistry {
         }
     }
 
+    /// Whether a successful call may have changed workspace content.
+    pub fn may_modify_workspace(&self, name: &str, args: &Value) -> bool {
+        if name.starts_with("mcp__") {
+            return true;
+        }
+        match name {
+            "write_file"
+            | "append_file"
+            | "edit_file"
+            | "multi_edit"
+            | "delete_file"
+            | "copy_file"
+            | "move_file"
+            | "create_dir"
+            | "apply_patch"
+            | "apply_workspace_edit"
+            | "lsp_apply_code_action"
+            | "lsp_formatting"
+            | "run_command"
+            | "run_background"
+            | "mcp_call" => true,
+            "git_worktree" => args.get("action").and_then(Value::as_str) == Some("adopt"),
+            _ => false,
+        }
+    }
+
+    pub fn has_project_checks(&self) -> bool {
+        !check_commands(&self.workspace).is_empty()
+    }
+
     /// Only these side-effect-free local reads may share a model tool-call batch.
     pub fn is_parallel_safe(&self, name: &str) -> bool {
         matches!(
@@ -1788,6 +1818,26 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[test]
+    fn workspace_mutation_classifier_covers_edits_and_delegate_adoption() {
+        let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
+        for name in [
+            "write_file",
+            "apply_patch",
+            "apply_workspace_edit",
+            "lsp_formatting",
+            "run_command",
+            "mcp__server__mutate",
+        ] {
+            assert!(registry.may_modify_workspace(name, &json!({})), "{name}");
+        }
+        assert!(registry.may_modify_workspace("git_worktree", &json!({"action": "adopt"})));
+        assert!(!registry.may_modify_workspace("git_worktree", &json!({"action": "list"})));
+        for name in ["read_file", "todo", "remember", "check", "run_tests"] {
+            assert!(!registry.may_modify_workspace(name, &json!({})), "{name}");
+        }
     }
 
     #[tokio::test]

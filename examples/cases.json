@@ -172,6 +172,24 @@
         { "text": "", "tool_calls": [ { "id": "L3", "name": "list_files", "arguments": "{}" } ] }
       ],
       "expect_error": true
+    },
+    {
+      "name": "automatically verifies workspace edits",
+      "prompt": "write a small source file",
+      "seed_files": { "Makefile": "test:\n\t@printf 'checked\\n' > checked.txt\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            { "id": "AV1", "name": "write_file", "arguments": "{\"path\":\"output.rs\",\"content\":\"fn main() {}\\n\"}" }
+          ]
+        },
+        { "text": "source written", "tool_calls": [] },
+        { "text": "source and checks are complete", "tool_calls": [] }
+      ],
+      "expect_tools": ["write_file", "check"],
+      "expect_files": { "output.rs": "fn main() {}\n", "checked.txt": "checked\n" },
+      "expect_text_contains": "checks are complete"
     }
   ]
 }

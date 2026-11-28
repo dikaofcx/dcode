@@ -67,7 +67,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Planning | `--plan` and `/plan <task>` before execution |
 | Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and can be adopted as staged changes after review |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
-| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; `/verify` caps a run at 3 check/test calls and 8 model steps |
+| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; changed work gets one policy-controlled `check` before completion when supported and not already verified; unavailable checks are reported, and `/verify` keeps its 3-call, 8-step cap |
 | Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed |
 | Git | status, diff, log, branch, show, stage, unstage, commit, worktree management and guarded delegate adoption |
 | Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |

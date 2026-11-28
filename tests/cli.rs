@@ -23,7 +23,7 @@ fn harness_examples_pass() {
         .expect("run harness");
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("10/10"), "harness output: {text}");
+    assert!(text.contains("11/11"), "harness output: {text}");
 }
 
 #[test]

@@ -670,12 +670,16 @@ impl Agent {
             }
         }
         let mut last_text = String::new();
-        let run_step_limit = self
+        let mut run_step_limit = self
             .next_run_step_limit
             .take()
             .unwrap_or(self.config.max_steps)
             .min(self.config.max_steps.max(1));
+        let base_run_step_limit = run_step_limit;
         let mut verify_runs_remaining = self.next_verify_runs.take();
+        let mut workspace_changes_pending = false;
+        let mut auto_verification_attempted = false;
+        let mut verification_status: Option<String> = None;
 
         if self.config.plan_mode {
             self.config.plan_mode = false;
@@ -710,15 +714,21 @@ impl Agent {
                 .push(json!({"role": "assistant", "content": format!("Plan:\n{}", plan)}));
         }
 
-        for step in 1..=run_step_limit {
+        let mut step = 1;
+        while step <= run_step_limit {
             if *cancel_rx.borrow() {
                 return self.cancelled(prompt).await;
             }
             self.compact().await;
             let _ = self.events.send(AgentEvent::Step(step));
 
-            let result = tokio::select! {
-                response = self.transport.chat(&self.history, &schemas, &self.events) => {
+            let step_schemas: &[Value] = if step > base_run_step_limit {
+                &[]
+            } else {
+                &schemas
+            };
+            let mut result = tokio::select! {
+                response = self.transport.chat(&self.history, step_schemas, &self.events) => {
                     match response {
                         Ok(r) => r,
                         Err(e) => {
@@ -733,10 +743,54 @@ impl Agent {
             let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
             last_text = result.text.clone();
 
+            if step > base_run_step_limit && !result.tool_calls.is_empty() {
+                let mut final_text = final_with_verification(
+                    &last_text,
+                    verification_status.as_deref(),
+                    auto_verification_attempted,
+                );
+                if !final_text.is_empty() {
+                    final_text.push_str("\n\n");
+                }
+                final_text.push_str(
+                    "The step budget was reached; additional tool calls were not executed.",
+                );
+                let _ = self.events.send(AgentEvent::Done(final_text.clone()));
+                if self.config.persist_sessions {
+                    self.save_session(prompt, &final_text).await?;
+                }
+                return Ok(final_text);
+            }
+
+            if result.tool_calls.is_empty()
+                && workspace_changes_pending
+                && !auto_verification_attempted
+                && verify_runs_remaining.is_none()
+            {
+                auto_verification_attempted = true;
+                if self.tools.has_project_checks() {
+                    if step == run_step_limit {
+                        run_step_limit += 1;
+                    }
+                    result.tool_calls.push(dcode_core::ToolCall {
+                        id: format!("dcode-auto-check-{step}"),
+                        name: "check".into(),
+                        arguments: "{}".into(),
+                    });
+                } else {
+                    verification_status = Some("not run: no project checks detected".into());
+                }
+            }
+
             if result.tool_calls.is_empty() {
-                if !result.text.is_empty() {
+                last_text = final_with_verification(
+                    &last_text,
+                    verification_status.as_deref(),
+                    auto_verification_attempted,
+                );
+                if !last_text.is_empty() {
                     self.history
-                        .push(json!({"role": "assistant", "content": result.text}));
+                        .push(json!({"role": "assistant", "content": &last_text}));
                 }
                 self.hook("done", &json!({"final": &last_text})).await;
                 let _ = self.events.send(AgentEvent::Done(last_text.clone()));
@@ -880,9 +934,30 @@ impl Agent {
                         "tool_call_id": &tc.id,
                         "content": cap(&output, 20000),
                     }));
+                    if matches!(tc.name.as_str(), "check" | "run_tests") {
+                        if ok {
+                            let passed = serde_json::from_str::<Value>(&output)
+                                .ok()
+                                .and_then(|value| value.get("passed").and_then(Value::as_bool))
+                                .unwrap_or(false);
+                            if passed {
+                                workspace_changes_pending = false;
+                                verification_status = Some("passed".into());
+                            } else {
+                                verification_status = Some("failed".into());
+                            }
+                        } else {
+                            verification_status =
+                                Some(format!("not run: {}", cap(&output.replace('\n', " "), 300)));
+                        }
+                    } else if ok && self.tools.may_modify_workspace(&tc.name, &args) {
+                        workspace_changes_pending = true;
+                        verification_status = Some("pending after workspace changes".into());
+                    }
                     self.checkpoint_session(prompt, &last_text).await;
                 }
             }
+            step += 1;
         }
 
         let message = format!("agent exceeded {run_step_limit} steps");
@@ -1847,6 +1922,28 @@ fn history_size(history: &[Value]) -> usize {
     serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
 }
 
+fn final_with_verification(text: &str, status: Option<&str>, automatic: bool) -> String {
+    let note = if automatic {
+        Some(format!(
+            "Automatic verification: {}.",
+            status.unwrap_or("not confirmed")
+        ))
+    } else {
+        status
+            .filter(|status| *status != "passed")
+            .map(|status| format!("Verification status: {status}."))
+    };
+    let Some(note) = note else {
+        return text.to_string();
+    };
+    let mut output = text.trim_end().to_string();
+    if !output.is_empty() {
+        output.push_str("\n\n");
+    }
+    output.push_str(&note);
+    output
+}
+
 const HELP: &str = "\
 /help              this list
 /model <id>        switch model (opencode ids supported)
@@ -1913,6 +2010,15 @@ mod tests {
     use super::*;
     use dcode_client::ScriptedTransport;
     use dcode_core::AutoApprover;
+
+    struct RejectingApprover;
+
+    #[async_trait::async_trait]
+    impl Approver for RejectingApprover {
+        async fn approve(&self, _description: &str) -> bool {
+            false
+        }
+    }
 
     struct WaitingApprover {
         requested: mpsc::UnboundedSender<()>,
@@ -2290,6 +2396,147 @@ mod tests {
         assert_eq!(agent.run(&prompt).await.unwrap(), "verification stopped");
         let attempts = std::fs::read_to_string(root.join("attempts.txt")).unwrap();
         assert_eq!(attempts.lines().count(), VERIFY_RUN_LIMIT);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn auto_verification_script() -> Vec<dcode_core::StreamResult> {
+        vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: "write-before-check".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path": "output.rs", "content": "fn main() {}\n"})
+                        .to_string(),
+                }],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "The file is ready.".into(),
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "Finished.".into(),
+                ..Default::default()
+            },
+        ]
+    }
+
+    fn auto_verification_workspace(name: &str, makefile: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_auto_verify_{name}_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Makefile"), makefile).unwrap();
+        root
+    }
+
+    #[tokio::test]
+    async fn auto_verifies_changes_once_before_final_response() {
+        let root =
+            auto_verification_workspace("pass", "test:\n\t@printf 'checked\\n' >> checks.log\n");
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: passed"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("checks.log")).unwrap(),
+            "checked\n"
+        );
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_auto_check_is_returned_to_model_and_not_retried_automatically() {
+        let root = auto_verification_workspace(
+            "fail",
+            "test:\n\t@printf 'checked\\n' >> checks.log\n\t@exit 1\n",
+        );
+        let config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: failed"),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("checks.log")).unwrap(),
+            "checked\n"
+        );
+        assert!(agent.history.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("tool")
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("\"passed\":false"))
+        }));
+        let check_starts = std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter(|event| matches!(event, AgentEvent::ToolStart { name, .. } if name == "check"))
+            .count();
+        assert_eq!(check_starts, 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn automatic_check_does_not_bypass_approval() {
+        let root = auto_verification_workspace(
+            "denied",
+            "test:\n\t@printf 'should not run' > check-ran.txt\n",
+        );
+        let config = Config {
+            workspace: root.clone(),
+            max_steps: 2,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(auto_verification_script())),
+            Arc::new(RejectingApprover),
+            events,
+        );
+
+        let result = agent.run("write and verify").await.unwrap();
+        assert!(
+            result.contains("Automatic verification: not run: user declined"),
+            "{result}"
+        );
+        assert!(!root.join("check-ran.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
