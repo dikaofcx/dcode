@@ -293,45 +293,57 @@ impl Agent {
             }
             "resume" => {
                 if arg.is_empty() {
-                    return Handled("usage: /resume <session-id.json>".into());
+                    return Handled("usage: /resume <session-id.json|latest>".into());
                 }
-                let Some(session_file) = Self::session_name(arg) else {
-                    return Handled("invalid session name".into());
+                let session_file = if arg.eq_ignore_ascii_case("latest") {
+                    Self::latest_session(&self.config.workspace)
+                } else {
+                    Self::session_name(arg)
                 };
-                let path = self
-                    .config
-                    .workspace
-                    .join(".dcode")
-                    .join("sessions")
-                    .join(session_file);
+                let Some(session_file) = session_file else {
+                    return Handled(if arg.eq_ignore_ascii_case("latest") {
+                        "no sessions yet".into()
+                    } else {
+                        "invalid session name".into()
+                    });
+                };
+                let path = self.session_dir().join(&session_file);
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     return Handled(format!("session not found: {arg}"));
                 };
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     return Handled("bad session file".into());
                 };
-                let mut messages = value
+                let messages = value
                     .get("messages")
                     .and_then(serde_json::Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                if messages.is_empty() {
+                self.history.truncate(1);
+                let details = if messages.is_empty() {
                     let final_text = value
                         .get("final")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("");
                     self.history
                         .push(json!({"role": "assistant", "content": final_text}));
-                    Handled(format!("resumed final only · {} chars", final_text.len()))
+                    format!("final only · {} chars", final_text.len())
                 } else {
-                    self.history.truncate(1);
+                    let mut messages = messages;
                     let recovered = repair_pending_tool_calls(&mut messages);
                     self.history.extend(messages);
-                    Handled(format!(
-                        "resumed {arg} · {} messages · recovered {recovered} interrupted tool call(s)",
+                    format!(
+                        "{} messages · recovered {recovered} interrupted tool call(s)",
                         self.history.len() - 1
-                    ))
-                }
+                    )
+                };
+                self.usage = value
+                    .get("usage")
+                    .cloned()
+                    .and_then(|usage| serde_json::from_value(usage).ok())
+                    .unwrap_or_default();
+                self.session_id = session_file.trim_end_matches(".json").to_string();
+                Handled(format!("resumed {session_file} · {details}"))
             }
             "tools" => Handled(format!(
                 "tools ({}):\n{}",
@@ -1506,6 +1518,29 @@ impl Agent {
         Some(format!("{stem}.json"))
     }
 
+    fn latest_session(workspace: &Path) -> Option<String> {
+        std::fs::read_dir(workspace.join(".dcode").join("sessions"))
+            .ok()?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let name = entry.file_name().into_string().ok()?;
+                if Self::session_name(&name).as_deref() != Some(name.as_str()) {
+                    return None;
+                }
+                let modified = entry.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
+                Some((modified, name))
+            })
+            .max_by(|(left_time, left_name), (right_time, right_name)| {
+                left_time
+                    .cmp(right_time)
+                    .then_with(|| left_name.cmp(right_name))
+            })
+            .map(|(_, name)| name)
+    }
+
     fn current_or_latest_session(&self) -> PathBuf {
         let own = self.session_dir().join(format!("{}.json", self.session_id));
         if own.exists() {
@@ -1730,7 +1765,7 @@ const HELP: &str = "\
 /model <id>        switch model (opencode ids supported)
 /models            list available models
 /sessions          list saved sessions
-/resume <file>     load a session into context
+/resume <file|latest> load a session and continue it
 /rename <name>     rename current session
 /fork <name>       fork current session
 /rmsession <name>  delete a saved session
@@ -1946,6 +1981,105 @@ mod tests {
         assert!(!session
             .with_file_name(format!("{}.json.tmp", agent.session_id()))
             .exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_latest_restores_session_identity_and_continues_its_checkpoint() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_resume_latest_{stamp}"));
+        let session_dir = root.join(".dcode").join("sessions");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join("older.json"), "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(
+            session_dir.join("latest.json"),
+            serde_json::to_vec(&json!({
+                "id": "latest",
+                "prompt": "unfinished task",
+                "final": "partial",
+                "messages": [{"role": "user", "content": "continue this work"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "calls": 3}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let previous_id = agent.session_id().to_string();
+
+        match agent.slash("/resume latest") {
+            SlashOutcome::Handled(text) => assert!(text.contains("latest.json")),
+            _ => panic!("resume should complete without starting a model request"),
+        }
+        assert_eq!(agent.session_id(), "latest");
+        assert_eq!(agent.history[1]["content"], "continue this work");
+        assert_eq!(agent.usage.calls, 3);
+
+        agent
+            .checkpoint_session("follow-up prompt", "still working")
+            .await;
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(session_dir.join("latest.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["id"], "latest");
+        assert_eq!(saved["prompt"], "follow-up prompt");
+        assert!(!session_dir.join(format!("{previous_id}.json")).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resume_final_only_replaces_old_context_and_adopts_session_id() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_resume_final_{stamp}"));
+        let session_dir = root.join(".dcode").join("sessions");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(
+            session_dir.join("finished.json"),
+            serde_json::to_vec(&json!({"messages": [], "final": "done"})).unwrap(),
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+        agent
+            .history
+            .push(json!({"role": "user", "content": "stale context"}));
+
+        assert!(matches!(
+            agent.slash("/resume finished"),
+            SlashOutcome::Handled(_)
+        ));
+        assert_eq!(agent.session_id(), "finished");
+        assert_eq!(agent.history.len(), 2);
+        assert_eq!(agent.history[1]["content"], "done");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -225,7 +225,7 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 
 ## Slash commands
 
-`/help`, `/model`, `/models`, `/sessions`, `/resume`, `/rename`, `/fork`,
+`/help`, `/model`, `/models`, `/sessions`, `/resume <id|latest>`, `/rename`, `/fork`,
 `/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
 `/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/verify`, `/saveprompt`,
 `/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,

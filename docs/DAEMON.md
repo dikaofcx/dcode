@@ -62,3 +62,5 @@ The daemon acknowledges the request and later returns the terminal response for 
 ## Sessions and safety
 
 Session checkpoints are written atomically during execution unless `save_sessions` is `false`. Resuming an interrupted tool call marks its outcome unknown rather than replaying it automatically. Interactive approval and cancellation do not bypass deny rules, permissions, hooks, or workspace path checks.
+
+Use `/resume <session-id>` to load a saved session, or `/resume latest` to select the most recently modified session file. A successful resume adopts that session's ID, so subsequent checkpoints continue updating the resumed session instead of creating a disconnected one.
