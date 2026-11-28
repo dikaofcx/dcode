@@ -27,7 +27,7 @@ the daemon protocol.
 
 ## Short post
 
-dcode 0.2.14 is out: a fast, local-first coding agent in Rust.
+dcode 0.2.15 is out: a fast, local-first coding agent in Rust.
 
 - TUI + REPL + one-shot
 - 54 tools, MCP, LSP, browser

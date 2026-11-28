@@ -13,6 +13,6 @@
 - MCP (2): `mcp_tools`, `mcp_call`
 - LSP (11): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`, `lsp_apply_code_action`, `lsp_rename`
 - Search (1): `semantic_search`
-- Agent (2): `delegate`, `parallel`
+- Agent (4): `delegate`, `parallel`, `todo`, `remember`
 
 Every call goes through path validation, permission rules, approval and hooks.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15
+
+- `delegate isolate=true`: write-capable child agent in its own git worktree and branch.
+- Child agents now deny the new write, shell, HTTP and memory tools by default.
+
 ## 0.2.14
 
 - Added `remember`: agent writes durable project facts to `.dcode/memory.md`.

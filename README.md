@@ -65,7 +65,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Agent loop | streaming, tool calls, retry with backoff, loop detection, cancellation |
 | Context | model summarization, tool-output trimming, `/compact`, `/context` |
 | Planning | `--plan` and `/plan <task>` before execution |
-| Subagents | `delegate` and concurrent `parallel`, read-only and isolated |
+| Subagents | `delegate` and concurrent `parallel`; `isolate=true` runs a write-capable child in its own git worktree |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
 | Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make |
 | Git | status, diff, log, branch, show, stage, unstage, commit |
@@ -79,7 +79,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 34 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 35 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 

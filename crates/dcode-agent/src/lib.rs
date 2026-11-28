@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use dcode_client::{ApiProtocol, HttpTransport, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, AutoApprover, Config, Risk, Usage};
 use dcode_tools::ToolRegistry;
@@ -719,7 +719,12 @@ impl Agent {
     }
 
     fn child_agent(&self) -> Agent {
+        self.child_agent_at(self.config.workspace.clone())
+    }
+
+    fn child_agent_at(&self, workspace: PathBuf) -> Agent {
         let mut child_config = self.config.clone();
+        child_config.workspace = workspace;
         child_config.plan_mode = false;
         child_config.max_steps = child_config.max_steps.clamp(1, 6);
         child_config.auto_approve = true;
@@ -750,7 +755,15 @@ impl Agent {
                 "git_unstage",
                 "mcp_call",
                 "lsp_rename",
+                "lsp_formatting",
+                "lsp_apply_code_action",
                 "apply_workspace_edit",
+                "apply_patch",
+                "run_tests",
+                "check",
+                "git_worktree",
+                "remember",
+                "http_request",
                 "todo",
             ]
             .map(str::to_string),
@@ -790,6 +803,57 @@ impl Agent {
                 .trim();
             if prompt.is_empty() {
                 return ("delegate refused: empty prompt".into(), false);
+            }
+            if args
+                .get("isolate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let (path, branch) = match create_worktree(&self.config.workspace) {
+                    Ok(value) => value,
+                    Err(e) => return (format!("worktree failed: {e}"), false),
+                };
+                let mut child = self.child_agent_at(path.clone());
+                child.config.max_steps = child.config.max_steps.clamp(6, 20);
+                child.config.denied.retain(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "write_file"
+                            | "append_file"
+                            | "edit_file"
+                            | "multi_edit"
+                            | "delete_file"
+                            | "create_dir"
+                            | "copy_file"
+                            | "move_file"
+                            | "run_command"
+                            | "git_stage"
+                            | "git_unstage"
+                            | "lsp_rename"
+                            | "lsp_formatting"
+                            | "lsp_apply_code_action"
+                            | "apply_workspace_edit"
+                            | "apply_patch"
+                            | "run_tests"
+                            | "check"
+                    )
+                });
+                let result = Box::pin(child.run(prompt)).await;
+                let diff = worktree_diff(&path);
+                let summary = match &result {
+                    Ok(text) => cap(text, 12000),
+                    Err(e) => format!("delegate failed: {e}"),
+                };
+                return (
+                    format!(
+                        "worktree: {}\nbranch: {}\nresult: {}\n{}",
+                        path.display(),
+                        branch,
+                        summary,
+                        diff
+                    ),
+                    result.is_ok(),
+                );
             }
             let mut child = self.child_agent();
             return match Box::pin(child.run(prompt)).await {
@@ -1273,6 +1337,43 @@ fn load_skills(workspace: &Path) -> Vec<(String, String)> {
     skills
 }
 
+fn create_worktree(root: &Path) -> Result<(PathBuf, String)> {
+    let id = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().to_string())
+        .unwrap_or_else(|_| "0".into());
+    let branch = format!("dcode/agent-{id}");
+    let path = root.join(".dcode").join("worktrees").join(&id);
+    let out = std::process::Command::new("git")
+        .args(["worktree", "add", &path.to_string_lossy(), "-b", &branch])
+        .current_dir(root)
+        .output()?;
+    if !out.status.success() {
+        return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok((path, branch))
+}
+
+fn worktree_diff(path: &Path) -> String {
+    let _ = std::process::Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(path)
+        .output();
+    let stat = std::process::Command::new("git")
+        .args(["diff", "--cached", "--stat"])
+        .current_dir(path)
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default();
+    let diff = std::process::Command::new("git")
+        .args(["diff", "--cached"])
+        .current_dir(path)
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default();
+    format!("{}\n{}", stat.trim(), cap(&diff, 8000))
+}
+
 fn load_memory(workspace: &Path) -> String {
     std::fs::read_to_string(workspace.join(".dcode").join("memory.md"))
         .unwrap_or_default()
@@ -1362,6 +1463,48 @@ mod tests {
         let long = compact_args(&"x".repeat(120));
         assert!(long.ends_with('…'));
         assert!(long.chars().count() <= 81);
+    }
+
+    #[test]
+    fn isolated_worktree_gets_own_branch_and_diff() {
+        let root = std::env::temp_dir().join(format!("dcode_agent_wt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "a@b.c"],
+            vec!["config", "user.name", "a"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("f"), "old").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "f"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "init"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success());
+        let (path, branch) = create_worktree(&root).unwrap();
+        assert!(branch.starts_with("dcode/agent-"));
+        std::fs::write(path.join("f"), "new").unwrap();
+        let diff = worktree_diff(&path);
+        assert!(diff.contains("new"), "{diff}");
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force", &path.to_string_lossy()])
+            .current_dir(&root)
+            .status();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -496,8 +496,8 @@ impl ToolRegistry {
             ),
             tool(
                 "delegate",
-                "Run a read-only child agent for an isolated subtask.",
-                p(&[("prompt", "string")]),
+                "Run a child agent for a subtask. isolate=true gives it a git worktree with write access.",
+                json!({"prompt": {"type": "string"}, "isolate": {"type": "boolean"}}),
                 &["prompt"],
             ),
         ]
