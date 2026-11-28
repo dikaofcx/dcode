@@ -1,0 +1,13 @@
+[package]
+name = "dcode-harness"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+dcode-agent = { path = "../dcode-agent" }
+dcode-client = { path = "../dcode-client" }
+dcode-core = { path = "../dcode-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "sync"] }

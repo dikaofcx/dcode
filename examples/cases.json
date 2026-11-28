@@ -1,0 +1,177 @@
+{
+  "cases": [
+    {
+      "name": "writes a file",
+      "prompt": "create hello.txt",
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "c1",
+              "name": "write_file",
+              "arguments": "{\"path\":\"hello.txt\",\"content\":\"dcode ok\"}"
+            }
+          ]
+        },
+        { "text": "created hello.txt", "tool_calls": [] }
+      ],
+      "expect_tools": ["write_file"],
+      "expect_files": { "hello.txt": "dcode ok" },
+      "expect_text_contains": "created"
+    },
+    {
+      "name": "reads a seeded file",
+      "prompt": "read note",
+      "seed_files": { "note.txt": "hello harness" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            { "id": "c2", "name": "read_file", "arguments": "{\"path\":\"note.txt\"}" }
+          ]
+        },
+        { "text": "file says hello harness", "tool_calls": [] }
+      ],
+      "expect_tools": ["read_file"],
+      "expect_text_contains": "hello harness"
+    },
+    {
+      "name": "edits a seeded file",
+      "prompt": "replace old with new",
+      "seed_files": { "edit.txt": "old value\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            { "id": "c3r", "name": "read_file", "arguments": "{\"path\":\"edit.txt\"}" }
+          ]
+        },
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "c3",
+              "name": "edit_file",
+              "arguments": "{\"path\":\"edit.txt\",\"old\":\"old\",\"new\":\"new\"}"
+            }
+          ]
+        },
+        { "text": "edited edit.txt", "tool_calls": [] }
+      ],
+      "expect_tools": ["edit_file"],
+      "expect_files": { "edit.txt": "new value\n" }
+    },
+    {
+      "name": "appends to a file",
+      "prompt": "append a line",
+      "seed_files": { "log.txt": "one\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "c4",
+              "name": "append_file",
+              "arguments": "{\"path\":\"log.txt\",\"text\":\"two\\n\"}"
+            }
+          ]
+        },
+        { "text": "appended", "tool_calls": [] }
+      ],
+      "expect_tools": ["append_file"],
+      "expect_files": { "log.txt": "one\ntwo\n" }
+    },
+    {
+      "name": "searches seeded content",
+      "prompt": "find needle",
+      "seed_files": { "a.txt": "needle here\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "c5",
+              "name": "search",
+              "arguments": "{\"pattern\":\"needle\"}"
+            }
+          ]
+        },
+        { "text": "found needle", "tool_calls": [] }
+      ],
+      "expect_tools": ["search"],
+      "expect_text_contains": "needle"
+    },
+    {
+      "name": "semantic search ranks seeded content",
+      "prompt": "find needle semantically",
+      "seed_files": { "a.txt": "needle lives here\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            { "id": "S1", "name": "semantic_search", "arguments": "{\"query\":\"needle\"}" }
+          ]
+        },
+        { "text": "ranked needle", "tool_calls": [] }
+      ],
+      "expect_tools": ["semantic_search"],
+      "expect_text_contains": "ranked"
+    },
+    {
+      "name": "rejects out-of-workspace path",
+      "prompt": "read outside",
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "c6",
+              "name": "read_file",
+              "arguments": "{\"path\":\"../../etc/passwd\"}"
+            }
+          ]
+        },
+        { "text": "blocked", "tool_calls": [] }
+      ],
+      "expect_tools": ["read_file"],
+      "expect_text_contains": "blocked"
+    },
+    {
+      "name": "empty script is an error",
+      "prompt": "do nothing",
+      "script": [],
+      "expect_error": true
+    },
+    {
+      "name": "refuses edit before read",
+      "prompt": "edit blindly",
+      "seed_files": { "blind.txt": "old\n" },
+      "script": [
+        {
+          "text": "",
+          "tool_calls": [
+            {
+              "id": "B1",
+              "name": "edit_file",
+              "arguments": "{\"path\":\"blind.txt\",\"old\":\"old\",\"new\":\"new\"}"
+            }
+          ]
+        },
+        { "text": "I tried", "tool_calls": [] }
+      ],
+      "expect_tools": ["edit_file"],
+      "expect_files": { "blind.txt": "old\n" }
+    },
+    {
+      "name": "detects tool call loops",
+      "prompt": "repeat forever",
+      "script": [
+        { "text": "", "tool_calls": [ { "id": "L1", "name": "list_files", "arguments": "{}" } ] },
+        { "text": "", "tool_calls": [ { "id": "L2", "name": "list_files", "arguments": "{}" } ] },
+        { "text": "", "tool_calls": [ { "id": "L3", "name": "list_files", "arguments": "{}" } ] }
+      ],
+      "expect_error": true
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+[package]
+name = "dcode"
+version = "0.2.0"
+edition = "2021"
+description = "dcode — a fast, modular coding agent with a TUI and eval harness"
+authors = ["dikaofcx"]
+repository = "https://github.com/dikaofcx/dcode"
+
+[[bin]]
+name = "dcode"
+path = "src/main.rs"
+
+[workspace]
+members = [
+    "crates/dcode-core",
+    "crates/dcode-rpc",
+    "crates/dcode-client",
+    "crates/dcode-tools",
+    "crates/dcode-agent",
+    "crates/dcode-harness",
+    "crates/dcode-tui",
+    "crates/dcode-sdk",
+    "crates/dcode-daemon",
+    "crates/dcode-telemetry",
+    "crates/dcode-doctor",
+]
+resolver = "2"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "process", "time", "sync"] }
+dcode-core = { path = "crates/dcode-core" }
+dcode-client = { path = "crates/dcode-client" }
+dcode-tools = { path = "crates/dcode-tools" }
+dcode-agent = { path = "crates/dcode-agent" }
+dcode-harness = { path = "crates/dcode-harness" }
+dcode-tui = { path = "crates/dcode-tui" }
+dcode-telemetry = { path = "crates/dcode-telemetry" }
+dcode-doctor = { path = "crates/dcode-doctor" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 1

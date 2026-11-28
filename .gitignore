@@ -1,0 +1,7 @@
+/target
+/.dcode/sessions/
+/.dcode/export.md
+/.dcode/checkpoints/
+/dist
+__pycache__/
+*.pyc

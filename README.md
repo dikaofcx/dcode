@@ -1,0 +1,329 @@
+<div align="center">
+
+<img src="assets/dcode-logo.svg" alt="dcode" width="640">
+
+# dcode
+
+**A fast, local-first coding agent written from scratch in Rust.**
+
+TUI · 37 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+
+[![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-stable-dea584.svg)](rust-toolchain.toml)
+[![Release](https://img.shields.io/github/v/release/dikaofcx/dcode?color=39d353)](https://github.com/dikaofcx/dcode/releases)
+
+[Install](#install) · [Quick start](#quick-start) · [Tools](#tools) · [SDK](#sdk-and-daemon) · [Architecture](#architecture) · [Docs](docs/ARCHITECTURE.md)
+
+</div>
+
+---
+
+## Why dcode
+
+Most coding agents are wrappers around a huge runtime. dcode is a small native
+binary with the agent loop, tools, protocols, policy and UI in one place.
+
+- **Small and fast.** ~5 MB headless session, ~3 ms to first prompt, ~14 MB for
+  `dcode --version` on the development machine.
+- **Local-first.** No telemetry service, no account, no background upload. Your
+  sessions and metrics stay in `.dcode/`.
+- **Provider-native.** OpenAI-compatible, Anthropic Messages and Google
+  `streamGenerateContent` are implemented directly, including tool calls.
+- **Real integrations.** MCP over stdio, LSP over stdio with correct
+  `Content-Length` framing, headless Chrome, Git, web fetch/search.
+- **Controlled side effects.** Workspace path guard, read-before-edit, atomic
+  writes, undo snapshots, permission rules, approval prompts and bubblewrap
+  sandbox.
+- **Embeddable.** Use the Rust SDK or the JSONL daemon from an editor, script or
+  another language.
+
+dcode is not a fork. It is an independent Rust implementation.
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Agent loop | streaming, tool calls, retry with backoff, loop detection, cancellation |
+| Context | model summarization, tool-output trimming, `/compact`, `/context` |
+| Planning | `--plan` and `/plan <task>` before execution |
+| Subagents | `delegate` and concurrent `parallel`, read-only and isolated |
+| Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info |
+| Git | status, diff, log, branch, show, stage, unstage, commit |
+| Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
+| MCP | `initialize`, `tools/list`, `tools/call` over stdio |
+| LSP | symbols, definition, references, hover, completion, diagnostics, rename |
+| Policy | permission rules, approval `y/n/a`, deny list, hooks, sandbox |
+| Sessions | save, resume, rename, fork, delete, export, stats |
+| Input | image attachments via `@path.png` on all three protocols |
+| Extensibility | local plugin manifests, skills, project memory |
+| Quality | 18 unit/integration tests, 10 scripted harness cases, CI |
+
+## Install
+
+### From source
+
+```bash
+git clone https://github.com/dikaofcx/dcode.git
+cd dcode
+cargo build --release --workspace
+./packaging/install.sh
+```
+
+`packaging/install.sh` installs `dcode` and `dcode-daemon` into
+`~/.local/bin`.
+
+### Prebuilt release
+
+Download the Linux x86_64 tarball from
+[Releases](https://github.com/dikaofcx/dcode/releases), verify the `.sha256`,
+then put both binaries on your `PATH`.
+
+```bash
+tar -xzf dcode-*-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 dcode-*/dcode ~/.local/bin/dcode
+install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
+```
+
+### Requirements
+
+- Rust stable (edition 2021)
+- Linux for the bubblewrap sandbox and headless Chrome paths
+- Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers
+
+Run `dcode doctor` to see what is available.
+
+## Quick start
+
+```bash
+# Uses ~/.config/opencode/opencode.json when present.
+dcode "summarize this repository"
+
+# Full-screen TUI (default when no prompt is given).
+dcode
+
+# Line REPL.
+dcode --repl
+```
+
+If you do not use an OpenCode config, pass a provider explicitly:
+
+```bash
+export DCODE_API_KEY="..."
+export DCODE_BASE_URL="https://api.openai.com/v1"
+export DCODE_MODEL="gpt-4o-mini"
+dcode "explain src/main.rs"
+```
+
+Priority: CLI flag > environment > OpenCode config > built-in default.
+
+## Providers
+
+```bash
+dcode --protocol openai    "hi"   # default, OpenAI-compatible
+dcode --protocol anthropic "hi"   # Anthropic Messages API
+dcode --protocol google    "hi"   # Google streamGenerateContent
+```
+
+Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
+`DCODE_API_KEY`. Settings key `protocol` works too.
+
+## Tools
+
+37 workspace-confined tools:
+
+- **Files (12):** `read_file`, `read_many`, `write_file`, `append_file`,
+  `edit_file`, `create_dir`, `delete_file`, `copy_file`, `move_file`,
+  `list_files`, `search`, `file_info`
+- **Shell (1):** `run_command`
+- **Git (8):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
+  `git_stage`, `git_unstage`, `git_commit`
+- **Environment (1):** `env_info`
+- **Web (3):** `web_fetch`, `web_search`, `browser_open`
+- **MCP (2):** `mcp_tools`, `mcp_call`
+- **LSP (7):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_hover`,
+  `lsp_completion`, `lsp_diagnostics`, `lsp_rename`
+- **Search (1):** `semantic_search`
+- **Agent (2):** `delegate`, `parallel`
+
+Paths cannot escape the workspace. Destructive and shell tools ask for approval
+unless `--yes` or a permission rule allows them. Block any tool with
+`--deny <name>`.
+
+## MCP and LSP
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "fs",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  ],
+  "lsp_servers": [
+    {
+      "name": "rust",
+      "command": "rust-analyzer",
+      "args": [],
+      "extensions": [".rs"]
+    }
+  ]
+}
+```
+
+MCP uses newline-delimited JSON-RPC. LSP uses `Content-Length` framing. Both are
+implemented in `dcode-rpc` and verified against real servers.
+
+## TUI
+
+Borderless powerline header, live context meter, hidden-by-default session
+sidebar, slash-command overlay and markdown rendering.
+
+| Key | Action |
+|---|---|
+| Enter | send / reload |
+| `y` / `n` / `a` | approve once · decline · always allow prefix |
+| ↑ ↓ | scroll transcript |
+| Tab | toggle session sidebar |
+| F1 | command overlay |
+| Ctrl+L | clear transcript |
+| Esc / Ctrl+C | cancel request, otherwise quit |
+
+Themes: `/theme dark`, `/theme mint`, `/theme rose`.
+
+## Slash commands
+
+`/help`, `/model`, `/models`, `/sessions`, `/resume`, `/rename`, `/fork`,
+`/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
+`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/saveprompt`,
+`/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,
+`/permissions`, `/hooks`, `/protocol`, `/plugins`, `/skills`, `/skill`,
+`/memory`, `/image`, `/quit`.
+
+## SDK and daemon
+
+Rust:
+
+```rust
+use dcode_core::Config;
+use dcode_sdk::SessionBuilder;
+
+let mut session = SessionBuilder::new(Config::default()).open()?;
+let answer = session.prompt("summarize this repo").await?;
+```
+
+Daemon:
+
+```bash
+printf '%s\n' \
+  '{"id":"1","ping":true}' \
+  '{"id":"2","prompt":"hi"}' | dcode-daemon
+```
+
+Newline-delimited JSON on stdin/stdout: `ping`, `slash`, `prompt`. Approvals are
+denied by default; set `DCODE_AUTO_APPROVE=1` only for trusted integrations.
+
+Python client: [`sdk/python`](sdk/python/). Details: [`docs/DAEMON.md`](docs/DAEMON.md).
+
+## Local telemetry and diagnostics
+
+```bash
+dcode telemetry   # sessions, tokens, calls, models
+dcode doctor      # git, bwrap, Chrome, rust-analyzer, python, tools, sessions
+```
+
+No network, no upload, no telemetry worker. See [`docs/TELEMETRY.md`](docs/TELEMETRY.md)
+and [`docs/DOCTOR.md`](docs/DOCTOR.md).
+
+## Harness
+
+```bash
+dcode harness --file examples/cases.json --jobs 4
+dcode harness --file examples/cases.json --filter read --only-failed --out report.json
+dcode harness --file examples/cases.json --baseline old-report.json
+```
+
+Cases support `script`, `seed_files`, `expect_text_contains`, `expect_tools`,
+`expect_no_tools`, `expect_files` and `expect_error`. The harness uses a scripted
+transport: no API key and no network.
+
+## Benchmark
+
+```bash
+dcode bench --sessions 5 --runs 10
+python3 bench/compare.py
+```
+
+Example development-machine result for cold `--version`:
+
+| Agent | Time | Peak RSS |
+|---|---:|---:|
+| dcode | 3.9 ms | 14.2 MB |
+| Claude Code 2.1.318 | 62.9 ms | 20.1 MB |
+| Codex CLI 0.166.0 | 70.7 ms | 58.9 MB |
+
+Startup only. `bench/compare.py` can include any other agent with
+`DCODE_BENCH_EXTRA='name=command'`.
+
+## Security
+
+- Credentials are never printed; config and environment secrets are redacted.
+- Tool paths are workspace-confined; `..` and symlink escapes are rejected.
+- Writes are atomic (temp file + rename).
+- `--sandbox` wraps `run_command` in bubblewrap: no network, workspace-only
+  writes.
+- Permission rules are evaluated before approval.
+- `dcode-daemon` denies write/shell tools unless explicitly enabled.
+
+See [SECURITY.md](SECURITY.md).
+
+## Architecture
+
+```text
+dcode / dcode-daemon / TUI
+        │
+        ├── dcode-agent      loop, tools, policy, plan, compaction
+        │     ├── dcode-client   OpenAI / Anthropic / Google
+        │     ├── dcode-tools    37 tools + MCP/LSP/web/browser
+        │     │     └── dcode-rpc  JSON-RPC stdio
+        │     └── dcode-core     config, settings, events
+        ├── dcode-harness    scripted transport + eval runner
+        ├── dcode-tui        ratatui renderer
+        ├── dcode-sdk        embeddable SessionBuilder
+        ├── dcode-daemon     JSONL integration surface
+        ├── dcode-telemetry  local-only session metrics
+        └── dcode-doctor     environment diagnostics
+```
+
+More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/TOOLS.md`](docs/TOOLS.md).
+
+## Roadmap
+
+- richer code index and symbol-aware search
+- more provider auth flows
+- editor integrations built on `dcode-daemon`
+- broader MCP/LSP compatibility matrix
+- more harness cases and fuzzing
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Run:
+
+```bash
+./scripts/check.sh
+```
+
+## License
+
+MIT © [dikaofcx](https://github.com/dikaofcx)
+
+---
+
+<div align="center">
+
+**dcode** — small binary, serious agent.
+
+[GitHub](https://github.com/dikaofcx/dcode) · [Telegram](https://t.me/dikaacode)
+
+</div>

@@ -1,0 +1,11 @@
+[package]
+name = "dcode-rpc"
+version = "0.2.0"
+edition = "2021"
+description = "JSON-RPC stdio transport for dcode MCP and LSP clients"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "process", "time"] }

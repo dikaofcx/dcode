@@ -1,0 +1,15 @@
+[package]
+name = "dcode-sdk"
+version = "0.2.0"
+edition = "2021"
+description = "Embeddable Rust SDK for dcode sessions"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+dcode-agent = { path = "../dcode-agent" }
+dcode-client = { path = "../dcode-client" }
+dcode-core = { path = "../dcode-core" }
+dcode-tools = { path = "../dcode-tools" }
+tokio = { version = "1", features = ["sync", "rt", "macros", "io-std", "io-util"] }

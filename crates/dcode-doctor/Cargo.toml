@@ -1,0 +1,11 @@
+[package]
+name = "dcode-doctor"
+version = "0.2.0"
+edition = "2021"
+description = "Environment and integration diagnostics for dcode"
+license = "MIT"
+
+[dependencies]
+dcode-telemetry = { path = "../dcode-telemetry" }
+dcode-tools = { path = "../dcode-tools" }
+serde = { version = "1", features = ["derive"] }

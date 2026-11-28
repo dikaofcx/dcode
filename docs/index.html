@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dcode — fast, local-first coding agent</title>
+<meta name="description" content="dcode is a fast, local-first coding agent written in Rust. TUI, 37 tools, MCP, LSP, multi-provider, SDK and daemon.">
+<style>
+  :root { color-scheme: dark; --bg:#0b0f14; --panel:#111821; --line:#243140; --text:#e6edf3; --muted:#8b949e; --green:#39d353; --blue:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.65 ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif; }
+  .wrap { max-width:1040px; margin:0 auto; padding:64px 24px 96px; }
+  .hero { display:grid; gap:28px; align-items:center; }
+  .brand { font:700 64px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-3px; }
+  .brand span { color:var(--green); }
+  h1 { font-size:44px; line-height:1.1; margin:0; letter-spacing:-1.5px; }
+  h2 { margin:56px 0 16px; font-size:24px; }
+  p { color:var(--muted); max-width:760px; }
+  a { color:var(--blue); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .tag { display:inline-block; border:1px solid var(--line); border-radius:999px; padding:6px 12px; color:var(--muted); font-size:13px; margin:0 8px 8px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  .card b { display:block; margin-bottom:6px; }
+  .card span { color:var(--muted); font-size:14px; }
+  pre { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; overflow:auto; color:#c9d1d9; }
+  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; margin-top:22px; }
+  .btn { border:1px solid var(--line); background:var(--panel); color:var(--text); padding:11px 16px; border-radius:10px; font-weight:600; }
+  .btn.primary { background:var(--green); color:#06110a; border-color:var(--green); }
+  footer { margin-top:72px; color:var(--muted); font-size:14px; border-top:1px solid var(--line); padding-top:24px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="brand">dcode<span>_</span></div>
+    <div>
+      <h1>Small binary.<br>Serious coding agent.</h1>
+      <p>dcode is a fast, local-first coding agent written from scratch in Rust. Native TUI, 37 tools, MCP and LSP, three provider protocols, an embeddable SDK and a headless daemon.</p>
+      <div>
+        <span class="tag">Rust</span><span class="tag">local-first</span><span class="tag">37 tools</span>
+        <span class="tag">MCP</span><span class="tag">LSP</span><span class="tag">OpenAI</span>
+        <span class="tag">Anthropic</span><span class="tag">Google</span><span class="tag">MIT</span>
+      </div>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/dikaofcx/dcode">View on GitHub</a>
+        <a class="btn" href="https://github.com/dikaofcx/dcode/releases">Download</a>
+        <a class="btn" href="https://github.com/dikaofcx/dcode/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      </div>
+    </div>
+  </div>
+
+  <h2>Why dcode</h2>
+  <div class="grid">
+    <div class="card"><b>Fast by construction</b><span>~5 MB headless session, ~3 ms to first prompt, no Electron or Node runtime.</span></div>
+    <div class="card"><b>Local-first</b><span>No account, no telemetry service, no background upload. Sessions stay in your workspace.</span></div>
+    <div class="card"><b>Provider-native</b><span>OpenAI-compatible, Anthropic Messages and Google streamGenerateContent, with tool calls.</span></div>
+    <div class="card"><b>Real tools</b><span>Files, Git, shell, web, headless browser, MCP, LSP and parallel read-only subagents.</span></div>
+    <div class="card"><b>Controlled</b><span>Workspace path guard, atomic writes, undo, permission rules, approvals and bubblewrap sandbox.</span></div>
+    <div class="card"><b>Embeddable</b><span>Rust SDK plus a JSONL daemon for editors, scripts and other languages.</span></div>
+  </div>
+
+  <h2>Install</h2>
+  <pre><code>git clone https://github.com/dikaofcx/dcode.git
+cd dcode
+cargo build --release --workspace
+./packaging/install.sh</code></pre>
+
+  <h2>Quick start</h2>
+  <pre><code>dcode "summarize this repository"
+dcode              # full-screen TUI
+dcode --repl       # line REPL
+dcode doctor       # check sandbox, browser, LSP, sessions</code></pre>
+
+  <h2>Architecture</h2>
+  <p>Eleven small crates: core, client, rpc, tools, agent, harness, tui, sdk, daemon, telemetry and doctor. Two binaries: <code>dcode</code> and <code>dcode-daemon</code>.</p>
+
+  <footer>
+    MIT © <a href="https://github.com/dikaofcx">dikaofcx</a> · <a href="https://t.me/dikaacode">Telegram</a>
+  </footer>
+</div>
+</body>
+</html>

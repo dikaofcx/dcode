@@ -1,0 +1,11 @@
+[package]
+name = "dcode-telemetry"
+version = "0.2.0"
+edition = "2021"
+description = "Local-only session metrics for dcode; no network, no background upload"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

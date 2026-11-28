@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200" role="img" aria-label="dcode">
+  <rect width="640" height="200" rx="18" fill="#0b0f14"/>
+  <rect x="24" y="24" width="592" height="152" rx="12" fill="#111821" stroke="#2a3644"/>
+  <circle cx="52" cy="52" r="6" fill="#ff5f56"/>
+  <circle cx="74" cy="52" r="6" fill="#ffbd2e"/>
+  <circle cx="96" cy="52" r="6" fill="#27c93f"/>
+  <text x="52" y="126" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="52" fill="#e6edf3">dcode<tspan fill="#39d353">_</tspan></text>
+  <text x="54" y="158" font-family="ui-monospace, monospace" font-size="16" fill="#7d8590">fast · local · agentic</text>
+</svg>

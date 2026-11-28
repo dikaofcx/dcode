@@ -1,0 +1,449 @@
+pub mod integrations;
+
+use anyhow::{anyhow, Result};
+use integrations::Integrations;
+use dcode_core::{cap, Config, Risk};
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+pub struct ToolRegistry {
+    pub workspace: PathBuf,
+    pub config: Config,
+    integrations: Integrations,
+}
+
+impl ToolRegistry {
+    pub fn new(workspace: PathBuf, config: Config) -> Self {
+        Self {
+            workspace,
+            config,
+            integrations: Integrations::default(),
+        }
+    }
+
+    pub fn risk(&self, name: &str) -> Risk {
+        match name {
+            "delete_file" | "run_command" | "git_commit" | "mcp_call" | "lsp_rename" => Risk::Destructive,
+            "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
+            | "move_file" | "git_stage" | "git_unstage" => Risk::Write,
+            _ => Risk::Safe,
+        }
+    }
+
+    pub fn schemas() -> Vec<Value> {
+        vec![
+            tool("read_file", "Read a UTF-8 text file in the workspace.", p(&[("path", "string")]), &["path"]),
+            tool("read_many", "Read several text files at once.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
+            tool("write_file", "Create or overwrite a file.", json!({"path": {"type": "string"}, "content": {"type": "string"}}), &["path", "content"]),
+            tool("append_file", "Append text to a file.", json!({"path": {"type": "string"}, "text": {"type": "string"}}), &["path", "text"]),
+            tool("edit_file", "Replace the first occurrence of text. Read the file first.", json!({"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}), &["path", "old", "new"]),
+            tool("create_dir", "Create a directory (and parents).", p(&[("path", "string")]), &["path"]),
+            tool("delete_file", "Delete a file in the workspace.", p(&[("path", "string")]), &["path"]),
+            tool("copy_file", "Copy a file inside the workspace.", json!({"src": {"type": "string"}, "dst": {"type": "string"}}), &["src", "dst"]),
+            tool("move_file", "Move or rename a file inside the workspace.", json!({"src": {"type": "string"}, "dst": {"type": "string"}}), &["src", "dst"]),
+            tool("list_files", "List a directory (default: workspace root).", p(&[("path", "string")]), &[]),
+            tool("search", "Find lines containing a substring in text files.", json!({"pattern": {"type": "string"}, "path": {"type": "string"}}), &["pattern"]),
+            tool("file_info", "Show size and kind of a file.", p(&[("path", "string")]), &["path"]),
+            tool("run_command", "Run a shell command in the workspace. Needs approval.", p(&[("command", "string")]), &["command"]),
+            tool("git_status", "Show short git status for the workspace.", json!({}), &[]),
+            tool("git_diff", "Show git diff stat for the workspace.", json!({}), &[]),
+            tool("git_log", "Show recent commits.", json!({"n": {"type": "integer"}}), &[]),
+            tool("git_branch", "Show the current branch and local branches.", json!({}), &[]),
+            tool("git_show", "Show a commit summary.", json!({"ref": {"type": "string"}}), &[]),
+            tool("git_stage", "Stage workspace files.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
+            tool("git_unstage", "Unstage workspace files.", json!({"paths": {"type": "array", "items": {"type": "string"}}}), &["paths"]),
+            tool("git_commit", "Create a commit from staged changes.", p(&[("message", "string")]), &["message"]),
+            tool("env_info", "Show workspace, model and policy settings.", json!({}), &[]),
+            tool("web_fetch", "Fetch an http/https URL and strip HTML to text.", p(&[("url", "string")]), &["url"]),
+            tool("browser_open", "Render a URL in headless Chrome and return stripped DOM text.", json!({"url": {"type": "string"}}), &["url"]),
+            tool("web_search", "Search the web via DuckDuckGo Instant Answer.", p(&[("query", "string")]), &["query"]),
+            tool("mcp_tools", "List tools from configured MCP servers.", json!({"server": {"type": "string"}}), &[]),
+            tool("mcp_call", "Call a tool on a configured MCP server. Needs approval.", json!({"server": {"type": "string"}, "tool": {"type": "string"}, "arguments": {"type": "object"}}), &["server", "tool"]),
+            tool("lsp_definition", "Find a symbol definition via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
+            tool("lsp_references", "Find symbol references via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
+            tool("lsp_symbols", "List document/workspace symbols via configured LSP server.", json!({"path": {"type": "string"}, "query": {"type": "string"}}), &[]),
+            tool("lsp_hover", "Hover docs for a symbol via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
+            tool("lsp_completion", "Completion candidates at a position via configured LSP server.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}), &["path", "line", "character"]),
+            tool("lsp_diagnostics", "Pull diagnostics for a file via configured LSP server.", json!({"path": {"type": "string"}}), &["path"]),
+            tool("lsp_rename", "Compute a workspace edit for renaming a symbol. Does not apply edits.", json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}), &["path", "line", "character", "new_name"]),
+            tool("semantic_search", "Rank workspace files by query terms and return matching snippets.", json!({"query": {"type": "string"}, "limit": {"type": "integer"}}), &["query"]),
+            tool("parallel", "Run several read-only child agents concurrently.", json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}), &["prompts"]),
+            tool("delegate", "Run a read-only child agent for an isolated subtask.", p(&[("prompt", "string")]), &["prompt"]),
+        ]
+    }
+
+    pub async fn execute(&self, name: &str, args: &Value) -> Result<String> {
+        match name {
+            "read_file" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                Ok(cap(&tokio::fs::read_to_string(&path).await?, 20000))
+            }
+            "read_many" => {
+                let paths = args
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("paths must be an array"))?;
+                let mut out = String::new();
+                for p in paths {
+                    let Some(rel) = p.as_str() else { continue };
+                    let path = self.safe_path(rel)?;
+                    out.push_str(&format!("--- {rel} ---\n"));
+                    out.push_str(&cap(&tokio::fs::read_to_string(&path).await?, 6000));
+                    out.push('\n');
+                }
+                Ok(cap(&out, 24000))
+            }
+            "write_file" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                self.ensure_parent(&path).await?;
+                let content = str_arg(args, "content")?;
+                self.atomic_write(&path, content.as_bytes()).await?;
+                Ok(format!("wrote {}", path.display()))
+            }
+            "append_file" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                self.ensure_parent(&path).await?;
+                let mut file = tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .await?;
+                use tokio::io::AsyncWriteExt;
+                file.write_all(str_arg(args, "text")?.as_bytes()).await?;
+                Ok(format!("appended to {}", path.display()))
+            }
+            "edit_file" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                let old = str_arg(args, "old")?;
+                let new = str_arg(args, "new")?;
+                let text = tokio::fs::read_to_string(&path).await?;
+                let Some(pos) = text.find(old) else {
+                    return Err(anyhow!("old text not found"));
+                };
+                let mut out = String::with_capacity(text.len() + new.len());
+                out.push_str(&text[..pos]);
+                out.push_str(new);
+                out.push_str(&text[pos + old.len()..]);
+                self.atomic_write(&path, out.as_bytes()).await?;
+                Ok(format!("edited {}", path.display()))
+            }
+            "create_dir" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                tokio::fs::create_dir_all(&path).await?;
+                Ok(format!("created {}", path.display()))
+            }
+            "delete_file" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                tokio::fs::remove_file(&path).await?;
+                Ok(format!("deleted {}", path.display()))
+            }
+            "copy_file" => {
+                let src = self.safe_path(str_arg(args, "src")?)?;
+                let dst = self.safe_path(str_arg(args, "dst")?)?;
+                self.ensure_parent(&dst).await?;
+                tokio::fs::copy(&src, &dst).await?;
+                Ok(format!("copied -> {}", dst.display()))
+            }
+            "move_file" => {
+                let src = self.safe_path(str_arg(args, "src")?)?;
+                let dst = self.safe_path(str_arg(args, "dst")?)?;
+                self.ensure_parent(&dst).await?;
+                tokio::fs::rename(&src, &dst).await?;
+                Ok(format!("moved -> {}", dst.display()))
+            }
+            "list_files" => {
+                let rel = opt_str(args, "path").unwrap_or(".");
+                let dir = self.safe_path(rel)?;
+                let mut rd = tokio::fs::read_dir(&dir).await?;
+                let mut names = Vec::new();
+                while let Some(entry) = rd.next_entry().await? {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    names.push(if entry.file_type().await?.is_dir() {
+                        format!("{name}/")
+                    } else {
+                        name
+                    });
+                }
+                names.sort();
+                Ok(names.join("\n"))
+            }
+            "search" => {
+                let pattern = str_arg(args, "pattern")?;
+                let root = self.safe_path(opt_str(args, "path").unwrap_or("."))?;
+                let mut hits = Vec::new();
+                walk(&root, &root, pattern, &mut hits, 0);
+                hits.truncate(200);
+                Ok(if hits.is_empty() { "no matches".into() } else { hits.join("\n") })
+            }
+            "file_info" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                let meta = tokio::fs::metadata(&path).await?;
+                Ok(format!(
+                    "path: {}\nbytes: {}\ndir: {}",
+                    path.display(),
+                    meta.len(),
+                    meta.is_dir()
+                ))
+            }
+            "run_command" => {
+                let cmd = str_arg(args, "command")?;
+                let timeout = Duration::from_secs(self.config.command_timeout_secs.max(1));
+                let mut command = tokio::process::Command::new("sh");
+                command.arg("-c").arg(cmd).current_dir(&self.workspace);
+                if self.config.sandbox_commands && std::path::Path::new("/usr/bin/bwrap").exists() {
+                    let ws = &self.workspace;
+                    command = tokio::process::Command::new("/usr/bin/bwrap");
+                    command
+                        .args(["--ro-bind", "/", "/", "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc", "--bind"])
+                        .arg(ws)
+                        .arg(ws)
+                        .args(["--unshare-all", "--die-with-parent", "--chdir"])
+                        .arg(ws)
+                        .args(["sh", "-c"])
+                        .arg(cmd)
+                        .current_dir(ws);
+                }
+                let out = match tokio::time::timeout(timeout, command.output()).await {
+                    Ok(result) => result?,
+                    Err(_) => return Err(anyhow!("command timed out after {}s", timeout.as_secs())),
+                };
+                let mut s = format!("exit code: {}\n", out.status.code().unwrap_or(-1));
+                s.push_str(&String::from_utf8_lossy(&out.stdout));
+                s.push_str(&String::from_utf8_lossy(&out.stderr));
+                Ok(cap(&s, 20000))
+            }
+            "git_status" => self.git(&["status", "--short"]).await,
+            "git_diff" => self.git(&["diff", "--stat"]).await,
+            "git_log" => {
+                let n = args
+                    .get("n")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10)
+                    .clamp(1, 100);
+                self.git_argv(vec!["log".into(), "--oneline".into(), format!("-n{n}")])
+                    .await
+            }
+            "git_branch" => {
+                let mut out = String::from("current: ");
+                out.push_str(&self.git(&["branch", "--show-current"]).await?);
+                out.push_str("\nbranches:\n");
+                out.push_str(&self.git(&["branch", "--list", "--format=%(refname:short)"]).await?);
+                Ok(cap(&out, 10000))
+            }
+            "git_show" => {
+                let reference = opt_str(args, "ref").unwrap_or("HEAD");
+                if reference.contains(' ') {
+                    return Err(anyhow!("invalid ref"));
+                }
+                self.git_argv(vec!["show".into(), "--stat".into(), "--oneline".into(), reference.into()])
+                    .await
+            }
+            "git_stage" | "git_unstage" => {
+                let paths = args
+                    .get("paths")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("paths must be an array"))?;
+                let mut argv: Vec<String> = if name == "git_stage" {
+                    vec!["add".into(), "--".into()]
+                } else {
+                    vec!["restore".into(), "--staged".into(), "--".into()]
+                };
+                for value in paths {
+                    let rel = value
+                        .as_str()
+                        .ok_or_else(|| anyhow!("path must be a string"))?;
+                    self.safe_path(rel)?;
+                    argv.push(rel.to_string());
+                }
+                if argv.len() == 2 || (name == "git_unstage" && argv.len() == 3) {
+                    return Err(anyhow!("no paths given"));
+                }
+                self.git_argv(argv).await
+            }
+            "git_commit" => {
+                let message = str_arg(args, "message")?;
+                if message.trim().is_empty() {
+                    return Err(anyhow!("commit message is empty"));
+                }
+                self.git_argv(vec!["commit".into(), "-m".into(), message.into()])
+                    .await
+            }
+            "web_fetch" => self.integrations.web_fetch(&self.config, args).await,
+            "browser_open" => self.integrations.browser_open(&self.config, args).await,
+            "web_search" => self.integrations.web_search(args).await,
+            "mcp_tools" => self.integrations.mcp_tools(&self.config, args).await,
+            "mcp_call" => self.integrations.mcp_call(&self.config, args).await,
+            "lsp_definition" => self.integrations.lsp_definition(&self.config, args).await,
+            "lsp_references" => self.integrations.lsp_references(&self.config, args).await,
+            "lsp_symbols" => self.integrations.lsp_symbols(&self.config, args).await,
+            "lsp_hover" => self.integrations.lsp_hover(&self.config, args).await,
+            "lsp_completion" => self.integrations.lsp_completion(&self.config, args).await,
+            "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
+            "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
+            "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
+            "env_info" => Ok(format!(
+                "workspace: {}\nmodel: {}\nauto_approve: {}\ndenied: {:?}",
+                self.workspace.display(),
+                self.config.model,
+                self.config.auto_approve,
+                self.config.denied
+            )),
+            other => Err(anyhow!("unknown tool: {other}")),
+        }
+    }
+
+    async fn git(&self, args: &[&str]) -> Result<String> {
+        self.git_argv(args.iter().map(|s| s.to_string()).collect()).await
+    }
+
+    async fn git_argv(&self, args: Vec<String>) -> Result<String> {
+        let out = tokio::process::Command::new("git")
+            .args(&args)
+            .current_dir(&self.workspace)
+            .output()
+            .await?;
+        let mut s = String::new();
+        s.push_str(&String::from_utf8_lossy(&out.stdout));
+        s.push_str(&String::from_utf8_lossy(&out.stderr));
+        Ok(cap(if s.trim().is_empty() { "(clean)" } else { &s }, 10000))
+    }
+
+    /// Write via temp file + rename: a crash mid-write cannot truncate the target.
+    async fn atomic_write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.ensure_parent(path).await?;
+        let temp = path.with_extension(format!("dcode-tmp-{}", std::process::id()));
+        tokio::fs::write(&temp, bytes).await?;
+        tokio::fs::rename(&temp, path).await?;
+        Ok(())
+    }
+
+    async fn ensure_parent(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        Ok(())
+    }
+
+    pub fn safe_path(&self, rel: &str) -> Result<PathBuf> {
+        let p = if Path::new(rel).is_absolute() {
+            PathBuf::from(rel)
+        } else {
+            self.workspace.join(rel)
+        };
+        let p = normalize(&p);
+        if !p.starts_with(&self.workspace) {
+            return Err(anyhow!("path escapes workspace: {rel}"));
+        }
+        Ok(p)
+    }
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(s) => out.push(s),
+            Component::Prefix(p) => out.push(p.as_os_str()),
+        }
+    }
+    out
+}
+
+fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: usize) {
+    if depth > 8 || hits.len() >= 200 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "target" {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            walk(root, &p, pattern, hits, depth + 1);
+        } else if let Ok(text) = std::fs::read_to_string(&p) {
+            for (i, line) in text.lines().enumerate() {
+                if line.contains(pattern) {
+                    let rel = p.strip_prefix(root).unwrap_or(&p);
+                    hits.push(format!("{}:{}: {}", rel.display(), i + 1, line.trim()));
+                    if hits.len() >= 200 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn p(fields: &[(&str, &str)]) -> Value {
+    let mut props = serde_json::Map::new();
+    for (name, kind) in fields {
+        props.insert((*name).to_string(), json!({"type": kind}));
+    }
+    Value::Object(props)
+}
+
+fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": desc,
+            "parameters": {"type": "object", "properties": props, "required": required}
+        }
+    })
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing string argument: {key}"))
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_cannot_escape_workspace() {
+        let config = Config {
+            model: String::new(),
+            base_url: String::new(),
+            api_key: String::new(),
+            workspace: PathBuf::from("/ws"),
+            auto_approve: false,
+            denied: vec![],
+            max_steps: 1,
+            max_chars: 100,
+            command_timeout_secs: 5,
+            allow_commands: vec![],
+            instructions: String::new(),
+            persist_sessions: false,
+            mcp_servers: vec![],
+            lsp_servers: vec![],
+            permissions: vec![],
+            hooks: vec![],
+            web_allow_hosts: vec![],
+            summarize: false,
+            protocol: "openai".into(),
+            plan_mode: false,
+            sandbox_commands: false,
+        };
+        let registry = ToolRegistry::new(PathBuf::from("/ws"), config);
+        assert_eq!(registry.safe_path("a/../b.rs").unwrap(), PathBuf::from("/ws/b.rs"));
+        assert!(registry.safe_path("../../etc/passwd").is_err());
+        assert!(registry.safe_path("/etc/passwd").is_err());
+        assert_eq!(ToolRegistry::schemas().len(), 37);
+    }
+}

@@ -1,0 +1,1222 @@
+use anyhow::Result;
+use dcode_client::{ApiProtocol, HttpTransport, Transport};
+use dcode_core::{cap, AgentEvent, Approval, Approver, AutoApprover, Config, Risk, Usage};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command as TokioCommand;
+use tokio::sync::mpsc;
+use dcode_tools::ToolRegistry;
+use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
+use std::process::Stdio;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc::UnboundedSender, watch};
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as u32;
+        let b = *chunk.get(1).unwrap_or(&0) as u32;
+        let c = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (a << 16) | (b << 8) | c;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+pub struct Agent {
+    config: Config,
+    transport: Box<dyn Transport>,
+    tools: ToolRegistry,
+    approver: Arc<dyn Approver>,
+    events: UnboundedSender<AgentEvent>,
+    history: Vec<Value>,
+    usage: Usage,
+    session_id: String,
+    models: Vec<String>,
+    recent_calls: Vec<String>,
+    checkpoints: VecDeque<(String, Option<Vec<u8>>)>,
+    read_files: HashSet<String>,
+    last_prompt: String,
+    tools_used: usize,
+    cancel: watch::Sender<bool>,
+    prompts: std::collections::HashMap<String, String>,
+    plan: Option<String>,
+}
+
+/// Result of a `/command` typed at the prompt.
+pub enum SlashOutcome {
+    NotSlash,
+    Handled(String),
+    Model(String),
+    Quit,
+    Config,
+    Harness(String),
+    Theme(String),
+    Retry(String),
+}
+
+impl Agent {
+    pub fn new(
+        config: Config,
+        transport: Box<dyn Transport>,
+        approver: Arc<dyn Approver>,
+        events: UnboundedSender<AgentEvent>,
+    ) -> Self {
+        let session_id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".into());
+        let workspace = config.workspace.clone();
+        let mut system = SYSTEM.to_string();
+        if !config.instructions.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&config.instructions);
+        }
+        let skills = load_skills(&config.workspace);
+        if !skills.is_empty() {
+            system.push_str("\n\n## Available skills\n");
+            for (name, body) in &skills {
+                let summary = body.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+                system.push_str(&format!("- {name}: {}\n", cap(summary, 160)));
+            }
+            system.push_str("Use /skill <name> to load the full workflow before the task.");
+        }
+        let memory = load_memory(&config.workspace);
+        if !memory.is_empty() {
+            system.push_str("\n\n## Project memory\n");
+            system.push_str(&memory);
+        }
+        Self {
+            config: config.clone(),
+            transport,
+            tools: ToolRegistry::new(workspace, config.clone()),
+            approver,
+            events,
+            history: vec![json!({"role": "system", "content": system})],
+            usage: Usage::default(),
+            session_id,
+            models: Vec::new(),
+            recent_calls: Vec::new(),
+            checkpoints: VecDeque::new(),
+            read_files: HashSet::new(),
+            last_prompt: String::new(),
+            tools_used: 0,
+            cancel: watch::Sender::new(false),
+            prompts: std::collections::HashMap::new(),
+            plan: None,
+        }
+    }
+
+    pub fn model(&self) -> &str {
+        &self.config.model
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.config.base_url
+    }
+
+    /// Clone this handle into the TUI to abort a running request.
+    pub fn canceller(&self) -> watch::Sender<bool> {
+        self.cancel.clone()
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.cancel.send(true);
+    }
+
+    async fn cancelled(&self, prompt: &str) -> Result<String> {
+        let text = "cancelled by user".to_string();
+        let _ = self.events.send(AgentEvent::Notice(text.clone()));
+        let _ = self.events.send(AgentEvent::Done(text.clone()));
+        if self.config.persist_sessions {
+            let _ = self.save_session(prompt, &text).await;
+        }
+        Ok(text)
+    }
+
+    pub fn set_models(&mut self, models: Vec<String>) {
+        self.models = models;
+    }
+
+    pub fn set_model(&mut self, model: &str, base_url: &str, api_key: &str) {
+        self.config.model = model.to_string();
+        if !base_url.is_empty() {
+            self.config.base_url = base_url.to_string();
+        }
+        if !api_key.is_empty() {
+            self.config.api_key = api_key.to_string();
+        }
+        self.transport.set_model(model);
+        self.transport
+            .set_credentials(&self.config.base_url, &self.config.api_key);
+        let _ = self.events.send(AgentEvent::ModelChanged(model.to_string()));
+    }
+
+    pub fn slash(&mut self, input: &str) -> SlashOutcome {
+        use SlashOutcome::*;
+        let Some(command) = input.strip_prefix('/') else {
+            return NotSlash;
+        };
+        let mut parts = command.splitn(2, |c: char| c.is_whitespace());
+        let name = parts.next().unwrap_or("").to_ascii_lowercase();
+        let arg = parts.next().unwrap_or("").trim();
+
+        match name.as_str() {
+            "help" | "?" => Handled(HELP.into()),
+            "clear" | "reset" => {
+                self.history.truncate(1);
+                Handled("history cleared".into())
+            }
+            "compact" => {
+                for message in self.history.iter_mut().skip(2) {
+                    if message.get("role").and_then(Value::as_str) != Some("tool") {
+                        continue;
+                    }
+                    let content = message.get("content").and_then(Value::as_str).map(str::to_string);
+                    let id = message.get("tool_call_id").cloned();
+                    if let Some(c) = content {
+                        if c.len() > 1500 {
+                            *message = json!({
+                                "role": "tool",
+                                "tool_call_id": id.unwrap_or(Value::Null),
+                                "content": cap(&c, 1500)
+                            });
+                        }
+                    }
+                }
+                while history_size(&self.history) > self.config.max_chars && self.history.len() > 3 {
+                    self.history.remove(1);
+                }
+                Handled(format!("context compacted · {} chars", history_size(&self.history)))
+            }
+            "model" => {
+                if arg.is_empty() {
+                    Handled(format!("model: {} · /model <id> to switch", self.config.model))
+                } else {
+                    Model(arg.to_string())
+                }
+            }
+            "models" => {
+                let list = if self.models.is_empty() {
+                    self.config.model.clone()
+                } else {
+                    self.models.join("\n")
+                };
+                Handled(format!("models ({}):\n{list}", self.models.len()))
+            }
+            "sessions" => {
+                let names = Self::list_sessions(&self.config.workspace).unwrap_or_default();
+                Handled(if names.is_empty() {
+                    "no sessions yet".into()
+                } else {
+                    format!("sessions:\n{}", names.join("\n"))
+                })
+            }
+            "resume" => {
+                if arg.is_empty() {
+                    return Handled("usage: /resume <session-id.json>".into());
+                }
+                let path = self
+                    .config
+                    .workspace
+                    .join(".dcode")
+                    .join("sessions")
+                    .join(arg);
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    return Handled(format!("session not found: {arg}"));
+                };
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    return Handled("bad session file".into());
+                };
+                let messages = value
+                    .get("messages")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if messages.is_empty() {
+                    let final_text = value
+                        .get("final")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    self.history
+                        .push(json!({"role": "assistant", "content": final_text}));
+                    Handled(format!("resumed final only · {} chars", final_text.len()))
+                } else {
+                    self.history.truncate(1);
+                    self.history.extend(messages);
+                    Handled(format!("resumed {arg} · {} messages", self.history.len() - 1))
+                }
+            }
+            "tools" => Handled(format!(
+                "tools ({}):\n{}",
+                ToolRegistry::schemas().len(),
+                ToolRegistry::schemas()
+                    .iter()
+                    .filter_map(|t| t
+                        .get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(|n| n.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            "yes" => {
+                self.config.auto_approve = match arg {
+                    "on" | "true" | "1" => true,
+                    "off" | "false" | "0" => false,
+                    "" => !self.config.auto_approve,
+                    _ => self.config.auto_approve,
+                };
+                Handled(format!("auto-approve: {}", self.config.auto_approve))
+            }
+            "deny" => {
+                if arg.is_empty() {
+                    return Handled(format!("denied: {:?}", self.config.denied));
+                }
+                if !self.config.denied.iter().any(|d| d == arg) {
+                    self.config.denied.push(arg.to_string());
+                }
+                Handled(format!("denied: {arg}"))
+            }
+            "allow" => {
+                self.config.denied.retain(|d| d != arg);
+                Handled(format!("allowed: {arg}"))
+            }
+            "undo" => Handled(self.undo()),
+            "export" => Handled(self.export(arg)),
+            "stats" => Handled(format!(
+                "session {} · model {} · steps/calls {} · tools {} · tokens {}/{} · checkpoints {}",
+                self.session_id,
+                self.config.model,
+                self.usage.calls,
+                self.tools_used,
+                self.usage.prompt_tokens,
+                self.usage.completion_tokens,
+                self.checkpoints.len()
+            )),
+            "cancel" => {
+                self.cancel();
+                Handled("cancellation requested".into())
+            }
+            "context" => Handled(format!(
+                "{} messages · {} chars · {} tokens",
+                self.history.len(),
+                history_size(&self.history),
+                self.usage.prompt_tokens + self.usage.completion_tokens
+            )),
+            "plan" => {
+                self.config.plan_mode = true;
+                if arg.is_empty() {
+                    Handled("plan mode on · next prompt plans before acting".into())
+                } else {
+                    Retry(arg.to_string())
+                }
+            }
+            "mcp" => Handled(format!(
+                "MCP servers: {}\nuse mcp_tools / mcp_call tools",
+                self.config
+                    .mcp_servers
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            "lsp" => Handled(format!(
+                "LSP servers: {}\nuse lsp_definition / lsp_references / lsp_symbols tools",
+                self.config
+                    .lsp_servers
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            "plugins" => Handled(format!(
+                "plugins (local manifests + MCP/LSP):\nmcp: {}\nlsp: {}\nmanifests: .dcode/plugins/*.json",
+                self.config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "),
+                self.config.lsp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+            )),
+            "skills" => {
+                let skills = load_skills(&self.config.workspace);
+                Handled(if skills.is_empty() {
+                    "no skills · add .dcode/skills/<name>.md".into()
+                } else {
+                    format!(
+                        "skills:\n{}",
+                        skills.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("\n")
+                    )
+                })
+            }
+            "skill" => {
+                let skills = load_skills(&self.config.workspace);
+                match skills.iter().find(|(name, _)| name == arg) {
+                    Some((_, body)) => Retry(body.clone()),
+                    None => Handled(format!("no skill: {arg} · /skills for list")),
+                }
+            }
+            "memory" => {
+                let path = self.config.workspace.join(".dcode").join("memory.md");
+                if let Some(text) = arg.strip_prefix("add ") {
+                    if text.trim().is_empty() {
+                        Handled("usage: /memory add <text>".into())
+                    } else {
+                        let mut body = load_memory(&self.config.workspace);
+                        if !body.is_empty() { body.push('\n') }
+                        body.push_str(text.trim());
+                        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                        match std::fs::write(&path, body) {
+                            Ok(_) => Handled("memory updated".into()),
+                            Err(error) => Handled(format!("memory write failed: {error}")),
+                        }
+                    }
+                } else {
+                    let body = load_memory(&self.config.workspace);
+                    Handled(if body.is_empty() { "no project memory".into() } else { body })
+                }
+            }
+            "image" => Handled("image input: write @path.png (jpg/jpeg/gif/webp) anywhere in your prompt; max 4 MB, workspace only".into()),
+            "web" => Handled(r#"web tools: web_fetch {"url":...} · browser_open {"url":...} · web_search {"query":...}"#.into()),
+            "permissions" => Handled(if self.config.permissions.is_empty() {
+                "no permission rules".into()
+            } else {
+                format!(
+                    "permissions:\n{}",
+                    self.config
+                        .permissions
+                        .iter()
+                        .map(|r| format!("{} tool={:?} path={:?} command={:?}", r.action, r.tool, r.path, r.command))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            }),
+            "hooks" => Handled(if self.config.hooks.is_empty() {
+                "no hooks configured".into()
+            } else {
+                format!(
+                    "hooks:\n{}",
+                    self.config
+                        .hooks
+                        .iter()
+                        .map(|h| format!("{}: {}", h.event, h.command))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            }),
+            "protocol" => Handled(format!(
+                "protocol: {} · model: {} · base: {}",
+                self.config.protocol, self.config.model, self.config.base_url
+            )),
+            "rename" => Handled(self.rename_session(arg)),
+            "fork" => Handled(self.fork_session(arg)),
+            "rmsession" => Handled(self.rm_session(arg)),
+            "saveprompt" => {
+                let mut split = arg.splitn(2, char::is_whitespace);
+                let name = split.next().unwrap_or("").to_string();
+                let text = split.next().unwrap_or("").trim().to_string();
+                if name.is_empty() || text.is_empty() {
+                    Handled("usage: /saveprompt <name> <text>".into())
+                } else {
+                    self.prompts.insert(name.clone(), text);
+                    Handled(format!("saved prompt {name}"))
+                }
+            }
+            "prompt" => match self.prompts.get(arg) {
+                Some(text) => Retry(text.clone()),
+                None => Handled(format!("no saved prompt: {arg}")),
+            },
+            "retry" => {
+                if self.last_prompt.is_empty() {
+                    Handled("no prompt to retry".into())
+                } else {
+                    Retry(self.last_prompt.clone())
+                }
+            }
+            "config" => Config,
+            "theme" => Theme(arg.to_string()),
+            "harness" => Harness(arg.to_string()),
+            "quit" | "exit" => Quit,
+            _ => Handled(format!("unknown command: /{name} · /help for list")),
+        }
+    }
+
+    fn user_content(&self, prompt: &str) -> Value {
+        let mut images = Vec::new();
+        for token in prompt.split_whitespace() {
+            let rel = token.trim_start_matches('@').trim_end_matches([',', '.', ':', ';']);
+            let ext = Path::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "gif" => "image/gif",
+                "webp" => "image/webp",
+                _ => continue,
+            };
+            let Ok(path) = self.tools.safe_path(rel) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            if bytes.len() > 4_000_000 { continue }
+            images.push(json!({
+                "type": "image_url",
+                "image_url": {"url": format!("data:{mime};base64,{}", base64_encode(&bytes))}
+            }));
+        }
+        if images.is_empty() {
+            return json!(prompt);
+        }
+        let mut parts = vec![json!({"type": "text", "text": prompt})];
+        parts.extend(images);
+        Value::Array(parts)
+    }
+
+    pub async fn run(&mut self, prompt: &str) -> Result<String> {
+        self.last_prompt = prompt.to_string();
+        let _ = self.cancel.send(false);
+        let content = self.user_content(prompt);
+        self.history.push(json!({"role": "user", "content": content}));
+        self.hook("user_prompt", &json!({"prompt": prompt})).await;
+        let schemas = ToolRegistry::schemas();
+        let mut last_text = String::new();
+        let mut cancel_rx = self.cancel.subscribe();
+
+        if self.config.plan_mode {
+            self.config.plan_mode = false;
+            let system = self
+                .history
+                .first()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or(SYSTEM)
+                .to_string();
+            let plan_messages = vec![
+                json!({"role": "system", "content": format!("{system}\nPlan first. Never call tools while planning.")}),
+                json!({"role": "user", "content": format!("Task: {prompt}\n\nReturn a short numbered plan only.")}),
+            ];
+            let result = tokio::select! {
+                response = self.transport.chat(&plan_messages, &[], &self.events) => match response {
+                    Ok(r) => r,
+                    Err(e) => return Err(e),
+                },
+                _ = cancel_rx.changed() => return self.cancelled(prompt).await,
+            };
+            let plan = if result.text.trim().is_empty() {
+                "(model returned no plan)".to_string()
+            } else {
+                result.text
+            };
+            self.plan = Some(plan.clone());
+            let _ = self
+                .events
+                .send(AgentEvent::Notice(format!("plan:\n{}", cap(&plan, 4000))));
+            self.history
+                .push(json!({"role": "assistant", "content": format!("Plan:\n{}", plan)}));
+        }
+
+        for step in 1..=self.config.max_steps {
+            if *cancel_rx.borrow() {
+                return self.cancelled(prompt).await;
+            }
+            self.compact().await;
+            let _ = self.events.send(AgentEvent::Step(step));
+
+            let result = tokio::select! {
+                response = self.transport.chat(&self.history, &schemas, &self.events) => {
+                    match response {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = self.events.send(AgentEvent::Error(e.to_string()));
+                            return Err(e);
+                        }
+                    }
+                }
+                _ = cancel_rx.changed() => return self.cancelled(prompt).await,
+            };
+            self.usage.add(&result);
+            let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
+            last_text = result.text.clone();
+
+            if result.tool_calls.is_empty() {
+                if !result.text.is_empty() {
+                    self.history
+                        .push(json!({"role": "assistant", "content": result.text}));
+                }
+                self.hook("done", &json!({"final": &last_text})).await;
+                let _ = self.events.send(AgentEvent::Done(last_text.clone()));
+                if self.config.persist_sessions {
+                    self.save_session(prompt, &last_text).await?;
+                }
+                return Ok(last_text);
+            }
+
+            let calls: Vec<Value> = result
+                .tool_calls
+                .iter()
+                .map(|tc| {
+                    json!({
+                        "id": &tc.id,
+                        "type": "function",
+                        "function": {"name": &tc.name, "arguments": &tc.arguments}
+                    })
+                })
+                .collect();
+            let content = if result.text.is_empty() {
+                Value::Null
+            } else {
+                json!(result.text)
+            };
+            self.history
+                .push(json!({"role": "assistant", "content": content, "tool_calls": calls}));
+
+            for tc in &result.tool_calls {
+                if *cancel_rx.borrow() {
+                    return self.cancelled(prompt).await;
+                }
+                let args: Value = serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
+                let display = compact_args(&tc.arguments);
+                let _ = self.events.send(AgentEvent::ToolStart {
+                    name: tc.name.clone(),
+                    args: display.clone(),
+                });
+
+                let signature = format!("{}:{}", tc.name, tc.arguments);
+                self.recent_calls.push(signature.clone());
+                if self.recent_calls.len() > 3 {
+                    self.recent_calls.remove(0);
+                }
+                if self
+                    .recent_calls
+                    .iter()
+                    .filter(|entry| *entry == &signature)
+                    .count()
+                    >= 3
+                {
+                    let message = format!("loop detected: {} repeated 3 times", tc.name);
+                    let _ = self.events.send(AgentEvent::Notice(message.clone()));
+                    return Err(anyhow::anyhow!(message));
+                }
+
+                if !self.hook("before_tool", &json!({"tool": &tc.name, "args": &args})).await {
+                    let output = "tool blocked by before_tool hook".to_string();
+                    let _ = self.events.send(AgentEvent::ToolEnd {
+                        name: tc.name.clone(),
+                        output: output.clone(),
+                        ok: false,
+                    });
+                    self.history.push(json!({
+                        "role": "tool",
+                        "tool_call_id": &tc.id,
+                        "content": output,
+                    }));
+                    continue;
+                }
+                let (output, ok) = self.dispatch(&tc.name, &args, &display).await;
+                self.hook("after_tool", &json!({"tool": &tc.name, "output": cap(&output, 2000)})).await;
+                self.tools_used += 1;
+                let _ = self.events.send(AgentEvent::ToolEnd {
+                    name: tc.name.clone(),
+                    output: output.clone(),
+                    ok,
+                });
+                self.history.push(json!({
+                    "role": "tool",
+                    "tool_call_id": &tc.id,
+                    "content": cap(&output, 20000),
+                }));
+            }
+        }
+
+        let message = format!("agent exceeded {} steps", self.config.max_steps);
+        let _ = self.events.send(AgentEvent::Error(message.clone()));
+        let _ = self.events.send(AgentEvent::Done(last_text));
+        Err(anyhow::anyhow!(message))
+    }
+
+    fn child_agent(&self) -> Agent {
+        let mut child_config = self.config.clone();
+        child_config.plan_mode = false;
+        child_config.max_steps = child_config.max_steps.min(6).max(1);
+        child_config.auto_approve = true;
+        child_config.persist_sessions = false;
+        child_config.summarize = false;
+        child_config.hooks.clear();
+        child_config.mcp_servers.clear();
+        child_config.lsp_servers.clear();
+        child_config.denied.extend([
+            "delegate", "parallel", "write_file", "append_file", "edit_file", "delete_file",
+            "create_dir", "copy_file", "move_file", "run_command", "git_commit", "git_stage",
+            "git_unstage", "mcp_call", "lsp_rename",
+        ].map(str::to_string));
+        let protocol = child_config.protocol.parse::<ApiProtocol>().unwrap_or_default();
+        let transport = Box::new(HttpTransport::with_protocol(
+            child_config.base_url.clone(),
+            child_config.api_key.clone(),
+            child_config.model.clone(),
+            protocol,
+        ));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Agent::new(child_config, transport, Arc::new(AutoApprover), tx)
+    }
+
+    async fn dispatch(&mut self, name: &str, args: &Value, display: &str) -> (String, bool) {
+        if self.config.is_denied(name) {
+            return (format!("tool denied by policy: {name}"), false);
+        }
+
+        match self.config.permission(name, args) {
+            Some(false) => return (format!("tool denied by permission rule: {name}"), false),
+            Some(true) => {}
+            None => {}
+        }
+        let explicitly_allowed = self.config.permission(name, args) == Some(true);
+
+        // Isolated child agent: read-only tools, its own transport, no recursion.
+        if name == "delegate" {
+            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("").trim();
+            if prompt.is_empty() {
+                return ("delegate refused: empty prompt".into(), false);
+            }
+            let mut child = self.child_agent();
+            return match Box::pin(child.run(prompt)).await {
+                Ok(text) => (cap(&text, 12000), true),
+                Err(e) => (format!("delegate failed: {e}"), false),
+            };
+        }
+
+        if name == "parallel" {
+            let prompts: Vec<String> = args
+                .get("prompts")
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            if prompts.is_empty() {
+                return ("parallel refused: no prompts".into(), false);
+            }
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(4).clamp(1, 8) as usize;
+            let mut out = String::new();
+            for chunk in prompts.chunks(limit) {
+                let mut children: Vec<Agent> = chunk.iter().map(|_| self.child_agent()).collect();
+                let mut futures = Vec::new();
+                for (child, prompt) in children.iter_mut().zip(chunk.iter()) {
+                    futures.push(Box::pin(child.run(prompt.as_str())));
+                }
+                for (index, future) in futures.into_iter().enumerate() {
+                    match future.await {
+                        Ok(text) => {
+                            if index > 0 { out.push_str(" | ") }
+                            out.push_str(&format!("[{index}] {}", cap(&text, 6000).replace('\n', " ")));
+                        }
+                        Err(error) => {
+                            if index > 0 { out.push_str(" | ") }
+                            out.push_str(&format!("[{index}] error: {error}"));
+                        }
+                    }
+                }
+            }
+            return (cap(&out, 24_000), true);
+        }
+
+        // An edit must be based on a read performed in this session.
+        if name == "edit_file" {
+            if let Some(path) = args.get("path").and_then(Value::as_str) {
+                if !self.read_files.contains(path) {
+                    return (
+                        "edit refused: read the file with read_file first".into(),
+                        false,
+                    );
+                }
+            }
+        }
+
+        // Snapshot files before anything can overwrite or remove them.
+        for key in ["path", "src", "dst"] {
+            if let Some(path) = args.get(key).and_then(Value::as_str) {
+                if matches!(
+                    name,
+                    "write_file" | "append_file" | "edit_file" | "delete_file" | "copy_file" | "move_file"
+                ) {
+                    self.snapshot(path);
+                }
+            }
+        }
+
+        let command_prefix = if name == "run_command" {
+            args.get("command").and_then(Value::as_str).map(|cmd| {
+                cmd.split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        } else {
+            None
+        };
+        let remembered = command_prefix
+            .as_ref()
+            .map(|prefix| {
+                self.config
+                    .allow_commands
+                    .iter()
+                    .any(|allowed| prefix.starts_with(allowed))
+            })
+            .unwrap_or(false);
+
+        if self.tools.risk(name) == Risk::Destructive
+            && !self.config.auto_approve
+            && !explicitly_allowed
+            && !remembered
+        {
+            let description = format!("{name} {display}");
+            match self.approver
+                .approve_command(&description, command_prefix.as_deref())
+                .await
+            {
+                Approval::Deny => return ("user declined".into(), false),
+                Approval::Once => {}
+                Approval::Always(prefix) => {
+                    if !self.config.allow_commands.contains(&prefix) {
+                        self.config.allow_commands.push(prefix.clone());
+                    }
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Notice(format!("always allow: {prefix}")));
+                }
+            }
+        }
+
+        let mut cancel_rx = self.cancel.subscribe();
+        let outcome = tokio::select! {
+            result = self.tools.execute(name, args) => result,
+            _ = cancel_rx.changed() => Ok("cancelled".into()),
+        };
+        if outcome.is_ok() {
+            match name {
+                "read_file" => {
+                    if let Some(path) = args.get("path").and_then(Value::as_str) {
+                        self.read_files.insert(path.to_string());
+                    }
+                }
+                "read_many" => {
+                    if let Some(paths) = args.get("paths").and_then(Value::as_array) {
+                        for path in paths.iter().filter_map(Value::as_str) {
+                            self.read_files.insert(path.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match outcome {
+            Ok(output) => (output, true),
+            Err(e) => (format!("error: {e}"), false),
+        }
+    }
+
+    fn snapshot(&mut self, reference: &str) {
+        let path = PathBuf::from(reference);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return;
+        }
+        let full = self.config.workspace.join(path);
+        let prior = match std::fs::read(&full) {
+            Ok(bytes) if bytes.len() <= 2_000_000 => Some(bytes),
+            _ => None,
+        };
+        self.checkpoints.push_back((reference.to_string(), prior));
+    }
+
+    /// Keep context bounded: shorten tool output, then summarize old turns
+    /// with the model before falling back to dropping them.
+    async fn compact(&mut self) {
+        if history_size(&self.history) <= self.config.max_chars {
+            return;
+        }
+        for message in self.history.iter_mut().skip(2) {
+            let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+            if role != "tool" {
+                continue;
+            }
+            let content = message
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let id = message.get("tool_call_id").cloned();
+            if let Some(c) = content {
+                if c.len() > 1500 {
+                    *message = json!({
+                        "role": "tool",
+                        "tool_call_id": id.unwrap_or(Value::Null),
+                        "content": cap(&c, 1500)
+                    });
+                }
+            }
+        }
+        if self.config.summarize && history_size(&self.history) > self.config.max_chars && self.history.len() > 4 {
+            let system = self.history[0].clone();
+            let tail: Vec<Value> = self.history[self.history.len() - 2..].to_vec();
+            let old: Vec<Value> = self.history[1..self.history.len() - 2].to_vec();
+            let messages = vec![
+                json!({"role": "system", "content": "Compress the conversation into <=1500 chars. Preserve decisions, paths, edits and pending work. Output only the summary."}),
+                json!({"role": "user", "content": serde_json::to_string(&old).unwrap_or_default()}),
+            ];
+            if let Ok(result) = self.transport.chat(&messages, &[], &self.events).await {
+                if !result.text.trim().is_empty() {
+                    self.history = vec![
+                        system,
+                        json!({"role": "user", "content": format!("## Conversation summary\n{}", cap(&result.text, 4000))}),
+                    ];
+                    self.history.extend(tail);
+                    let _ = self.events.send(AgentEvent::Notice("context summarized".into()));
+                    return;
+                }
+            }
+        }
+        while history_size(&self.history) > self.config.max_chars && self.history.len() > 3 {
+            self.history.remove(1);
+        }
+    }
+
+    /// Run configured shell hooks. A non-zero `before_tool` exit blocks the tool.
+    async fn hook(&self, event: &str, payload: &Value) -> bool {
+        let mut allowed = true;
+        for hook in self.config.hooks.iter().filter(|h| h.event == event) {
+            let timeout = Duration::from_secs(hook.timeout_secs.unwrap_or(10).max(1));
+            let mut child = match TokioCommand::new("sh")
+                .arg("-c")
+                .arg(&hook.command)
+                .current_dir(&self.config.workspace)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(e) => {
+                    let _ = self.events.send(AgentEvent::Notice(format!("hook failed: {e}")));
+                    allowed = false;
+                    continue;
+                }
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                let bytes = serde_json::to_vec(payload).unwrap_or_default();
+                let _ = stdin.write_all(&bytes).await;
+            }
+            let outcome = tokio::time::timeout(timeout, child.wait_with_output()).await;
+            match outcome {
+                Ok(Ok(output)) => {
+                    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                    text.push_str(&String::from_utf8_lossy(&output.stderr));
+                    if !text.trim().is_empty() {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Notice(format!("hook[{event}]: {}", cap(text.trim(), 800))));
+                    }
+                    if event == "before_tool" && !output.status.success() {
+                        allowed = false;
+                    }
+                }
+                Ok(Err(e)) => {
+                    let _ = self.events.send(AgentEvent::Notice(format!("hook error: {e}")));
+                    allowed = false;
+                }
+                Err(_) => {
+                    let _ = self.events.send(AgentEvent::Notice(format!("hook timed out: {}", hook.command)));
+                    allowed = false;
+                }
+            }
+        }
+        allowed
+    }
+
+    /// Restore the most recent file snapshot taken before a write/delete.
+    fn undo(&mut self) -> String {
+        let Some((rel, prior)) = self.checkpoints.pop_back() else {
+            return "nothing to undo".into();
+        };
+        let path = PathBuf::from(&rel);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return format!("undo refused: unsafe path {rel}");
+        }
+        let full = self.config.workspace.join(path);
+        let result = match prior {
+            Some(bytes) => std::fs::write(&full, bytes).map_err(|e| e.to_string()),
+            None => std::fs::remove_file(&full).map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(()) => format!("undid {rel}"),
+            Err(e) => format!("undo failed for {rel}: {e}"),
+        }
+    }
+
+    fn export(&self, arg: &str) -> String {
+        let rel = if arg.is_empty() {
+            ".dcode/export.md".to_string()
+        } else {
+            arg.to_string()
+        };
+        let path = PathBuf::from(&rel);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+        {
+            return "export refused: unsafe path".into();
+        }
+        let mut out = String::from("# dcode transcript\n\n");
+        for message in self.history.iter().skip(1) {
+            let role = message.get("role").and_then(Value::as_str).unwrap_or("?");
+            let content = message
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("[tool call]");
+            out.push_str(&format!("## {role}\n\n{content}\n\n"));
+        }
+        let target = self.config.workspace.join(path);
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::write(&target, out) {
+            Ok(()) => format!("exported {}", target.display()),
+            Err(e) => format!("export failed: {e}"),
+        }
+    }
+
+    fn session_dir(&self) -> PathBuf {
+        self.config.workspace.join(".dcode").join("sessions")
+    }
+
+    fn session_name(name: &str) -> Option<String> {
+        let stem = name.trim().trim_end_matches(".json");
+        if stem.is_empty()
+            || !stem
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return None;
+        }
+        Some(format!("{stem}.json"))
+    }
+
+    fn current_or_latest_session(&self) -> PathBuf {
+        let own = self.session_dir().join(format!("{}.json", self.session_id));
+        if own.exists() {
+            return own;
+        }
+        Self::list_sessions(&self.config.workspace)
+            .ok()
+            .and_then(|names| names.last().map(|name| self.session_dir().join(name)))
+            .unwrap_or(own)
+    }
+
+    fn rename_session(&mut self, name: &str) -> String {
+        let Some(target) = Self::session_name(name) else {
+            return "invalid session name".into();
+        };
+        let from = self.current_or_latest_session();
+        let to = self.session_dir().join(&target);
+        if !from.exists() {
+            return "no session file to rename yet".into();
+        }
+        match std::fs::rename(&from, &to) {
+            Ok(()) => {
+                self.session_id = target.trim_end_matches(".json").to_string();
+                format!("renamed session to {}", self.session_id)
+            }
+            Err(e) => format!("rename failed: {e}"),
+        }
+    }
+
+    fn fork_session(&mut self, name: &str) -> String {
+        let Some(target) = Self::session_name(name) else {
+            return "invalid session name".into();
+        };
+        let from = self.current_or_latest_session();
+        let to = self.session_dir().join(&target);
+        match std::fs::copy(&from, &to) {
+            Ok(_) => {
+                self.session_id = target.trim_end_matches(".json").to_string();
+                format!("forked session as {}", self.session_id)
+            }
+            Err(e) => format!("fork failed: {e}"),
+        }
+    }
+
+    fn rm_session(&self, name: &str) -> String {
+        let Some(target) = Self::session_name(name) else {
+            return "invalid session name".into();
+        };
+        match std::fs::remove_file(self.session_dir().join(target)) {
+            Ok(()) => "session removed".into(),
+            Err(e) => format!("remove failed: {e}"),
+        }
+    }
+
+    async fn save_session(&self, prompt: &str, final_text: &str) -> Result<()> {
+        let dir = self.config.workspace.join(".dcode").join("sessions");
+        tokio::fs::create_dir_all(&dir).await?;
+        let record = json!({
+            "id": self.session_id,
+            "model": self.config.model,
+            "prompt": prompt,
+            "final": final_text,
+            "messages": &self.history[1..],
+            "usage": self.usage,
+        });
+        let path = dir.join(format!("{}.json", self.session_id));
+        tokio::fs::write(path, serde_json::to_string_pretty(&record)?).await?;
+        Ok(())
+    }
+
+    pub fn list_sessions(workspace: &std::path::Path) -> Result<Vec<String>> {
+        let dir = workspace.join(".dcode").join("sessions");
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut names: Vec<String> = std::fs::read_dir(dir)?
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.ends_with(".json").then_some(name)
+            })
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+}
+
+fn load_skills(workspace: &Path) -> Vec<(String, String)> {
+    let mut skills = Vec::new();
+    let dir = workspace.join(".dcode").join("skills");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let name = path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("skill")
+                .to_string();
+            skills.push((name, text.trim().to_string()));
+        }
+    }
+    skills.sort_by(|a, b| a.0.cmp(&b.0));
+    skills
+}
+
+fn load_memory(workspace: &Path) -> String {
+    std::fs::read_to_string(workspace.join(".dcode").join("memory.md"))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn history_size(history: &[Value]) -> usize {
+    serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
+}
+
+const HELP: &str = "\
+/help              this list
+/model <id>        switch model (opencode ids supported)
+/models            list available models
+/sessions          list saved sessions
+/resume <file>     load a session into context
+/rename <name>     rename current session
+/fork <name>       fork current session
+/rmsession <name>  delete a saved session
+/tools             list all tools
+/config            show resolved model/endpoint
+/clear             clear conversation context
+/compact           shrink context now
+/yes [on|off]      toggle shell/delete approvals
+/deny <tool>       block a tool
+/allow <tool>      unblock a tool
+/undo              restore last file snapshot
+/export [file]     export transcript to markdown
+/stats             usage and session stats
+/context           context size
+/plan [task]       plan before acting
+/mcp               list configured MCP servers
+/lsp               list configured LSP servers
+/plugins           list plugin manifests and integrations
+/skills            list reusable workflows from .dcode/skills
+/skill <name>      load a workflow into the next prompt
+/memory [add ...]  show or append project memory
+/image             attach image via @path.png in prompt
+/web               web tool usage
+/permissions       show permission rules
+/hooks             show shell hooks
+/protocol          show protocol/model/endpoint
+/cancel            abort the running request
+/saveprompt <n> <text>  store a reusable prompt
+/prompt <name>     run a saved prompt
+/retry             rerun last prompt
+/harness [file]    run eval cases
+/theme <name>      switch TUI palette
+/quit              leave";
+
+const SYSTEM: &str = "\
+You are dcode, a careful coding agent inside the user's workspace. \
+Use tools to inspect files, make minimal focused edits, and run commands. \
+Read a file before editing it. Keep changes small and verifiable. \
+Summarize what you changed when done.";
+
+fn compact_args(s: &str) -> String {
+    let mut s = s.replace('\n', " ");
+    if s.len() > 80 {
+        s.truncate(80);
+        s.push('…');
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encodes_expected_bytes() {
+        assert_eq!(base64_encode(b"h"), "aA==");
+        assert_eq!(base64_encode(b"hi"), "aGk=");
+        assert_eq!(base64_encode(b"hey"), "aGV5");
+    }
+
+    #[test]
+    fn compact_args_flattens_and_caps() {
+        assert_eq!(compact_args("a\nb"), "a b");
+        let long = compact_args(&"x".repeat(120));
+        assert!(long.ends_with('…'));
+        assert!(long.chars().count() <= 81);
+    }
+
+    #[test]
+    fn skills_and_memory_load_from_workspace() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_skills_{id}"));
+        let dir = root.join(".dcode").join("skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("review.md"), "# Review\nCheck every diff.\n").unwrap();
+        std::fs::write(root.join(".dcode").join("memory.md"), "keep edits small\n").unwrap();
+        let skills = load_skills(&root);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].0, "review");
+        assert!(skills[0].1.contains("Check every diff."));
+        assert_eq!(load_memory(&root), "keep edits small");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
