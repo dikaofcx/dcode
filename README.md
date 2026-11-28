@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 43 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 44 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -70,7 +70,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Git | status, diff, log, branch, show, stage, unstage, commit |
 | Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
-| LSP | symbols, definition, references, hover, completion, diagnostics, rename |
+| LSP | workspace symbols, definition, references, hover, completion, diagnostics, rename |
 | Policy | permission rules, approval `y/n/a`, deny list, hooks, sandbox |
 | Sessions | save, resume, rename, fork, delete, export, stats |
 | Input | image attachments via `@path.png` on all three protocols |
@@ -163,8 +163,8 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Environment (1):** `env_info`
 - **Web (3):** `web_fetch`, `web_search`, `browser_open`
 - **MCP (2):** `mcp_tools`, `mcp_call`
-- **LSP (7):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_hover`,
-  `lsp_completion`, `lsp_diagnostics`, `lsp_rename`
+- **LSP (8):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`,
+  `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_rename`
 - **Search (1):** `semantic_search`
 - **Agent (3):** `delegate`, `parallel`, `todo`
 
@@ -280,6 +280,13 @@ dcode index --json   # files, updated, reused, removed, terms
 `semantic_search` and `/search` use the index and only re-read files whose size
 or mtime changed. The index is workspace-local and git-ignored.
 
+Symbol search uses the configured LSP server:
+
+```bash
+dcode symbols helper
+dcode symbols --server rust helper
+```
+
 ## Automation
 
 ```bash
@@ -342,7 +349,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    43 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    44 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.7
+
+- Added `lsp_workspace_symbols` and `dcode symbols <query>`.
+- Workspace symbol search initializes the configured LSP server and retries once while the index warms up.
+- Added `--server` to target a specific LSP server.
+
 ## 0.2.6
 
 - Added `dcode-index` and `dcode index`: incremental term index in `.dcode/index.json`.

@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 pub struct Integrations {
@@ -403,6 +404,45 @@ impl Integrations {
             )
             .await?;
         Ok(cap(&result.to_string(), 10_000))
+    }
+
+    pub async fn lsp_workspace_symbols(&self, config: &Config, args: &Value) -> Result<String> {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+        let requested = args.get("server").and_then(Value::as_str).unwrap_or("");
+        let server = if requested.is_empty() {
+            config.lsp_servers.first()
+        } else {
+            config
+                .lsp_servers
+                .iter()
+                .find(|server| server.name == requested)
+        }
+        .ok_or_else(|| anyhow!("no matching LSP server"))?;
+        let ext = server
+            .extensions
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow!("LSP server has no extensions"))?;
+        let probe = config.workspace.join(format!("dcode-symbol-probe{ext}"));
+        let name = self.lsp_connection(config, &probe).await?;
+        let mut map = self.lsp.lock().await;
+        let conn = map
+            .get_mut(&name)
+            .ok_or_else(|| anyhow!("LSP disconnected"))?;
+        let mut result = conn
+            .request("workspace/symbol", json!({"query": query}))
+            .await?;
+        if result
+            .as_array()
+            .map(|items| items.is_empty())
+            .unwrap_or(false)
+        {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            result = conn
+                .request("workspace/symbol", json!({"query": query}))
+                .await?;
+        }
+        Ok(cap(&result.to_string(), 20_000))
     }
 
     pub async fn lsp_symbols(&self, config: &Config, args: &Value) -> Result<String> {

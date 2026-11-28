@@ -5,6 +5,7 @@ use dcode_agent::{Agent, SlashOutcome};
 use dcode_client::{ApiProtocol, HttpTransport};
 use dcode_core::opencode::OpenCode;
 use dcode_core::{AgentEvent, Approval, Approver, Config};
+use dcode_tools::ToolRegistry;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command as ProcCommand, Stdio};
@@ -125,6 +126,12 @@ enum Command {
     Telemetry,
     /// Check toolchain, sandbox, browser, LSP and session health.
     Doctor,
+    /// Search workspace symbols through a configured LSP server.
+    Symbols {
+        query: String,
+        #[arg(long)]
+        server: Option<String>,
+    },
     /// Build or refresh the workspace search index.
     Index {
         /// Print stats as JSON.
@@ -307,6 +314,18 @@ async fn main() -> Result<()> {
         Some(Command::Doctor) => {
             let report = dcode_doctor::check(&workspace);
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Some(Command::Symbols { query, server }) => {
+            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let registry = ToolRegistry::new(workspace, config);
+            let mut payload = serde_json::json!({"query": query});
+            if let Some(server) = server {
+                payload["server"] = serde_json::json!(server);
+            }
+            println!(
+                "{}",
+                registry.execute("lsp_workspace_symbols", &payload).await?
+            );
         }
         Some(Command::Index { json }) => {
             let mut index = dcode_index::WorkspaceIndex::load(&workspace)?

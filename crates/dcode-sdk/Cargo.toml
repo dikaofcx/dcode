@@ -1,6 +1,6 @@
 [package]
 name = "dcode-sdk"
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 description = "Embeddable Rust SDK for dcode sessions"
 license = "MIT"

@@ -317,6 +317,12 @@ impl ToolRegistry {
                 &[],
             ),
             tool(
+                "lsp_workspace_symbols",
+                "Search workspace symbols by name via a configured LSP server.",
+                json!({"query": {"type": "string"}, "server": {"type": "string"}}),
+                &["query"],
+            ),
+            tool(
                 "lsp_hover",
                 "Hover docs for a symbol via configured LSP server.",
                 json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}}),
@@ -652,6 +658,11 @@ impl ToolRegistry {
             "lsp_definition" => self.integrations.lsp_definition(&self.config, args).await,
             "lsp_references" => self.integrations.lsp_references(&self.config, args).await,
             "lsp_symbols" => self.integrations.lsp_symbols(&self.config, args).await,
+            "lsp_workspace_symbols" => {
+                self.integrations
+                    .lsp_workspace_symbols(&self.config, args)
+                    .await
+            }
             "lsp_hover" => self.integrations.lsp_hover(&self.config, args).await,
             "lsp_completion" => self.integrations.lsp_completion(&self.config, args).await,
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
@@ -1006,7 +1017,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 43);
+        assert_eq!(ToolRegistry::schemas().len(), 44);
     }
 
     #[test]
