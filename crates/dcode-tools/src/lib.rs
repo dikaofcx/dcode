@@ -126,8 +126,14 @@ impl ToolRegistry {
 
     pub fn risk(&self, name: &str) -> Risk {
         match name {
-            "delete_file" | "run_command" | "run_background" | "process_kill" | "git_commit"
-            | "mcp_call" | "lsp_rename" => Risk::Destructive,
+            "delete_file"
+            | "run_command"
+            | "run_background"
+            | "process_kill"
+            | "git_commit"
+            | "mcp_call"
+            | "lsp_rename"
+            | "apply_workspace_edit" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
             _ => Risk::Safe,
@@ -345,6 +351,12 @@ impl ToolRegistry {
                 "Compute a workspace edit for renaming a symbol. Does not apply edits.",
                 json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}),
                 &["path", "line", "character", "new_name"],
+            ),
+            tool(
+                "apply_workspace_edit",
+                "Apply a LSP WorkspaceEdit (changes or documentChanges) to workspace files.",
+                json!({"edit": {"type": "object"}}),
+                &["edit"],
             ),
             tool(
                 "semantic_search",
@@ -667,6 +679,11 @@ impl ToolRegistry {
             "lsp_completion" => self.integrations.lsp_completion(&self.config, args).await,
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
+            "apply_workspace_edit" => {
+                self.integrations
+                    .apply_workspace_edit(&self.config, args)
+                    .await
+            }
             "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
             "run_background" => {
                 let cmd = str_arg(args, "command")?;
@@ -1017,7 +1034,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 44);
+        assert_eq!(ToolRegistry::schemas().len(), 45);
     }
 
     #[test]
@@ -1032,6 +1049,36 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[tokio::test]
+    async fn applies_workspace_edit() {
+        let root = std::env::temp_dir().join(format!("dcode_edit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.rs");
+        std::fs::write(&file, "fn old() {}\n").unwrap();
+        let uri = format!("file://{}", file.display());
+        let edit = json!({
+            "changes": {
+                uri: [{
+                    "range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 6}},
+                    "newText": "new"
+                }]
+            }
+        });
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(root.clone(), config);
+        let out = registry
+            .execute("apply_workspace_edit", &json!({"edit": edit}))
+            .await
+            .unwrap();
+        assert!(out.contains("1 edits"), "output: {out}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

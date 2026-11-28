@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 44 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 45 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -78,7 +78,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 27 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 28 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -153,9 +153,9 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 
 37 workspace-confined tools:
 
-- **Files (13):** `read_file`, `read_many`, `write_file`, `append_file`,
-  `edit_file`, `multi_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`,
-  `list_files`, `search`, `file_info`
+- **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
+  `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
+  `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - **Shell (1):** `run_command`
 - **Background (4):** `run_background`, `process_output`, `process_list`, `process_kill`
 - **Git (8):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
@@ -196,6 +196,9 @@ unless `--yes` or a permission rule allows them. Block any tool with
 
 MCP uses newline-delimited JSON-RPC. LSP uses `Content-Length` framing. Both are
 implemented in `dcode-rpc` and verified against real servers.
+
+`lsp_rename` returns a `WorkspaceEdit`; `apply_workspace_edit` applies its text
+changes atomically after checking every path stays inside the workspace.
 
 ## TUI
 
@@ -349,7 +352,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    44 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    45 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

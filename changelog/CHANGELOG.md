@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8
+
+- Added `apply_workspace_edit`: apply LSP `WorkspaceEdit` changes with path guards and atomic writes.
+- LSP documents are opened once per session, avoiding duplicate `didOpen` notifications.
+- Workspace symbol search warms up with a single retry.
+
 ## 0.2.7
 
 - Added `lsp_workspace_symbols` and `dcode symbols <query>`.

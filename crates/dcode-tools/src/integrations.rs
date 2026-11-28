@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use dcode_core::{cap, Config};
 use dcode_rpc::{Framing, RpcConn};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -12,6 +12,7 @@ pub struct Integrations {
     http: reqwest::Client,
     mcp: Mutex<HashMap<String, (RpcConn, Vec<Value>)>>,
     lsp: Mutex<HashMap<String, RpcConn>>,
+    opened: Mutex<HashSet<String>>,
 }
 
 impl Default for Integrations {
@@ -20,6 +21,7 @@ impl Default for Integrations {
             http: reqwest::Client::new(),
             mcp: Mutex::new(HashMap::new()),
             lsp: Mutex::new(HashMap::new()),
+            opened: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -349,20 +351,23 @@ impl Integrations {
         let name = self.lsp_connection(config, path).await?;
         let uri = format!("file://{}", path.display());
         let text = tokio::fs::read_to_string(path).await?;
+        let first_open = self.opened.lock().await.insert(uri.clone());
         let mut map = self.lsp.lock().await;
         let conn = map
             .get_mut(&name)
             .ok_or_else(|| anyhow!("LSP server disconnected"))?;
-        conn.notify(
-            "textDocument/didOpen",
-            json!({"textDocument": {
-                "uri": uri,
-                "languageId": path.extension().and_then(|e| e.to_str()).unwrap_or("text"),
-                "version": 1,
-                "text": text,
-            }}),
-        )
-        .await?;
+        if first_open {
+            conn.notify(
+                "textDocument/didOpen",
+                json!({"textDocument": {
+                    "uri": uri,
+                    "languageId": path.extension().and_then(|e| e.to_str()).unwrap_or("text"),
+                    "version": 1,
+                    "text": text,
+                }}),
+            )
+            .await?;
+        }
         Ok((name, uri))
     }
 
@@ -539,15 +544,105 @@ impl Integrations {
             .get("new_name")
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("new_name required"))?;
-        let result = self
-            .lsp_position(
-                config,
-                args,
+        let rel = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path required"))?;
+        let path = safe_join(&config.workspace, rel)?;
+        let line = args.get("line").and_then(Value::as_u64).unwrap_or(0);
+        let character = args.get("character").and_then(Value::as_u64).unwrap_or(0);
+        let name = self.lsp_connection(config, &path).await?;
+        let uri = format!("file://{}", path.display());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let mut map = self.lsp.lock().await;
+        let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
+        let result = conn
+            .request(
                 "textDocument/rename",
-                json!({"newName": new_name}),
+                json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                    "newName": new_name
+                }),
             )
             .await?;
         Ok(cap(&result.to_string(), 16_000))
+    }
+
+    pub async fn apply_workspace_edit(&self, config: &Config, args: &Value) -> Result<String> {
+        let edit = args.get("edit").unwrap_or(args);
+        let mut files: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
+        if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
+            for (uri, edits) in changes {
+                if let Some(edits) = edits.as_array() {
+                    files
+                        .entry(uri_to_path(uri)?)
+                        .or_default()
+                        .extend(edits.clone());
+                }
+            }
+        }
+        if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
+            for change in changes {
+                let Some(text_document) = change.get("textDocument") else {
+                    continue;
+                };
+                let Some(uri) = text_document.get("uri").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(edits) = change.get("edits").and_then(Value::as_array) else {
+                    continue;
+                };
+                files
+                    .entry(uri_to_path(uri)?)
+                    .or_default()
+                    .extend(edits.clone());
+            }
+        }
+        if files.is_empty() {
+            return Err(anyhow!("workspace edit has no text changes"));
+        }
+        let root = config
+            .workspace
+            .canonicalize()
+            .unwrap_or_else(|_| config.workspace.clone());
+        let mut total = 0usize;
+        let mut changed = 0usize;
+        for (path, mut edits) in files {
+            let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !canonical.starts_with(&root) {
+                return Err(anyhow!(
+                    "workspace edit escapes workspace: {}",
+                    path.display()
+                ));
+            }
+            let mut text = tokio::fs::read_to_string(&path).await?;
+            let mut spans = Vec::new();
+            for edit in edits.drain(..) {
+                let Some(range) = edit.get("range") else {
+                    continue;
+                };
+                let start = position_to_offset(&text, range.get("start"))
+                    .ok_or_else(|| anyhow!("bad edit start"))?;
+                let end = position_to_offset(&text, range.get("end"))
+                    .ok_or_else(|| anyhow!("bad edit end"))?;
+                if start > end {
+                    return Err(anyhow!("edit start after end"));
+                }
+                let new_text = edit.get("newText").and_then(Value::as_str).unwrap_or("");
+                spans.push((start, end, new_text.to_string()));
+            }
+            spans.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (start, end, new_text) in spans {
+                text.replace_range(start..end, &new_text);
+                total += 1;
+            }
+            let temp = path.with_extension(format!("dcode-edit-{}", std::process::id()));
+            tokio::fs::write(&temp, text.as_bytes()).await?;
+            tokio::fs::rename(&temp, &path).await?;
+            changed += 1;
+        }
+        Ok(format!("applied {total} edits across {changed} files"))
     }
 
     pub async fn semantic_search(&self, config: &Config, args: &Value) -> Result<String> {
@@ -561,6 +656,51 @@ impl Integrations {
             .unwrap_or(8)
             .min(30) as usize;
         Ok(crate::search_workspace(&config.workspace, query, limit))
+    }
+}
+
+fn uri_to_path(uri: &str) -> Result<PathBuf> {
+    let raw = uri
+        .strip_prefix("file://")
+        .ok_or_else(|| anyhow!("unsupported URI: {uri}"))?;
+    let mut bytes = Vec::new();
+    let raw = raw.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3])?;
+            bytes.push(u8::from_str_radix(hex, 16)?);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    Ok(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn position_to_offset(text: &str, position: Option<&Value>) -> Option<usize> {
+    let position = position?;
+    let line = position.get("line")?.as_u64()? as usize;
+    let character = position.get("character")?.as_u64()? as usize;
+    let mut line_start = 0usize;
+    for _ in 0..line {
+        line_start = text[line_start..].find('\n')? + line_start + 1;
+    }
+    let mut utf16 = 0usize;
+    for (offset, ch) in text[line_start..].char_indices() {
+        if utf16 >= character {
+            return Some(line_start + offset);
+        }
+        if ch == '\n' {
+            break;
+        }
+        utf16 += ch.len_utf16();
+    }
+    if utf16 == character {
+        Some(text.len())
+    } else {
+        None
     }
 }
 

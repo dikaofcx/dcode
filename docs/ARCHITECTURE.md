@@ -7,7 +7,7 @@ main / TUI
    │
    ├── dcode-agent      loop, tools, approvals, plan, compaction
    │      ├── dcode-client   OpenAI / Anthropic / Google transport
-   │      ├── dcode-tools    44 tools + MCP/LSP/web/browser
+   │      ├── dcode-tools    45 tools + MCP/LSP/web/browser
    │      │      └── dcode-rpc  JSON-RPC stdio (newline + LSP framing)
    │      └── dcode-core     config, settings, events, permissions
    ├── dcode-harness    scripted transport + eval runner

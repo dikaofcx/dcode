@@ -750,6 +750,7 @@ impl Agent {
                 "git_unstage",
                 "mcp_call",
                 "lsp_rename",
+                "apply_workspace_edit",
                 "todo",
             ]
             .map(str::to_string),
