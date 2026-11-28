@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use dcode_client::{ApiProtocol, HttpTransport, Transport};
-use dcode_core::{cap, AgentEvent, Approval, Approver, AutoApprover, Config, Risk, Usage};
+use dcode_core::{cap, AgentEvent, Approval, Approver, Config, Risk, ToolCall, Usage};
 use dcode_tools::ToolRegistry;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
@@ -14,6 +14,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::mpsc;
 use tokio::sync::{mpsc::UnboundedSender, watch};
+
+const PARALLEL_TOOL_LIMIT: usize = 8;
+const VERIFY_STEP_LIMIT: usize = 8;
+const VERIFY_RUN_LIMIT: usize = 3;
 
 async fn run_concurrently<I, Fut, T>(futures: I) -> Vec<T>
 where
@@ -78,6 +82,16 @@ pub struct Agent {
     cancel: watch::Sender<bool>,
     prompts: std::collections::HashMap<String, String>,
     plan: Option<String>,
+    next_run_step_limit: Option<usize>,
+    next_verify_runs: Option<usize>,
+}
+
+struct ParallelToolCall {
+    id: String,
+    name: String,
+    args: Value,
+    display: String,
+    label: String,
 }
 
 /// Result of a `/command` typed at the prompt.
@@ -144,11 +158,17 @@ impl Agent {
             cancel: watch::Sender::new(false),
             prompts: std::collections::HashMap::new(),
             plan: None,
+            next_run_step_limit: None,
+            next_verify_runs: None,
         }
     }
 
     pub fn model(&self) -> &str {
         &self.config.model
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     pub fn base_url(&self) -> &str {
@@ -273,19 +293,22 @@ impl Agent {
                 if arg.is_empty() {
                     return Handled("usage: /resume <session-id.json>".into());
                 }
+                let Some(session_file) = Self::session_name(arg) else {
+                    return Handled("invalid session name".into());
+                };
                 let path = self
                     .config
                     .workspace
                     .join(".dcode")
                     .join("sessions")
-                    .join(arg);
+                    .join(session_file);
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     return Handled(format!("session not found: {arg}"));
                 };
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     return Handled("bad session file".into());
                 };
-                let messages = value
+                let mut messages = value
                     .get("messages")
                     .and_then(serde_json::Value::as_array)
                     .cloned()
@@ -300,8 +323,12 @@ impl Agent {
                     Handled(format!("resumed final only · {} chars", final_text.len()))
                 } else {
                     self.history.truncate(1);
+                    let recovered = repair_pending_tool_calls(&mut messages);
                     self.history.extend(messages);
-                    Handled(format!("resumed {arg} · {} messages", self.history.len() - 1))
+                    Handled(format!(
+                        "resumed {arg} · {} messages · recovered {recovered} interrupted tool call(s)",
+                        self.history.len() - 1
+                    ))
                 }
             }
             "tools" => Handled(format!(
@@ -416,7 +443,18 @@ impl Agent {
                     Retry(format!("Review the current git diff. {focus}\n\n{diff}"))
                 }
             }
-            "test" => Retry("Run the project's test suite. Detect the right command from the workspace, run it, and fix failures until it passes.".into()),
+            "test" | "verify" => {
+                self.next_run_step_limit = Some(VERIFY_STEP_LIMIT.min(self.config.max_steps.max(1)));
+                self.next_verify_runs = Some(VERIFY_RUN_LIMIT);
+                let task = if arg.is_empty() {
+                    "Verify the current workspace and fix failures".to_string()
+                } else {
+                    format!("Verify the current workspace while focusing on: {arg}")
+                };
+                Retry(format!(
+                    "{task}. Use check, or run_tests when check is unavailable. You may make focused fixes and re-run verification, but there are at most {VERIFY_RUN_LIMIT} total check/run_tests calls and {VERIFY_STEP_LIMIT} model steps. Do not weaken or remove tests to hide failures. If the checks still fail or the budget runs out, stop and report the remaining failures."
+                ))
+            }
             "todos" => {
                 let path = self.config.workspace.join(".dcode").join("todos.json");
                 match std::fs::read_to_string(path) {
@@ -578,6 +616,7 @@ impl Agent {
         self.history
             .push(json!({"role": "user", "content": content}));
         self.hook("user_prompt", &json!({"prompt": prompt})).await;
+        self.checkpoint_session(prompt, "").await;
         let mut schemas = ToolRegistry::schemas();
         if !self.config.mcp_servers.is_empty() {
             let (mcp_schemas, errors) = self.tools.mcp_schemas().await;
@@ -590,6 +629,12 @@ impl Agent {
         }
         let mut last_text = String::new();
         let mut cancel_rx = self.cancel.subscribe();
+        let run_step_limit = self
+            .next_run_step_limit
+            .take()
+            .unwrap_or(self.config.max_steps)
+            .min(self.config.max_steps.max(1));
+        let mut verify_runs_remaining = self.next_verify_runs.take();
 
         if self.config.plan_mode {
             self.config.plan_mode = false;
@@ -624,7 +669,7 @@ impl Agent {
                 .push(json!({"role": "assistant", "content": format!("Plan:\n{}", plan)}));
         }
 
-        for step in 1..=self.config.max_steps {
+        for step in 1..=run_step_limit {
             if *cancel_rx.borrow() {
                 return self.cancelled(prompt).await;
             }
@@ -679,107 +724,166 @@ impl Agent {
             self.history
                 .push(json!({"role": "assistant", "content": content, "tool_calls": calls}));
 
-            for tc in &result.tool_calls {
-                if *cancel_rx.borrow() {
+            self.checkpoint_session(prompt, &last_text).await;
+            if self.can_parallelize_tool_batch(&result.tool_calls) {
+                if !self
+                    .dispatch_parallel_tool_batch(&result.tool_calls, &mut cancel_rx)
+                    .await?
+                {
                     return self.cancelled(prompt).await;
                 }
-                let args: Value = serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
-                let display = compact_args(&tc.arguments);
-                let tool_label = self.tools.display_name(&tc.name).await;
-                let (hook_tool, hook_args) = match self.tools.mcp_target(&tc.name).await {
-                    Some((server, tool)) => (
-                        "mcp_call".to_string(),
-                        json!({"server": server, "tool": tool, "arguments": args}),
-                    ),
-                    None => (tc.name.clone(), args.clone()),
-                };
-                let _ = self.events.send(AgentEvent::ToolStart {
-                    name: tool_label.clone(),
-                    args: display.clone(),
-                });
-
-                let signature = format!("{}:{}", tc.name, tc.arguments);
-                self.recent_calls.push(signature.clone());
-                if self.recent_calls.len() > 3 {
-                    self.recent_calls.remove(0);
-                }
-                if self
-                    .recent_calls
-                    .iter()
-                    .filter(|entry| *entry == &signature)
-                    .count()
-                    >= 3
-                {
-                    let message = format!("loop detected: {} repeated 3 times", tc.name);
-                    let _ = self.events.send(AgentEvent::Notice(message.clone()));
-                    return Err(anyhow::anyhow!(message));
-                }
-
-                if !self
-                    .hook(
-                        "before_tool",
-                        &json!({"tool": &hook_tool, "args": &hook_args}),
-                    )
-                    .await
-                {
-                    let output = "tool blocked by before_tool hook".to_string();
-                    let _ = self.events.send(AgentEvent::ToolEnd {
+                self.checkpoint_session(prompt, &last_text).await;
+            } else {
+                for tc in &result.tool_calls {
+                    if *cancel_rx.borrow() {
+                        return self.cancelled(prompt).await;
+                    }
+                    let args: Value = serde_json::from_str(&tc.arguments).unwrap_or(json!({}));
+                    let display = compact_args(&tc.arguments);
+                    let tool_label = self.tools.display_name(&tc.name).await;
+                    let (hook_tool, hook_args) = match self.tools.mcp_target(&tc.name).await {
+                        Some((server, tool)) => (
+                            "mcp_call".to_string(),
+                            json!({"server": server, "tool": tool, "arguments": args}),
+                        ),
+                        None => (tc.name.clone(), args.clone()),
+                    };
+                    let _ = self.events.send(AgentEvent::ToolStart {
                         name: tool_label.clone(),
+                        args: display.clone(),
+                    });
+
+                    let verification_limit_reached =
+                        if matches!(tc.name.as_str(), "check" | "run_tests") {
+                            match verify_runs_remaining.as_mut() {
+                                Some(remaining) if *remaining == 0 => true,
+                                Some(remaining) => {
+                                    *remaining -= 1;
+                                    false
+                                }
+                                None => false,
+                            }
+                        } else {
+                            false
+                        };
+                    if verification_limit_reached {
+                        let output = format!(
+                        "verification budget exhausted after {VERIFY_RUN_LIMIT} check/run_tests calls; stop and report remaining failures"
+                    );
+                        let _ = self.events.send(AgentEvent::ToolEnd {
+                            name: tool_label.clone(),
+                            output: output.clone(),
+                            ok: false,
+                        });
+                        self.history.push(json!({
+                            "role": "tool",
+                            "tool_call_id": &tc.id,
+                            "content": output,
+                        }));
+                        self.checkpoint_session(prompt, &last_text).await;
+                        continue;
+                    }
+
+                    let signature = format!("{}:{}", tc.name, tc.arguments);
+                    self.recent_calls.push(signature.clone());
+                    if self.recent_calls.len() > 3 {
+                        self.recent_calls.remove(0);
+                    }
+                    if self
+                        .recent_calls
+                        .iter()
+                        .filter(|entry| *entry == &signature)
+                        .count()
+                        >= 3
+                    {
+                        let message = format!("loop detected: {} repeated 3 times", tc.name);
+                        let _ = self.events.send(AgentEvent::Notice(message.clone()));
+                        return Err(anyhow::anyhow!(message));
+                    }
+
+                    if !self
+                        .hook(
+                            "before_tool",
+                            &json!({"tool": &hook_tool, "args": &hook_args}),
+                        )
+                        .await
+                    {
+                        let output = "tool blocked by before_tool hook".to_string();
+                        let _ = self.events.send(AgentEvent::ToolEnd {
+                            name: tool_label.clone(),
+                            output: output.clone(),
+                            ok: false,
+                        });
+                        self.history.push(json!({
+                            "role": "tool",
+                            "tool_call_id": &tc.id,
+                            "content": output,
+                        }));
+                        self.checkpoint_session(prompt, &last_text).await;
+                        continue;
+                    }
+                    let (output, ok) = self.dispatch(&tc.name, &args, &display).await;
+                    self.hook(
+                        "after_tool",
+                        &json!({"tool": &hook_tool, "output": cap(&output, 2000)}),
+                    )
+                    .await;
+                    self.tools_used += 1;
+                    let _ = self.events.send(AgentEvent::ToolEnd {
+                        name: tool_label,
                         output: output.clone(),
-                        ok: false,
+                        ok,
                     });
                     self.history.push(json!({
                         "role": "tool",
                         "tool_call_id": &tc.id,
-                        "content": output,
+                        "content": cap(&output, 20000),
                     }));
-                    continue;
+                    self.checkpoint_session(prompt, &last_text).await;
                 }
-                let (output, ok) = self.dispatch(&tc.name, &args, &display).await;
-                self.hook(
-                    "after_tool",
-                    &json!({"tool": &hook_tool, "output": cap(&output, 2000)}),
-                )
-                .await;
-                self.tools_used += 1;
-                let _ = self.events.send(AgentEvent::ToolEnd {
-                    name: tool_label,
-                    output: output.clone(),
-                    ok,
-                });
-                self.history.push(json!({
-                    "role": "tool",
-                    "tool_call_id": &tc.id,
-                    "content": cap(&output, 20000),
-                }));
             }
         }
 
-        let message = format!("agent exceeded {} steps", self.config.max_steps);
+        let message = format!("agent exceeded {run_step_limit} steps");
         let _ = self.events.send(AgentEvent::Error(message.clone()));
         let _ = self.events.send(AgentEvent::Done(last_text));
         Err(anyhow::anyhow!(message))
     }
 
     fn child_agent(&self) -> Agent {
-        self.child_agent_at(self.config.workspace.clone())
+        self.child_agent_at(self.config.workspace.clone(), false)
     }
 
-    fn child_agent_at(&self, workspace: PathBuf) -> Agent {
+    fn child_agent_at(&self, workspace: PathBuf, allow_worktree_writes: bool) -> Agent {
         let mut child_config = self.config.clone();
         child_config.workspace = workspace;
         child_config.plan_mode = false;
         child_config.max_steps = child_config.max_steps.clamp(1, 6);
-        child_config.auto_approve = true;
         child_config.persist_sessions = false;
         child_config.summarize = false;
-        child_config.hooks.clear();
         child_config.mcp_servers.clear();
         child_config.lsp_servers.clear();
-        child_config.denied.extend(
-            [
-                "delegate",
-                "parallel",
+        let mut denied = vec![
+            "delegate",
+            "parallel",
+            "run_background",
+            "process_output",
+            "process_list",
+            "process_kill",
+            "git_commit",
+            "git_stage",
+            "git_unstage",
+            "mcp_call",
+            "lsp_rename",
+            "lsp_formatting",
+            "lsp_apply_code_action",
+            "git_worktree",
+            "remember",
+            "http_request",
+            "todo",
+        ];
+        if !allow_worktree_writes {
+            denied.extend([
                 "write_file",
                 "append_file",
                 "edit_file",
@@ -788,29 +892,16 @@ impl Agent {
                 "create_dir",
                 "copy_file",
                 "move_file",
-                "run_command",
-                "run_background",
-                "process_output",
-                "process_list",
-                "process_kill",
-                "git_commit",
-                "git_stage",
-                "git_unstage",
-                "mcp_call",
-                "lsp_rename",
-                "lsp_formatting",
-                "lsp_apply_code_action",
                 "apply_workspace_edit",
                 "apply_patch",
+                "run_command",
                 "run_tests",
                 "check",
-                "git_worktree",
-                "remember",
-                "http_request",
-                "todo",
-            ]
-            .map(str::to_string),
-        );
+            ]);
+        }
+        child_config
+            .denied
+            .extend(denied.into_iter().map(str::to_string));
         let protocol = child_config
             .protocol
             .parse::<ApiProtocol>()
@@ -822,7 +913,122 @@ impl Agent {
             protocol,
         ));
         let (tx, _rx) = mpsc::unbounded_channel();
-        Agent::new(child_config, transport, Arc::new(AutoApprover), tx)
+        Agent::new(child_config, transport, self.approver.clone(), tx)
+    }
+
+    fn can_parallelize_tool_batch(&self, calls: &[ToolCall]) -> bool {
+        calls.len() > 1
+            && calls
+                .iter()
+                .all(|call| self.tools.is_parallel_safe(&call.name))
+            && !self
+                .config
+                .hooks
+                .iter()
+                .any(|hook| matches!(hook.event.as_str(), "before_tool" | "after_tool"))
+    }
+
+    async fn dispatch_parallel_tool_batch(
+        &mut self,
+        calls: &[ToolCall],
+        cancel_rx: &mut watch::Receiver<bool>,
+    ) -> Result<bool> {
+        let mut prepared = Vec::with_capacity(calls.len());
+        for tc in calls {
+            let signature = format!("{}:{}", tc.name, tc.arguments);
+            self.recent_calls.push(signature.clone());
+            if self.recent_calls.len() > 3 {
+                self.recent_calls.remove(0);
+            }
+            if self
+                .recent_calls
+                .iter()
+                .filter(|entry| *entry == &signature)
+                .count()
+                >= 3
+            {
+                let message = format!("loop detected: {} repeated 3 times", tc.name);
+                let _ = self.events.send(AgentEvent::Notice(message.clone()));
+                return Err(anyhow!(message));
+            }
+            prepared.push(ParallelToolCall {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                args: serde_json::from_str(&tc.arguments).unwrap_or(json!({})),
+                display: compact_args(&tc.arguments),
+                label: self.tools.display_name(&tc.name).await,
+            });
+        }
+
+        let _ = self.events.send(AgentEvent::Notice(format!(
+            "running {} independent read-only tools concurrently",
+            prepared.len()
+        )));
+        for chunk in prepared.chunks(PARALLEL_TOOL_LIMIT) {
+            if *cancel_rx.borrow() {
+                return Ok(false);
+            }
+            for call in chunk {
+                let _ = self.events.send(AgentEvent::ToolStart {
+                    name: call.label.clone(),
+                    args: call.display.clone(),
+                });
+            }
+
+            let tools = &self.tools;
+            let config = &self.config;
+            let futures = chunk.iter().map(|call| async move {
+                if config.is_denied(&call.name) {
+                    return (format!("tool denied by policy: {}", call.label), false);
+                }
+                if config.permission(&call.name, &call.args) == Some(false) {
+                    return (
+                        format!("tool denied by permission rule: {}", call.label),
+                        false,
+                    );
+                }
+                match tools.execute(&call.name, &call.args).await {
+                    Ok(output) => (output, true),
+                    Err(error) => (format!("error: {error}"), false),
+                }
+            });
+            let results = tokio::select! {
+                results = run_concurrently(futures) => results,
+                _ = cancel_rx.changed() => return Ok(false),
+            };
+
+            for (call, (output, ok)) in chunk.iter().zip(results) {
+                if ok {
+                    match call.name.as_str() {
+                        "read_file" => {
+                            if let Some(path) = call.args.get("path").and_then(Value::as_str) {
+                                self.read_files.insert(path.to_string());
+                            }
+                        }
+                        "read_many" => {
+                            if let Some(paths) = call.args.get("paths").and_then(Value::as_array) {
+                                for path in paths.iter().filter_map(Value::as_str) {
+                                    self.read_files.insert(path.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.tools_used += 1;
+                let _ = self.events.send(AgentEvent::ToolEnd {
+                    name: call.label.clone(),
+                    output: output.clone(),
+                    ok,
+                });
+                self.history.push(json!({
+                    "role": "tool",
+                    "tool_call_id": &call.id,
+                    "content": cap(&output, 20000),
+                }));
+            }
+        }
+        Ok(true)
     }
 
     async fn dispatch(&mut self, name: &str, args: &Value, display: &str) -> (String, bool) {
@@ -873,31 +1079,8 @@ impl Agent {
                     Ok(value) => value,
                     Err(e) => return (format!("worktree failed: {e}"), false),
                 };
-                let mut child = self.child_agent_at(path.clone());
+                let mut child = self.child_agent_at(path.clone(), true);
                 child.config.max_steps = child.config.max_steps.clamp(6, 20);
-                child.config.denied.retain(|name| {
-                    !matches!(
-                        name.as_str(),
-                        "write_file"
-                            | "append_file"
-                            | "edit_file"
-                            | "multi_edit"
-                            | "delete_file"
-                            | "create_dir"
-                            | "copy_file"
-                            | "move_file"
-                            | "run_command"
-                            | "git_stage"
-                            | "git_unstage"
-                            | "lsp_rename"
-                            | "lsp_formatting"
-                            | "lsp_apply_code_action"
-                            | "apply_workspace_edit"
-                            | "apply_patch"
-                            | "run_tests"
-                            | "check"
-                    )
-                });
                 let result = Box::pin(child.run(prompt)).await;
                 let diff = worktree_diff(&path);
                 let summary = match &result {
@@ -1352,8 +1535,24 @@ impl Agent {
             "usage": self.usage,
         });
         let path = dir.join(format!("{}.json", self.session_id));
-        tokio::fs::write(path, serde_json::to_string_pretty(&record)?).await?;
+        let temporary = dir.join(format!("{}.json.tmp", self.session_id));
+        tokio::fs::write(&temporary, serde_json::to_string_pretty(&record)?).await?;
+        if let Err(error) = tokio::fs::rename(&temporary, &path).await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return Err(error.into());
+        }
         Ok(())
+    }
+
+    async fn checkpoint_session(&self, prompt: &str, partial_text: &str) {
+        if !self.config.persist_sessions {
+            return;
+        }
+        if let Err(error) = self.save_session(prompt, partial_text).await {
+            let _ = self.events.send(AgentEvent::Notice(format!(
+                "session checkpoint failed: {error}"
+            )));
+        }
     }
 
     pub fn list_sessions(workspace: &std::path::Path) -> Result<Vec<String>> {
@@ -1441,6 +1640,50 @@ fn load_memory(workspace: &Path) -> String {
         .to_string()
 }
 
+fn repair_pending_tool_calls(messages: &mut Vec<Value>) -> usize {
+    let mut repaired = Vec::with_capacity(messages.len());
+    let mut recovered = 0;
+    let mut index = 0;
+    while index < messages.len() {
+        let message = messages[index].clone();
+        let calls = message.get("tool_calls").and_then(Value::as_array).cloned();
+        repaired.push(message);
+        index += 1;
+        let Some(calls) = calls else {
+            continue;
+        };
+
+        let expected: Vec<String> = calls
+            .iter()
+            .filter_map(|call| call.get("id").and_then(Value::as_str))
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut completed = HashSet::new();
+        while index < messages.len()
+            && messages[index].get("role").and_then(Value::as_str) == Some("tool")
+        {
+            if let Some(id) = messages[index].get("tool_call_id").and_then(Value::as_str) {
+                completed.insert(id.to_string());
+            }
+            repaired.push(messages[index].clone());
+            index += 1;
+        }
+        for id in expected {
+            if completed.insert(id.clone()) {
+                repaired.push(json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": "execution state is unknown because the session was interrupted; inspect current state before retrying, and request approval again for side effects"
+                }));
+                recovered += 1;
+            }
+        }
+    }
+    *messages = repaired;
+    recovered
+}
+
 fn history_size(history: &[Value]) -> usize {
     serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
 }
@@ -1473,7 +1716,7 @@ const HELP: &str = "\
 /status            git status + branch
 /search <terms>    search workspace text
 /review [focus]    review current git diff
-/test              run and fix the test suite
+/test /verify      fix and verify, capped at 3 check/test runs
 /todos             show the workspace todo list
 /skills            list reusable workflows from .dcode/skills
 /skill <name>      load a workflow into the next prompt
@@ -1509,6 +1752,8 @@ fn compact_args(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dcode_client::ScriptedTransport;
+    use dcode_core::AutoApprover;
 
     #[tokio::test]
     async fn parallel_children_run_concurrently_and_keep_input_order() {
@@ -1524,6 +1769,199 @@ mod tests {
             .await
             .expect("all children should be polled concurrently");
         assert_eq!(results, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn isolated_delegate_inherits_approval_hooks_and_parent_denials() {
+        let root = std::env::temp_dir().join(format!("dcode_child_policy_{}", std::process::id()));
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config
+            .denied
+            .extend(["write_file".into(), "run_command".into()]);
+        config.hooks.push(dcode_core::HookConfig {
+            event: "before_tool".into(),
+            command: "exit 1".into(),
+            timeout_secs: Some(2),
+        });
+        let approver: Arc<dyn Approver> = Arc::new(AutoApprover);
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let parent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            approver.clone(),
+            events,
+        );
+
+        let child = parent.child_agent_at(root, true);
+        assert!(!child.config.auto_approve);
+        assert!(child.config.is_denied("write_file"));
+        assert!(child.config.is_denied("run_command"));
+        assert!(child.config.is_denied("mcp_call"));
+        assert!(!child.config.is_denied("append_file"));
+        assert_eq!(child.config.hooks.len(), 1);
+        assert!(Arc::ptr_eq(&child.approver, &approver));
+    }
+
+    #[test]
+    fn interrupted_tool_calls_are_marked_unknown_without_replay() {
+        let mut messages = vec![
+            json!({"role":"assistant","tool_calls":[{"id":"done"},{"id":"pending"}]}),
+            json!({"role":"tool","tool_call_id":"done","content":"completed"}),
+            json!({"role":"user","content":"continue"}),
+        ];
+        assert_eq!(repair_pending_tool_calls(&mut messages), 1);
+        assert_eq!(messages[2]["tool_call_id"], "pending");
+        assert!(messages[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("state is unknown"));
+        assert_eq!(messages[3]["role"], "user");
+    }
+
+    #[tokio::test]
+    async fn session_checkpoint_is_written_atomically_before_completion() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_checkpoint_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let agent = Agent::new(
+            config,
+            Box::new(HttpTransport::new(
+                String::new(),
+                String::new(),
+                String::new(),
+            )),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        agent.checkpoint_session("unfinished prompt", "").await;
+        let session = agent
+            .session_dir()
+            .join(format!("{}.json", agent.session_id()));
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(&session).unwrap()).unwrap();
+        assert_eq!(value["prompt"], "unfinished prompt");
+        assert!(!session
+            .with_file_name(format!("{}.json.tmp", agent.session_id()))
+            .exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn verify_mode_stops_after_three_test_runs() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_verify_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.auto_approve = true;
+        config.persist_sessions = false;
+        let mut script = Vec::new();
+        for index in 0..4 {
+            script.push(dcode_core::StreamResult {
+                tool_calls: vec![ToolCall {
+                    id: format!("verify-{index}"),
+                    name: "run_tests".into(),
+                    arguments: json!({
+                        "command": format!("printf '{index}\\n' >> attempts.txt")
+                    })
+                    .to_string(),
+                }],
+                ..Default::default()
+            });
+        }
+        script.push(dcode_core::StreamResult {
+            text: "verification stopped".into(),
+            ..Default::default()
+        });
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let prompt = match agent.slash("/verify") {
+            SlashOutcome::Retry(prompt) => prompt,
+            _ => panic!("/verify should start a bounded agent run"),
+        };
+        assert_eq!(agent.run(&prompt).await.unwrap(), "verification stopped");
+        let attempts = std::fs::read_to_string(root.join("attempts.txt")).unwrap();
+        assert_eq!(attempts.lines().count(), VERIFY_RUN_LIMIT);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn parallel_read_tool_results_keep_model_call_order() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_parallel_reads_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "alpha").unwrap();
+        std::fs::write(root.join("b.txt"), "beta").unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        let script = vec![
+            dcode_core::StreamResult {
+                tool_calls: vec![
+                    ToolCall {
+                        id: "read-a".into(),
+                        name: "read_file".into(),
+                        arguments: json!({"path":"a.txt"}).to_string(),
+                    },
+                    ToolCall {
+                        id: "read-b".into(),
+                        name: "read_file".into(),
+                        arguments: json!({"path":"b.txt"}).to_string(),
+                    },
+                ],
+                ..Default::default()
+            },
+            dcode_core::StreamResult {
+                text: "read complete".into(),
+                ..Default::default()
+            },
+        ];
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(script)),
+            Arc::new(AutoApprover),
+            events,
+        );
+        assert_eq!(agent.run("read both files").await.unwrap(), "read complete");
+        let outputs: Vec<&str> = agent
+            .history
+            .iter()
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+            .filter_map(|message| message.get("content").and_then(Value::as_str))
+            .collect();
+        assert_eq!(outputs, vec!["alpha", "beta"]);
+        let mut announced = false;
+        while let Ok(event) = receiver.try_recv() {
+            if let AgentEvent::Notice(text) = event {
+                announced |= text.contains("concurrently");
+            }
+        }
+        assert!(announced);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

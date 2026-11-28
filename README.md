@@ -62,12 +62,13 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 
 | Area | What you get |
 |---|---|
-| Agent loop | streaming, tool calls, retry with backoff, loop detection, cancellation |
+| Agent loop | streaming, retry with backoff, loop detection, cancellation; independent local reads in one tool batch run concurrently (max 8) |
 | Context | model summarization, tool-output trimming, `/compact`, `/context` |
 | Planning | `--plan` and `/plan <task>` before execution |
-| Subagents | `delegate` and concurrent `parallel`; `isolate=true` runs a write-capable child in its own git worktree |
+| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree and inherit policy, approvals and hooks |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
-| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make |
+| Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; `/verify` caps a run at 3 check/test calls and 8 model steps |
+| Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed |
 | Git | status, diff, log, branch, show, stage, unstage, commit |
 | Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
@@ -226,7 +227,7 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 
 `/help`, `/model`, `/models`, `/sessions`, `/resume`, `/rename`, `/fork`,
 `/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
-`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/saveprompt`,
+`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/verify`, `/saveprompt`,
 `/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,
 `/permissions`, `/hooks`, `/protocol`, `/plugins`, `/todos`, `/skills`, `/skill`,
 `/memory`, `/image`, `/quit`.

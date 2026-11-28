@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Configured MCP tools are exposed directly with validated input schemas and remain subject to `mcp_call` policy, hooks and approval.
+- Independent local read-only tool calls can run concurrently in batches of eight; writes, shell, network, MCP, and hook-configured calls retain serial policy handling.
+- Added `/verify` (also `/test`) with a hard limit of three `check`/`run_tests` calls and eight model steps.
+- Sessions are checkpointed atomically as prompts and tool results arrive; resume marks unfinished calls as unknown instead of replaying them. The headless daemon respects `save_sessions` and returns its session ID.
+- Isolated delegates no longer bypass approvals or clear hooks, and inherited deny rules are never removed when worktree writes are enabled.
 
 ## 0.2.15
 

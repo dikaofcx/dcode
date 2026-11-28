@@ -95,6 +95,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Stable identifier used by the local session checkpoint file.
+    pub fn session_id(&self) -> &str {
+        self.agent.session_id()
+    }
+
     /// Run one prompt to completion. Events are queued for [`Session::next_event`].
     pub async fn prompt(&mut self, input: &str) -> Result<String> {
         self.agent.run(input).await
@@ -123,6 +128,7 @@ mod tests {
     #[test]
     fn session_opens_and_handles_slash() {
         let mut session = SessionBuilder::new(Config::default()).open().unwrap();
+        assert!(!session.session_id().is_empty());
         match session.slash("/tools") {
             SlashOutcome::Handled(text) => assert!(text.contains("tools (")),
             _ => panic!("expected handled slash outcome"),

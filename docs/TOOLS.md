@@ -20,6 +20,23 @@ are workspace-confined unless explicitly networked.
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
 
+## Safe batching and verification
+
+Independent built-in local reads (`read_file`, `read_many`, `list_files`, `search`,
+`file_info`, read-only Git queries, and `env_info`) returned in one model response
+may run concurrently, in groups of at most eight. Results are fed back in the
+model's original call order. `semantic_search` remains serial because it refreshes
+and writes the local index. Writes, shell/check commands, network requests, MCP
+tools, and batches with `before_tool` or `after_tool` hooks also stay on the serial
+policy-and-hook path.
+
+`/verify` (also `/test`) can make focused fixes, but the run is capped at eight
+model steps and three total `check`/`run_tests` calls. Session checkpoints are
+written atomically under `.dcode/sessions`; if a saved tool call has no result,
+resume marks its outcome unknown and does not replay it automatically. Set
+`save_sessions` to `false` to disable local persistence; the headless daemon
+respects that setting and returns the active session ID with prompt responses.
+
 ## MCP servers
 
 Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/config.json`:

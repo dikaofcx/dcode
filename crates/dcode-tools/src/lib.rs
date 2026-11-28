@@ -203,6 +203,24 @@ impl ToolRegistry {
         }
     }
 
+    /// Only these side-effect-free local reads may share a model tool-call batch.
+    pub fn is_parallel_safe(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "read_file"
+                | "read_many"
+                | "list_files"
+                | "search"
+                | "file_info"
+                | "git_status"
+                | "git_diff"
+                | "git_log"
+                | "git_branch"
+                | "git_show"
+                | "env_info"
+        )
+    }
+
     pub fn schemas() -> Vec<Value> {
         vec![
             tool(
@@ -1418,6 +1436,28 @@ mod tests {
 
         let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
         assert_eq!(registry.risk(&first), Risk::Destructive);
+    }
+
+    #[test]
+    fn parallel_safe_allowlist_excludes_side_effects_and_remote_tools() {
+        let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
+        for name in ["read_file", "read_many", "list_files", "git_status"] {
+            assert!(registry.is_parallel_safe(name), "{name}");
+        }
+        for name in [
+            "write_file",
+            "delete_file",
+            "run_command",
+            "run_tests",
+            "check",
+            "semantic_search",
+            "web_fetch",
+            "mcp_call",
+            "mcp__server__tool",
+            "unknown",
+        ] {
+            assert!(!registry.is_parallel_safe(name), "{name}");
+        }
     }
 
     #[test]

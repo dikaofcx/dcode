@@ -14,13 +14,14 @@ use std::path::PathBuf;
 fn config_from_env() -> Config {
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let loaded = settings::load(&workspace).unwrap_or_default();
+    let persist_sessions = loaded.save_sessions.unwrap_or(true);
     let mut config = Config {
         workspace,
         instructions: loaded.instructions.join("\n\n"),
         auto_approve: std::env::var("DCODE_AUTO_APPROVE")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false),
-        persist_sessions: false,
+        persist_sessions,
         ..Config::default()
     };
     if let Ok(Some(oc)) = opencode::load() {
@@ -91,10 +92,13 @@ async fn main() -> Result<()> {
             continue;
         };
         match session.prompt(prompt).await {
-            Ok(text) => println!("{}", json!({"id": id, "ok": true, "text": text})),
+            Ok(text) => println!(
+                "{}",
+                json!({"id": id, "ok": true, "session_id": session.session_id(), "text": text})
+            ),
             Err(error) => println!(
                 "{}",
-                json!({"id": id, "ok": false, "error": error.to_string()})
+                json!({"id": id, "ok": false, "session_id": session.session_id(), "error": error.to_string()})
             ),
         }
     }
