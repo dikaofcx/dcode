@@ -5,7 +5,7 @@ dcode update --check        # current vs latest, no download
 dcode update --check --json # machine-readable
 dcode update                # install latest release
 dcode update --force        # reinstall current release
-dcode update --tag v0.2.10   # pin a release
+dcode update --tag v0.2.11   # pin a release
 ```
 
 The updater:

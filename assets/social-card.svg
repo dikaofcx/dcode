@@ -3,6 +3,6 @@
   <rect x="48" y="48" width="1184" height="544" rx="24" fill="#111821" stroke="#2a3644" stroke-width="2"/>
   <text x="96" y="250" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="132" font-weight="700" fill="#e6edf3">dcode<tspan fill="#39d353">_</tspan></text>
   <text x="100" y="330" font-family="ui-sans-serif,system-ui,sans-serif" font-size="44" fill="#8b949e">Small binary. Serious coding agent.</text>
-  <text x="100" y="430" font-family="ui-monospace,monospace" font-size="26" fill="#58a6ff">Rust · TUI · 47 tools · MCP · LSP · SDK</text>
+  <text x="100" y="430" font-family="ui-monospace,monospace" font-size="26" fill="#58a6ff">Rust · TUI · 48 tools · MCP · LSP · SDK</text>
   <text x="100" y="500" font-family="ui-monospace,monospace" font-size="24" fill="#7d8590">github.com/dikaofcx/dcode</text>
 </svg>

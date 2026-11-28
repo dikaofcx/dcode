@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 47 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 48 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -70,7 +70,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Git | status, diff, log, branch, show, stage, unstage, commit |
 | Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
-| LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, formatting, rename |
+| LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, fixes, formatting, rename |
 | Policy | permission rules, approval `y/n/a`, deny list, hooks, sandbox |
 | Sessions | save, resume, rename, fork, delete, export, stats |
 | Input | image attachments via `@path.png` on all three protocols |
@@ -163,9 +163,9 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Environment (1):** `env_info`
 - **Web (3):** `web_fetch`, `web_search`, `browser_open`
 - **MCP (2):** `mcp_tools`, `mcp_call`
-- **LSP (10):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`,
+- **LSP (11):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`,
   `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`,
-  `lsp_rename`
+  `lsp_apply_code_action`, `lsp_rename`
 - **Search (1):** `semantic_search`
 - **Agent (3):** `delegate`, `parallel`, `todo`
 
@@ -291,11 +291,13 @@ Symbol search uses the configured LSP server:
 dcode symbols helper
 dcode symbols --server rust helper
 dcode actions src/main.rs 12 8
+dcode fix src/main.rs 12 8 --title quickfix
 dcode fmt src/main.rs
 dcode rename src/main.rs 12 8 better_name
 ```
 
-`dcode fmt` applies LSP formatting edits. `dcode rename` asks the LSP server for
+`dcode fix` applies the preferred code action, or the first action whose title
+contains `--title`. `dcode fmt` applies LSP formatting edits. `dcode rename` asks the LSP server for
 a `WorkspaceEdit`, then applies it with the same path guards as
 `apply_workspace_edit`.
 
@@ -361,7 +363,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    47 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    48 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

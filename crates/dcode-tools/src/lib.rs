@@ -134,6 +134,7 @@ impl ToolRegistry {
             | "mcp_call"
             | "lsp_rename"
             | "lsp_formatting"
+            | "lsp_apply_code_action"
             | "apply_workspace_edit" => Risk::Destructive,
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
             | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
@@ -364,6 +365,12 @@ impl ToolRegistry {
                 "Format a file through the configured LSP server and apply the edits.",
                 json!({"path": {"type": "string"}, "tab_size": {"type": "integer"}, "insert_spaces": {"type": "boolean"}}),
                 &["path"],
+            ),
+            tool(
+                "lsp_apply_code_action",
+                "Apply the first preferred LSP code action (or match a title) and its edits.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "title": {"type": "string"}}),
+                &["path", "line", "character"],
             ),
             tool(
                 "apply_workspace_edit",
@@ -694,6 +701,11 @@ impl ToolRegistry {
             "lsp_code_actions" => self.integrations.lsp_code_actions(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
             "lsp_formatting" => self.integrations.lsp_formatting(&self.config, args).await,
+            "lsp_apply_code_action" => {
+                self.integrations
+                    .lsp_apply_code_action(&self.config, args)
+                    .await
+            }
             "apply_workspace_edit" => {
                 self.integrations
                     .apply_workspace_edit(&self.config, args)
@@ -1049,7 +1061,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 47);
+        assert_eq!(ToolRegistry::schemas().len(), 48);
     }
 
     #[test]

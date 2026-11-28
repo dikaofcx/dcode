@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Added `lsp_apply_code_action` and `dcode fix <path> <line> <character> [--title]`: apply a preferred or title-matched code action.
+
 ## 0.2.10
 
 - Added `lsp_formatting` and `dcode fmt <path>`: request LSP formatting and apply edits with workspace path guards.

@@ -628,6 +628,51 @@ impl Integrations {
         Ok(cap(&result.to_string(), 24_000))
     }
 
+    pub async fn lsp_apply_code_action(&self, config: &Config, args: &Value) -> Result<String> {
+        let raw = self.lsp_code_actions(config, args).await?;
+        let actions: Value = serde_json::from_str(&raw)?;
+        let list = actions
+            .as_array()
+            .ok_or_else(|| anyhow!("no code actions"))?;
+        let wanted = args
+            .get("title")
+            .and_then(Value::as_str)
+            .map(|title| title.to_lowercase());
+        let action = list
+            .iter()
+            .find(|action| {
+                wanted.as_ref().is_some_and(|wanted| {
+                    action
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(wanted)
+                })
+            })
+            .or_else(|| {
+                list.iter().find(|action| {
+                    action.get("isPreferred").and_then(Value::as_bool) == Some(true)
+                        && action.get("edit").is_some()
+                })
+            })
+            .or_else(|| list.iter().find(|action| action.get("edit").is_some()))
+            .ok_or_else(|| anyhow!("no applicable code action"))?;
+        let edit = action
+            .get("edit")
+            .cloned()
+            .ok_or_else(|| anyhow!("code action has no edit"))?;
+        let title = action
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let applied = self
+            .apply_workspace_edit(config, &json!({"edit": edit}))
+            .await?;
+        Ok(json!({"title": title, "applied": applied}).to_string())
+    }
+
     pub async fn lsp_rename(&self, config: &Config, args: &Value) -> Result<String> {
         let new_name = args
             .get("new_name")

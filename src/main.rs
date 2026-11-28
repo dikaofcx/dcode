@@ -139,6 +139,14 @@ enum Command {
         character: u64,
         new_name: String,
     },
+    /// Apply a preferred LSP code action at a position.
+    Fix {
+        path: String,
+        line: u64,
+        character: u64,
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// Format a file through LSP and apply the edits.
     Fmt { path: String },
     /// Search workspace symbols through a configured LSP server.
@@ -376,6 +384,27 @@ async fn main() -> Result<()> {
                 registry
                     .execute("apply_workspace_edit", &serde_json::json!({"edit": edit}))
                     .await?
+            );
+        }
+        Some(Command::Fix {
+            path,
+            line,
+            character,
+            title,
+        }) => {
+            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let registry = ToolRegistry::new(workspace, config);
+            let mut payload = serde_json::json!({
+                "path": path,
+                "line": line,
+                "character": character
+            });
+            if let Some(title) = title {
+                payload["title"] = serde_json::json!(title);
+            }
+            println!(
+                "{}",
+                registry.execute("lsp_apply_code_action", &payload).await?
             );
         }
         Some(Command::Fmt { path }) => {
