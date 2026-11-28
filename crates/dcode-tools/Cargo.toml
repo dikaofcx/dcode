@@ -1,11 +1,12 @@
 [package]
 name = "dcode-tools"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 
 [dependencies]
 anyhow = "1"
 dcode-core = { path = "../dcode-core" }
+dcode-index = { path = "../dcode-index" }
 dcode-rpc = { path = "../dcode-rpc" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"

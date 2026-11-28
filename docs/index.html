@@ -211,10 +211,10 @@
     <div class="terminal" aria-label="Example terminal output">
       <div class="terminal-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>dcode · local session</span></div>
       <pre><span class="prompt">$</span> dcode --version
-dcode 0.2.5
+dcode 0.2.6
 
 <span class="prompt">$</span> dcode update --check
-current 0.2.5 · latest v0.2.5 · up to date
+current 0.2.6 · latest v0.2.6 · up to date
 
 <span class="prompt">$</span> dcode harness --file examples/cases.json --jobs 4
 harness: 10/10 passed (100.0%) in 3ms
@@ -247,9 +247,9 @@ harness: 10/10 passed (100.0%) in 3ms
       <p>These are development-machine measurements, not a benchmark against every agent. Run <code>dcode bench</code> and <code>bench/compare.py</code> on your own hardware.</p>
       <div class="facts">
         <div class="fact"><b>39</b><span>workspace tools</span></div>
-        <div class="fact"><b>12</b><span>Rust crates</span></div>
+        <div class="fact"><b>13</b><span>Rust crates</span></div>
         <div class="fact"><b>3</b><span>provider protocols</span></div>
-        <div class="fact"><b>25</b><span>unit + integration tests</span></div>
+        <div class="fact"><b>27</b><span>unit + integration tests</span></div>
       </div>
       <p class="note">Headless session ~5 MB · first prompt ~3 ms · <code>dcode --version</code> ~14 MB. See the <a href="https://github.com/dikaofcx/dcode#benchmark">benchmark section</a> for the exact run.</p>
     </div>
@@ -287,7 +287,7 @@ dcode update --check</code></pre>
   <section class="section" id="architecture" aria-labelledby="architecture-title">
     <div class="section-label"><span>04</span>Architecture</div>
     <div>
-      <h2 id="architecture-title">Twelve crates. Two binaries.</h2>
+      <h2 id="architecture-title">Thirteen crates. Two binaries.</h2>
       <p>Each layer has one job. The TUI only renders; the tools own side effects; the agent owns orchestration; the client owns provider wire formats.</p>
       <div class="crate-list">
         <div class="crate"><code>dcode-core</code><span>config, events, permissions</span></div>
@@ -302,6 +302,7 @@ dcode update --check</code></pre>
         <div class="crate"><code>dcode-telemetry</code><span>local-only metrics</span></div>
         <div class="crate"><code>dcode-doctor</code><span>environment checks</span></div>
         <div class="crate"><code>dcode-update</code><span>verified self-update</span></div>
+        <div class="crate"><code>dcode-index</code><span>incremental search</span></div>
       </div>
       <div class="links">
         <a href="https://github.com/dikaofcx/dcode/blob/main/docs/ARCHITECTURE.md">Architecture notes</a>

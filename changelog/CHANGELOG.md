@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6
+
+- Added `dcode-index` and `dcode index`: incremental term index in `.dcode/index.json`.
+- `semantic_search` and `/search` now use the index and reuse unchanged files.
+- Indexed files are re-read only when size or mtime changes.
+
 ## 0.2.5
 
 - Added `run_background`, `process_output`, `process_list` and `process_kill`.

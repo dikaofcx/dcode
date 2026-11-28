@@ -27,4 +27,5 @@ main / TUI
 - `dcode-telemetry`: local-only aggregation of `.dcode/sessions`. No network.
 - `dcode-doctor`: read-only environment diagnostics.
 - `dcode-update`: GitHub release download, SHA-256 verification, atomic replacement.
+- `dcode-index`: incremental workspace term index used by search.
 - `dcode-tui`: presentation only.

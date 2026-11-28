@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "dcode"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -338,6 +338,7 @@ dependencies = [
  "dcode-core",
  "dcode-doctor",
  "dcode-harness",
+ "dcode-index",
  "dcode-telemetry",
  "dcode-tools",
  "dcode-tui",
@@ -348,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-agent"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "dcode-client",
@@ -360,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-client"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -373,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-core"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -383,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-daemon"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "dcode-core",
@@ -394,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-doctor"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "dcode-telemetry",
  "dcode-tools",
@@ -403,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-harness"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "dcode-agent",
@@ -415,8 +416,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcode-index"
+version = "0.2.6"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dcode-rpc"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -425,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-sdk"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -438,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-telemetry"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "serde",
@@ -447,10 +457,11 @@ dependencies = [
 
 [[package]]
 name = "dcode-tools"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "dcode-core",
+ "dcode-index",
  "dcode-rpc",
  "reqwest",
  "serde_json",
@@ -459,7 +470,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-tui"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -472,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-update"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "reqwest",

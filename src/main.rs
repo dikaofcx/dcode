@@ -125,6 +125,12 @@ enum Command {
     Telemetry,
     /// Check toolchain, sandbox, browser, LSP and session health.
     Doctor,
+    /// Build or refresh the workspace search index.
+    Index {
+        /// Print stats as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Bootstrap .dcode config, memory, skills and AGENTS.md.
     Init {
         /// Overwrite existing files.
@@ -302,6 +308,20 @@ async fn main() -> Result<()> {
             let report = dcode_doctor::check(&workspace);
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        Some(Command::Index { json }) => {
+            let mut index = dcode_index::WorkspaceIndex::load(&workspace)?
+                .unwrap_or_else(|| dcode_index::WorkspaceIndex::new(&workspace));
+            let stats = index.refresh()?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+            } else {
+                println!(
+                    "index: {} files · {} updated · {} reused · {} removed · {} terms",
+                    stats.files, stats.updated, stats.reused, stats.removed, stats.terms
+                );
+                println!("path: {}", stats.path);
+            }
+        }
         Some(Command::Init { force }) => run_init(&workspace, *force)?,
         Some(Command::Completions { shell }) => {
             let mut command = Args::command();
@@ -417,7 +437,7 @@ fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
         if !next.is_empty() && !next.ends_with('\n') {
             next.push('\n');
         }
-        next.push_str(".dcode/sessions/\n.dcode/export.md\n.dcode/checkpoints/\n.dcode/updates/\n");
+        next.push_str(".dcode/sessions/\n.dcode/export.md\n.dcode/checkpoints/\n.dcode/updates/\n.dcode/index.json\n.dcode/processes/\n");
         std::fs::write(ignore, next)?;
         println!("updated .gitignore");
     }

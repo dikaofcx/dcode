@@ -520,77 +520,7 @@ impl Integrations {
             .and_then(Value::as_u64)
             .unwrap_or(8)
             .min(30) as usize;
-        let terms: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|t| t.len() > 1)
-            .map(|t| t.to_ascii_lowercase())
-            .collect();
-        if terms.is_empty() {
-            return Err(anyhow!("query has no usable terms"));
-        }
-        let root = config
-            .workspace
-            .canonicalize()
-            .unwrap_or_else(|_| config.workspace.clone());
-        let mut hits: Vec<(usize, String, String)> = Vec::new();
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = tokio::fs::read_dir(&dir).await else {
-                continue;
-            };
-            let mut entries = entries;
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let path = entry.path();
-                let Ok(meta) = entry.metadata().await else {
-                    continue;
-                };
-                if meta.is_dir() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') || name == "target" || name == "node_modules" {
-                        continue;
-                    }
-                    stack.push(path);
-                    continue;
-                }
-                if meta.len() > 512_000 {
-                    continue;
-                }
-                let Ok(text) = tokio::fs::read_to_string(&path).await else {
-                    continue;
-                };
-                let lower = text.to_ascii_lowercase();
-                let mut score = 0usize;
-                for term in &terms {
-                    score += lower.matches(term).count();
-                }
-                if lower.contains(&query.to_ascii_lowercase()) {
-                    score += 10;
-                }
-                if score == 0 {
-                    continue;
-                }
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string();
-                let snippet = text
-                    .lines()
-                    .find(|line| terms.iter().any(|t| line.to_ascii_lowercase().contains(t)))
-                    .unwrap_or("")
-                    .trim();
-                hits.push((score, rel, cap(snippet, 240)));
-            }
-        }
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        if hits.is_empty() {
-            return Ok("no matches".into());
-        }
-        let mut out = String::new();
-        for (score, rel, snippet) in hits.into_iter().take(limit) {
-            out.push_str(&format!("{score:>4}  {rel}  {snippet}\n"));
-        }
-        Ok(cap(&out, 20_000))
+        Ok(crate::search_workspace(&config.workspace, query, limit))
     }
 }
 

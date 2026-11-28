@@ -42,12 +42,12 @@ dcode is not a fork. It is an independent Rust implementation.
 
 ## Workspace
 
-Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
+Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 37 workspace-confined tools
+- `dcode-tools` — 43 workspace-confined tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -56,6 +56,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 - `dcode-telemetry` — local-only session usage summary
 - `dcode-doctor` — environment and integration diagnostics
 - `dcode-update` — GitHub release self-update with SHA-256 verification
+- `dcode-index` — incremental workspace text index for search
 
 ## Features
 
@@ -76,7 +77,8 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
-| Quality | 25 unit/integration tests, 10 scripted harness cases, CI |
+| Search | incremental `.dcode/index.json`, term counts, snippets |
+| Quality | 27 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -267,6 +269,16 @@ dcode doctor      # git, bwrap, Chrome, rust-analyzer, python, tools, sessions
 
 No network, no upload, no telemetry worker. See [`docs/TELEMETRY.md`](docs/TELEMETRY.md)
 and [`docs/DOCTOR.md`](docs/DOCTOR.md).
+
+## Search index
+
+```bash
+dcode index          # build or refresh .dcode/index.json
+dcode index --json   # files, updated, reused, removed, terms
+```
+
+`semantic_search` and `/search` use the index and only re-read files whose size
+or mtime changed. The index is workspace-local and git-ignored.
 
 ## Automation
 

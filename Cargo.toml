@@ -1,6 +1,6 @@
 [package]
 name = "dcode"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 description = "dcode — a fast, modular coding agent with a TUI and eval harness"
 authors = ["dikaofcx"]
@@ -24,6 +24,7 @@ members = [
     "crates/dcode-telemetry",
     "crates/dcode-doctor",
     "crates/dcode-update",
+    "crates/dcode-index",
 ]
 resolver = "2"
 
@@ -43,6 +44,7 @@ dcode-tui = { path = "crates/dcode-tui" }
 dcode-telemetry = { path = "crates/dcode-telemetry" }
 dcode-doctor = { path = "crates/dcode-doctor" }
 dcode-update = { path = "crates/dcode-update" }
+dcode-index = { path = "crates/dcode-index" }
 
 [profile.release]
 opt-level = 3

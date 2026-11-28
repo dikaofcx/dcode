@@ -2,6 +2,8 @@
 /.dcode/sessions/
 /.dcode/export.md
 /.dcode/checkpoints/
+/.dcode/index.json
+/.dcode/processes/
 /dist
 __pycache__/
 *.pyc

@@ -20,6 +20,9 @@ pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
         return "query has no usable terms".into();
     }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if let Ok(out) = dcode_index::search_text(&root, query, limit) {
+        return out;
+    }
     let mut hits: Vec<(usize, String, String)> = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
