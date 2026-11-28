@@ -3,82 +3,320 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dcode — fast, local-first coding agent</title>
-<meta name="description" content="dcode is a fast, local-first coding agent written in Rust. TUI, 38 tools, MCP, LSP, multi-provider, SDK and daemon.">
+<title>dcode — a coding agent you can audit</title>
+<meta name="description" content="dcode is a local-first coding agent in Rust: 39 tools, MCP and LSP over stdio, OpenAI/Anthropic/Google protocols, a TUI, SDK and daemon.">
+<meta name="theme-color" content="#080b10">
+<meta property="og:title" content="dcode — a coding agent you can audit">
+<meta property="og:description" content="Local-first coding agent in Rust. 39 tools, MCP, LSP, three provider protocols, TUI, SDK and daemon.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://dikaofcx.github.io/dcode/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://dikaofcx.github.io/dcode/">
 <style>
-  :root { color-scheme: dark; --bg:#0b0f14; --panel:#111821; --line:#243140; --text:#e6edf3; --muted:#8b949e; --green:#39d353; --blue:#58a6ff; }
+  :root {
+    color-scheme: dark;
+    --ink: #080b10;
+    --ink-2: #0d121a;
+    --panel: #101722;
+    --line: #263241;
+    --line-soft: #1a2430;
+    --text: #e8edf5;
+    --muted: #b3bdca;
+    --blue: #8ab4ff;
+    --green: #6ee7a8;
+    --amber: #f0c674;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --measure: 66ch;
+  }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.65 ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif; }
-  .wrap { max-width:1040px; margin:0 auto; padding:64px 24px 96px; }
-  .hero { display:grid; gap:28px; align-items:center; }
-  .brand { font:700 64px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-3px; }
-  .brand span { color:var(--green); }
-  h1 { font-size:44px; line-height:1.1; margin:0; letter-spacing:-1.5px; }
-  h2 { margin:56px 0 16px; font-size:24px; }
-  p { color:var(--muted); max-width:760px; }
-  a { color:var(--blue); text-decoration:none; }
-  a:hover { text-decoration:underline; }
-  .tag { display:inline-block; border:1px solid var(--line); border-radius:999px; padding:6px 12px; color:var(--muted); font-size:13px; margin:0 8px 8px 0; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px; }
-  .card b { display:block; margin-bottom:6px; }
-  .card span { color:var(--muted); font-size:14px; }
-  pre { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:18px; overflow:auto; color:#c9d1d9; }
-  code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
-  .cta { display:flex; gap:12px; flex-wrap:wrap; margin-top:22px; }
-  .btn { border:1px solid var(--line); background:var(--panel); color:var(--text); padding:11px 16px; border-radius:10px; font-weight:600; }
-  .btn.primary { background:var(--green); color:#06110a; border-color:var(--green); }
-  footer { margin-top:72px; color:var(--muted); font-size:14px; border-top:1px solid var(--line); padding-top:24px; }
+  html { scroll-behavior: smooth; scrollbar-gutter: stable; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(138,180,255,.12) 1px, transparent 0) 0 0 / 24px 24px,
+      var(--ink);
+    color: var(--text);
+    font: 16px/1.6 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--blue); text-underline-offset: .18em; }
+  a:hover { color: #c4d8ff; }
+  :focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 2px; }
+  .skip {
+    position: absolute; left: 16px; top: -48px; z-index: 10;
+    background: var(--amber); color: #1b1300; padding: 10px 14px; font-weight: 700;
+  }
+  .skip:focus { top: 16px; }
+  .shell { width: min(1180px, calc(100% - 48px)); margin: 0 auto; }
+  main, section, .hero > *, .section > *, .install-grid > *, .crate-list > * { min-width: 0; }
+  pre, code { max-width: 100%; }
+
+  header { border-bottom: 1px solid var(--line-soft); }
+  .nav {
+    display: flex; align-items: center; justify-content: space-between; gap: 24px;
+    padding: 22px 0;
+  }
+  .wordmark {
+    font: 700 24px/1 var(--mono); letter-spacing: -.06em; color: var(--text);
+    text-decoration: none;
+  }
+  .wordmark span { color: var(--green); }
+  .nav-links { display: flex; flex-wrap: wrap; gap: 18px; font: 12px/1.4 var(--mono); }
+  .nav-links a { color: var(--muted); text-decoration: none; }
+  .nav-links a:hover { color: var(--text); }
+
+  .hero {
+    display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(320px, .92fr);
+    gap: 64px; align-items: start; padding: 84px 0 72px;
+  }
+  .eyebrow {
+    margin: 0 0 22px; color: var(--green); font: 12px/1.4 var(--mono);
+    letter-spacing: .14em; text-transform: uppercase;
+  }
+  h1 {
+    margin: 0; max-width: 13ch;
+    font: 650 clamp(44px, 6.4vw, 82px)/.98 var(--sans);
+    letter-spacing: -.045em;
+  }
+  .lede { max-width: 56ch; margin: 26px 0 0; color: var(--muted); font-size: 18px; }
+  .lede strong { color: var(--text); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 30px; }
+  .button {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 10px 16px;
+    border: 1px solid var(--line); border-radius: 6px;
+    color: var(--text); text-decoration: none; font: 600 14px/1 var(--mono);
+  }
+  .button:hover { border-color: var(--muted); color: var(--text); }
+  .button.primary { background: var(--blue); border-color: var(--blue); color: #07111f; }
+  .button.primary:hover { background: #a9c8ff; color: #07111f; }
+
+  .terminal {
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+    box-shadow: 0 24px 80px rgba(0,0,0,.38); overflow: hidden;
+  }
+  .terminal-bar {
+    display: flex; align-items: center; gap: 8px; padding: 12px 14px;
+    border-bottom: 1px solid var(--line-soft); color: var(--muted);
+    font: 12px/1 var(--mono);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  .terminal pre {
+    margin: 0; padding: 22px 20px 26px; overflow: auto;
+    color: #d7e0ec; font: 13px/1.75 var(--mono);
+  }
+  .prompt { color: var(--green); }
+  .dim { color: #7f8b9c; }
+  .accent { color: var(--blue); }
+
+  .section {
+    display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 40px;
+    padding: 54px 0; border-top: 1px solid var(--line-soft);
+  }
+  .section-label {
+    color: var(--muted); font: 12px/1.5 var(--mono);
+    letter-spacing: .12em; text-transform: uppercase;
+  }
+  .section-label span { display: block; color: var(--line); font-size: 28px; letter-spacing: -.04em; margin-bottom: 8px; }
+  h2 { margin: 0 0 18px; font-size: clamp(26px, 3vw, 36px); line-height: 1.1; letter-spacing: -.025em; }
+  .section p { max-width: var(--measure); color: var(--muted); }
+  .section p strong { color: var(--text); font-weight: 600; }
+
+  .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 30px; border-top: 1px solid var(--line); }
+  .fact { padding: 18px 16px 0 0; }
+  .fact + .fact { border-left: 1px solid var(--line-soft); padding-left: 18px; }
+  .fact b { display: block; color: var(--text); font: 600 clamp(22px, 3vw, 32px)/1 var(--mono); letter-spacing: -.04em; }
+  .fact span { display: block; margin-top: 8px; color: var(--muted); font-size: 13px; }
+
+  .rows { margin: 26px 0 0; border-top: 1px solid var(--line); }
+  .row { display: grid; grid-template-columns: 52px minmax(150px, .55fr) minmax(0, 1fr); gap: 18px; padding: 18px 0; border-bottom: 1px solid var(--line-soft); }
+  .row .n { color: var(--line); font: 13px/1.5 var(--mono); }
+  .row h3 { margin: 0; font-size: 16px; line-height: 1.45; }
+  .row p { margin: 0; color: var(--muted); font-size: 14px; }
+
+  .install-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 24px; margin-top: 24px; }
+  pre.code {
+    margin: 0; padding: 20px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--ink-2); color: #d7e0ec; overflow: auto; font: 13px/1.8 var(--mono);
+  }
+  .note { margin: 14px 0 0; color: var(--muted); font-size: 13px; }
+
+  .crate-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin-top: 22px; border-top: 1px solid var(--line); }
+  .crate { display: flex; justify-content: space-between; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--line-soft); font-size: 14px; }
+  .crate code { color: var(--text); }
+  .crate span { color: var(--muted); text-align: right; }
+
+  .links { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 20px; font: 13px/1.5 var(--mono); }
+
+  footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--muted); font-size: 13px; }
+  .footer-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
+  .footer-row a { color: var(--muted); }
+
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; gap: 42px; padding-top: 56px; }
+    h1 { max-width: 15ch; }
+    .section { grid-template-columns: 1fr; gap: 18px; }
+    .section-label { display: flex; gap: 10px; align-items: baseline; }
+    .section-label span { font-size: 20px; margin: 0; }
+    .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fact:nth-child(3) { border-left: 0; padding-left: 0; }
+    .install-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 620px) {
+    .shell { width: calc(100% - 32px); }
+    .actions .button { flex: 1 1 100%; justify-content: center; }
+    .nav-links { gap: 10px 14px; }
+    .nav { align-items: flex-start; flex-direction: column; gap: 14px; }
+    .row { grid-template-columns: 36px minmax(0, 1fr); }
+    .row p { grid-column: 2; }
+    .crate-list { grid-template-columns: 1fr; }
+    .crate { flex-direction: column; gap: 2px; }
+    .crate span { text-align: left; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="hero">
-    <div class="brand">dcode<span>_</span></div>
+<a class="skip" href="#main">Skip to content</a>
+
+<header>
+  <div class="shell nav">
+    <a class="wordmark" href="./" aria-label="dcode home">dcode<span>_</span></a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#what">What</a>
+      <a href="#numbers">Numbers</a>
+      <a href="#install">Install</a>
+      <a href="#architecture">Crates</a>
+      <a href="https://github.com/dikaofcx/dcode">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="shell">
+  <section class="hero" aria-labelledby="hero-title">
     <div>
-      <h1>Small binary.<br>Serious coding agent.</h1>
-      <p>dcode is a fast, local-first coding agent written from scratch in Rust. Native TUI, 38 tools, MCP and LSP, three provider protocols, an embeddable SDK and a headless daemon.</p>
-      <div>
-        <span class="tag">Rust</span><span class="tag">local-first</span><span class="tag">38 tools</span>
-        <span class="tag">MCP</span><span class="tag">LSP</span><span class="tag">OpenAI</span>
-        <span class="tag">Anthropic</span><span class="tag">Google</span><span class="tag">MIT</span>
-      </div>
-      <div class="cta">
-        <a class="btn primary" href="https://github.com/dikaofcx/dcode">View on GitHub</a>
-        <a class="btn" href="https://github.com/dikaofcx/dcode/releases">Download</a>
-        <a class="btn" href="https://github.com/dikaofcx/dcode/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      <p class="eyebrow">Rust · local-first · MIT</p>
+      <h1 id="hero-title">A coding agent you can audit.</h1>
+      <p class="lede">dcode is one native binary: <strong>39 tools</strong>, MCP and LSP over stdio, OpenAI / Anthropic / Google protocols, a TUI, an embeddable SDK and a headless daemon. Sessions stay in your workspace.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/dikaofcx/dcode/releases">Download release</a>
+        <a class="button" href="#install">Install from source</a>
+        <a class="button" href="https://github.com/dikaofcx/dcode/blob/main/docs/ARCHITECTURE.md">Architecture</a>
       </div>
     </div>
-  </div>
 
-  <h2>Why dcode</h2>
-  <div class="grid">
-    <div class="card"><b>Fast by construction</b><span>~5 MB headless session, ~3 ms to first prompt, no Electron or Node runtime.</span></div>
-    <div class="card"><b>Local-first</b><span>No account, no telemetry service, no background upload. Sessions stay in your workspace.</span></div>
-    <div class="card"><b>Provider-native</b><span>OpenAI-compatible, Anthropic Messages and Google streamGenerateContent, with tool calls.</span></div>
-    <div class="card"><b>Real tools</b><span>Files, Git, shell, web, headless browser, MCP, LSP and parallel read-only subagents.</span></div>
-    <div class="card"><b>Controlled</b><span>Workspace path guard, atomic writes, undo, permission rules, approvals and bubblewrap sandbox.</span></div>
-    <div class="card"><b>Embeddable</b><span>Rust SDK plus a JSONL daemon for editors, scripts and other languages.</span></div>
-  </div>
+    <div class="terminal" aria-label="Example terminal output">
+      <div class="terminal-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span>dcode · local session</span></div>
+      <pre><span class="prompt">$</span> dcode --version
+dcode 0.2.3
 
-  <h2>Install</h2>
-  <pre><code>git clone https://github.com/dikaofcx/dcode.git
+<span class="prompt">$</span> dcode update --check
+current 0.2.3 · latest v0.2.3 · up to date
+
+<span class="prompt">$</span> dcode harness --file examples/cases.json --jobs 4
+harness: 10/10 passed (100.0%) in 3ms
+
+<span class="prompt">$</span> dcode doctor
+<span class="dim">{</span> <span class="accent">"writable"</span>: true, <span class="accent">"bwrap"</span>: true,
+  <span class="accent">"chrome"</span>: true, <span class="accent">"rust_analyzer"</span>: true,
+  <span class="accent">"tools"</span>: 39, <span class="accent">"sessions"</span>: 1 <span class="dim">}</span></pre>
+    </div>
+  </section>
+
+  <section class="section" id="what" aria-labelledby="what-title">
+    <div class="section-label"><span>01</span>What it does</div>
+    <div>
+      <h2 id="what-title">The loop, tools and policy are in the same binary.</h2>
+      <p>No runtime to install, no account to create, no service to trust with your source. The agent loop talks to the provider directly and every side effect goes through one tool registry.</p>
+      <div class="rows">
+        <div class="row"><div class="n">01</div><h3>Read, edit, run, verify</h3><p>Read before edit, atomic writes, snapshots with <code>/undo</code>, shell timeout and loop detection. Failures are visible, not hidden behind a retry spinner.</p></div>
+        <div class="row"><div class="n">02</div><h3>Use the tools already in your stack</h3><p>Files, Git, shell, web fetch/search, headless Chrome, MCP servers, LSP servers and concurrent read-only subagents. Paths cannot escape the workspace.</p></div>
+        <div class="row"><div class="n">03</div><h3>Decide what is allowed</h3><p>Permission rules, approval <code>y/n/a</code>, a deny list, hooks and a bubblewrap sandbox. Policy is checked before a tool runs.</p></div>
+        <div class="row"><div class="n">04</div><h3>Embed it or drive it</h3><p>Use <code>dcode-sdk</code> from Rust or speak newline-delimited JSON to <code>dcode-daemon</code> from an editor, script or another language.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="numbers" aria-labelledby="numbers-title">
+    <div class="section-label"><span>02</span>Numbers</div>
+    <div>
+      <h2 id="numbers-title">Small enough to measure.</h2>
+      <p>These are development-machine measurements, not a benchmark against every agent. Run <code>dcode bench</code> and <code>bench/compare.py</code> on your own hardware.</p>
+      <div class="facts">
+        <div class="fact"><b>39</b><span>workspace tools</span></div>
+        <div class="fact"><b>12</b><span>Rust crates</span></div>
+        <div class="fact"><b>3</b><span>provider protocols</span></div>
+        <div class="fact"><b>24</b><span>unit + integration tests</span></div>
+      </div>
+      <p class="note">Headless session ~5 MB · first prompt ~3 ms · <code>dcode --version</code> ~14 MB. See the <a href="https://github.com/dikaofcx/dcode#benchmark">benchmark section</a> for the exact run.</p>
+    </div>
+  </section>
+
+  <section class="section" id="install" aria-labelledby="install-title">
+    <div class="section-label"><span>03</span>Install</div>
+    <div>
+      <h2 id="install-title">Build it once. Update it from a release.</h2>
+      <div class="install-grid">
+        <div>
+          <pre class="code"><code>git clone https://github.com/dikaofcx/dcode.git
 cd dcode
 cargo build --release --workspace
 ./packaging/install.sh</code></pre>
+          <p class="note">Installs <code>dcode</code> and <code>dcode-daemon</code> into <code>~/.local/bin</code>.</p>
+        </div>
+        <div>
+          <pre class="code"><code>dcode init
+dcode doctor
+dcode "summarize this repository"
+dcode update --check</code></pre>
+          <p class="note">The updater verifies the release SHA-256 before replacing a binary.</p>
+        </div>
+      </div>
+      <div class="links">
+        <a href="https://github.com/dikaofcx/dcode/releases">Linux x86_64 release</a>
+        <a href="https://github.com/dikaofcx/dcode/blob/main/docs/UPDATING.md">Updating</a>
+        <a href="https://github.com/dikaofcx/dcode/blob/main/docs/DAEMON.md">Daemon protocol</a>
+        <a href="https://github.com/dikaofcx/dcode/blob/main/sdk/python/README.md">Python SDK</a>
+      </div>
+    </div>
+  </section>
 
-  <h2>Quick start</h2>
-  <pre><code>dcode "summarize this repository"
-dcode              # full-screen TUI
-dcode --repl       # line REPL
-dcode doctor       # check sandbox, browser, LSP, sessions</code></pre>
+  <section class="section" id="architecture" aria-labelledby="architecture-title">
+    <div class="section-label"><span>04</span>Architecture</div>
+    <div>
+      <h2 id="architecture-title">Twelve crates. Two binaries.</h2>
+      <p>Each layer has one job. The TUI only renders; the tools own side effects; the agent owns orchestration; the client owns provider wire formats.</p>
+      <div class="crate-list">
+        <div class="crate"><code>dcode-core</code><span>config, events, permissions</span></div>
+        <div class="crate"><code>dcode-client</code><span>OpenAI, Anthropic, Google</span></div>
+        <div class="crate"><code>dcode-rpc</code><span>JSON-RPC, MCP + LSP framing</span></div>
+        <div class="crate"><code>dcode-tools</code><span>39 tools and guards</span></div>
+        <div class="crate"><code>dcode-agent</code><span>loop, plan, hooks, compaction</span></div>
+        <div class="crate"><code>dcode-harness</code><span>scripted eval runner</span></div>
+        <div class="crate"><code>dcode-tui</code><span>ratatui interface</span></div>
+        <div class="crate"><code>dcode-sdk</code><span>Rust embedding</span></div>
+        <div class="crate"><code>dcode-daemon</code><span>JSONL integration</span></div>
+        <div class="crate"><code>dcode-telemetry</code><span>local-only metrics</span></div>
+        <div class="crate"><code>dcode-doctor</code><span>environment checks</span></div>
+        <div class="crate"><code>dcode-update</code><span>verified self-update</span></div>
+      </div>
+      <div class="links">
+        <a href="https://github.com/dikaofcx/dcode/blob/main/docs/ARCHITECTURE.md">Architecture notes</a>
+        <a href="https://github.com/dikaofcx/dcode/blob/main/docs/TOOLS.md">Tool reference</a>
+        <a href="https://github.com/dikaofcx/dcode/blob/main/AGENTS.md">Repository rules</a>
+      </div>
+    </div>
+  </section>
+</main>
 
-  <h2>Architecture</h2>
-  <p>Eleven small crates: core, client, rpc, tools, agent, harness, tui, sdk, daemon, telemetry and doctor. Two binaries: <code>dcode</code> and <code>dcode-daemon</code>.</p>
-
-  <footer>
-    MIT © <a href="https://github.com/dikaofcx">dikaofcx</a> · <a href="https://t.me/dikaacode">Telegram</a>
-  </footer>
-</div>
+<footer>
+  <div class="shell footer-row">
+    <span>MIT © <a href="https://github.com/dikaofcx">dikaofcx</a></span>
+    <span><a href="https://github.com/dikaofcx/dcode">GitHub</a> · <a href="https://t.me/dikaacode">Telegram</a> · <a href="https://github.com/dikaofcx/dcode/blob/main/SECURITY.md">Security</a></span>
+  </div>
+</footer>
 </body>
 </html>

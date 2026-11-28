@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 38 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 39 tools · MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -75,7 +75,7 @@ Twelve crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
-| Quality | 23 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 24 unit/integration tests, 10 scripted harness cases, CI |
 
 ## Install
 
@@ -150,8 +150,8 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 
 37 workspace-confined tools:
 
-- **Files (12):** `read_file`, `read_many`, `write_file`, `append_file`,
-  `edit_file`, `create_dir`, `delete_file`, `copy_file`, `move_file`,
+- **Files (13):** `read_file`, `read_many`, `write_file`, `append_file`,
+  `edit_file`, `multi_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`,
   `list_files`, `search`, `file_info`
 - **Shell (1):** `run_command`
 - **Git (8):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
@@ -214,7 +214,7 @@ Themes: `/theme dark`, `/theme mint`, `/theme rose`.
 
 `/help`, `/model`, `/models`, `/sessions`, `/resume`, `/rename`, `/fork`,
 `/rmsession`, `/tools`, `/config`, `/clear`, `/compact`, `/yes`, `/deny`,
-`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/saveprompt`,
+`/allow`, `/undo`, `/export`, `/stats`, `/context`, `/cancel`, `/diff`, `/status`, `/search`, `/review`, `/test`, `/saveprompt`,
 `/prompt`, `/retry`, `/harness`, `/theme`, `/plan`, `/mcp`, `/lsp`, `/web`,
 `/permissions`, `/hooks`, `/protocol`, `/plugins`, `/todos`, `/skills`, `/skill`,
 `/memory`, `/image`, `/quit`.
@@ -315,7 +315,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    38 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    39 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner

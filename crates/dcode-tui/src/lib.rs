@@ -31,6 +31,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/rmsession <name>", "delete session"),
     ("/tools", "list tools"),
     ("/todos", "workspace todos"),
+    ("/diff", "git diff"),
+    ("/status", "git status"),
+    ("/search", "search workspace"),
+    ("/review", "review diff"),
+    ("/test", "run tests"),
     ("/config", "resolved endpoint"),
     ("/clear", "clear context"),
     ("/compact", "shrink context"),
@@ -369,7 +374,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         }
     }
     lines.push(Line::from(""));
-    lines.push(styled(" tools  38 ", theme.accent, Modifier::BOLD));
+    lines.push(styled(" tools  39 ", theme.accent, Modifier::BOLD));
     lines.push(styled(
         &format!(" model  {}", truncate(&shorten_model(&app.model), 24)),
         Color::Gray,

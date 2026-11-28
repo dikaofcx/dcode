@@ -171,6 +171,21 @@ impl Agent {
             .send(AgentEvent::ModelChanged(model.to_string()));
     }
 
+    fn git_capture(&self, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&self.config.workspace)
+            .output();
+        match output {
+            Ok(output) => {
+                let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                text.push_str(&String::from_utf8_lossy(&output.stderr));
+                text
+            }
+            Err(error) => format!("git error: {error}"),
+        }
+    }
+
     pub fn slash(&mut self, input: &str) -> SlashOutcome {
         use SlashOutcome::*;
         let Some(command) = input.strip_prefix('/') else {
@@ -353,6 +368,32 @@ impl Agent {
                 self.config.mcp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "),
                 self.config.lsp_servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
             )),
+            "diff" => {
+                let stat = self.git_capture(&["diff", "--stat"]);
+                let diff = self.git_capture(&["diff"]);
+                Handled(cap(&format!("{stat}\n{diff}"), 12_000))
+            }
+            "status" => {
+                let text = self.git_capture(&["status", "--short", "--branch"]);
+                Handled(if text.trim().is_empty() { "(clean)".into() } else { text })
+            }
+            "search" => {
+                if arg.is_empty() {
+                    Handled("usage: /search <terms>".into())
+                } else {
+                    Handled(dcode_tools::search_workspace(&self.config.workspace, arg, 10))
+                }
+            }
+            "review" => {
+                let diff = self.git_capture(&["diff"]);
+                if diff.trim().is_empty() {
+                    Handled("no changes to review".into())
+                } else {
+                    let focus = if arg.is_empty() { "Focus on correctness, regressions and missing tests.".to_string() } else { format!("Focus: {arg}") };
+                    Retry(format!("Review the current git diff. {focus}\n\n{diff}"))
+                }
+            }
+            "test" => Retry("Run the project's test suite. Detect the right command from the workspace, run it, and fix failures until it passes.".into()),
             "todos" => {
                 let path = self.config.workspace.join(".dcode").join("todos.json");
                 match std::fs::read_to_string(path) {
@@ -694,6 +735,7 @@ impl Agent {
                 "write_file",
                 "append_file",
                 "edit_file",
+                "multi_edit",
                 "delete_file",
                 "create_dir",
                 "copy_file",
@@ -704,6 +746,7 @@ impl Agent {
                 "git_unstage",
                 "mcp_call",
                 "lsp_rename",
+                "todo",
             ]
             .map(str::to_string),
         );
@@ -801,7 +844,7 @@ impl Agent {
         }
 
         // An edit must be based on a read performed in this session.
-        if name == "edit_file" {
+        if name == "edit_file" || name == "multi_edit" {
             if let Some(path) = args.get("path").and_then(Value::as_str) {
                 if !self.read_files.contains(path) {
                     return (
@@ -820,6 +863,7 @@ impl Agent {
                     "write_file"
                         | "append_file"
                         | "edit_file"
+                        | "multi_edit"
                         | "delete_file"
                         | "copy_file"
                         | "move_file"
@@ -1259,6 +1303,11 @@ const HELP: &str = "\
 /mcp               list configured MCP servers
 /lsp               list configured LSP servers
 /plugins           list plugin manifests and integrations
+/diff              show unstaged git diff
+/status            git status + branch
+/search <terms>    search workspace text
+/review [focus]    review current git diff
+/test              run and fix the test suite
 /todos             show the workspace todo list
 /skills            list reusable workflows from .dcode/skills
 /skill <name>      load a workflow into the next prompt

@@ -1,8 +1,8 @@
 # Tools
 
-38 tools, all workspace-confined unless explicitly networked.
+39 tools, all workspace-confined unless explicitly networked.
 
-- Files (12): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
+- Files (13): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Shell (1): `run_command`
 - Git (8): `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`, `git_stage`, `git_unstage`, `git_commit`
 - Environment (1): `env_info`

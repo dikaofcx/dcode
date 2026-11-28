@@ -7,6 +7,76 @@ use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
+    let terms: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|term| term.len() > 1)
+        .map(|term| term.to_ascii_lowercase())
+        .collect();
+    if terms.is_empty() {
+        return "query has no usable terms".into();
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut hits: Vec<(usize, String, String)> = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.')
+                    || name == "target"
+                    || name == "node_modules"
+                    || name == "dist"
+                {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if meta.len() > 512_000 {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let lower = text.to_ascii_lowercase();
+            let score: usize = terms.iter().map(|term| lower.matches(term).count()).sum();
+            if score == 0 {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            let snippet = text
+                .lines()
+                .find(|line| {
+                    terms
+                        .iter()
+                        .any(|term| line.to_ascii_lowercase().contains(term))
+                })
+                .unwrap_or("")
+                .trim();
+            hits.push((score, rel, cap(snippet, 240)));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    if hits.is_empty() {
+        return "no matches".into();
+    }
+    let mut out = String::new();
+    for (score, rel, snippet) in hits.into_iter().take(limit) {
+        out.push_str(&format!("{score:>4}  {rel}\n      {snippet}\n"));
+    }
+    cap(&out, 12_000)
+}
+
 pub fn render_todos(items: &[Value]) -> String {
     if items.is_empty() {
         return "no todos".into();
@@ -45,7 +115,7 @@ impl ToolRegistry {
                 Risk::Destructive
             }
             "write_file" | "append_file" | "edit_file" | "create_dir" | "copy_file"
-            | "move_file" | "git_stage" | "git_unstage" | "todo" => Risk::Write,
+            | "move_file" | "git_stage" | "git_unstage" | "todo" | "multi_edit" => Risk::Write,
             _ => Risk::Safe,
         }
     }
@@ -267,6 +337,25 @@ impl ToolRegistry {
                 "Run several read-only child agents concurrently.",
                 json!({"prompts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer"}}),
                 &["prompts"],
+            ),
+            tool(
+                "multi_edit",
+                "Apply several exact text replacements to one file atomically.",
+                json!({
+                    "path": {"type": "string"},
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old": {"type": "string"},
+                                "new": {"type": "string"}
+                            },
+                            "required": ["old", "new"]
+                        }
+                    }
+                }),
+                &["path", "edits"],
             ),
             tool(
                 "todo",
@@ -530,6 +619,31 @@ impl ToolRegistry {
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
             "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
+            "multi_edit" => {
+                let path = self.safe_path(str_arg(args, "path")?)?;
+                let edits = args
+                    .get("edits")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow!("edits must be an array"))?;
+                let mut text = tokio::fs::read_to_string(&path).await?;
+                for (index, edit) in edits.iter().enumerate() {
+                    let old = edit.get("old").and_then(Value::as_str).unwrap_or("");
+                    let new = edit.get("new").and_then(Value::as_str).unwrap_or("");
+                    if old.is_empty() {
+                        return Err(anyhow!("edit {index}: old text is empty"));
+                    }
+                    if !text.contains(old) {
+                        return Err(anyhow!("edit {index}: old text not found"));
+                    }
+                    text = text.replacen(old, new, 1);
+                }
+                self.atomic_write(&path, text.as_bytes()).await?;
+                Ok(format!(
+                    "applied {} edits to {}",
+                    edits.len(),
+                    path.display()
+                ))
+            }
             "todo" => {
                 let path = self.safe_path(".dcode/todos.json")?;
                 if let Some(items) = args.get("items").and_then(Value::as_array) {
@@ -736,7 +850,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 38);
+        assert_eq!(ToolRegistry::schemas().len(), 39);
     }
 
     #[test]
@@ -751,5 +865,17 @@ mod tests {
             "- [x] read code\n- [~] write patch\n- [ ] run tests"
         );
         assert_eq!(render_todos(&[]), "no todos");
+    }
+
+    #[test]
+    fn search_workspace_finds_seeded_text() {
+        let root = std::env::temp_dir().join(format!("dcode_search_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "fn needle() {}\n").unwrap();
+        let out = search_workspace(&root, "needle", 5);
+        assert!(out.contains("src/lib.rs"), "search output: {out}");
+        assert!(out.contains("needle"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

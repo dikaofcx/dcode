@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Added `multi_edit` for atomic multi-hunk edits.
+- Added `/diff`, `/status`, `/search`, `/review` and `/test`.
+- Added workspace text search for slash commands.
+- Reworked the project site around evidence, keyboard access and reduced motion.
+
 ## 0.2.2
 
 - Added the `todo` tool and `/todos`: read or replace a persistent workspace todo list.
