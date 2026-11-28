@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.16
+
 - Added `process_wait` for bounded background-process completion waits, with a configurable log tail (20 KB default, 50 KB maximum); timeout and cancellation leave the process running.
 - A failed automatic project check now prompts one focused repair attempt and, after workspace changes, one policy-controlled recheck; recovery remains bounded and never bypasses approvals or hooks.
 - Reviewed isolated delegate diffs can now be adopted as staged parent changes; adoption validates the managed worktree and unchanged clean base, and never commits automatically.
