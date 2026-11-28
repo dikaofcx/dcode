@@ -97,7 +97,13 @@ cargo build --locked --release --workspace
 ```
 
 `packaging/install.sh` builds the workspace and installs `dcode` and
-`dcode-daemon` into `~/.local/bin`. Ensure that directory is on your `PATH`.
+`dcode-daemon` into `~/.local/bin` on ordinary Linux systems. On Termux (when
+`TERMUX_VERSION` is set), it installs them into `$TERMUX__PREFIX/bin` (or the
+legacy `$PREFIX/bin` when needed), which Termux normally includes on `PATH`;
+this makes `dcode` available in the existing shell without changing shell
+startup files. On non-Termux systems, ensure
+`~/.local/bin` is on `PATH` (a running shell's `PATH` cannot be changed by the
+installer; open a new shell or update it in the current shell if needed).
 
 ### Prebuilt release
 
