@@ -47,7 +47,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 43 workspace-confined tools
+- `dcode-tools` — 54 workspace-confined tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -80,7 +80,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 35 unit/integration tests, 10 scripted harness cases, CI |
+| Quality | 89 unit/integration tests, 11 scripted harness cases, CI |
 
 ## Install
 
@@ -153,7 +153,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 
 ## Tools
 
-50 workspace-confined tools:
+54 workspace-confined tools:
 
 - **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
   `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
