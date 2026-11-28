@@ -337,7 +337,18 @@ impl Integrations {
             json!({
                 "processId": std::process::id(),
                 "rootUri": root,
-                "capabilities": {},
+                "capabilities": {
+                    "textDocument": {
+                        "diagnostic": {},
+                        "codeAction": {
+                            "codeActionLiteralSupport": {
+                                "codeActionKind": {
+                                    "valueSet": ["", "quickfix", "refactor", "source"]
+                                }
+                            }
+                        }
+                    }
+                },
                 "workspaceFolders": [{"uri": format!("file://{}", config.workspace.display()), "name": "workspace"}],
             }),
         )
@@ -361,7 +372,7 @@ impl Integrations {
                 "textDocument/didOpen",
                 json!({"textDocument": {
                     "uri": uri,
-                    "languageId": path.extension().and_then(|e| e.to_str()).unwrap_or("text"),
+                    "languageId": language_id(path),
                     "version": 1,
                     "text": text,
                 }}),
@@ -539,6 +550,84 @@ impl Integrations {
         Ok(cap(&result.to_string(), 16_000))
     }
 
+    pub async fn lsp_code_actions(&self, config: &Config, args: &Value) -> Result<String> {
+        let rel = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("path required"))?;
+        let path = safe_join(&config.workspace, rel)?;
+        let line = args.get("line").and_then(Value::as_u64).unwrap_or(0);
+        let character = args.get("character").and_then(Value::as_u64).unwrap_or(0);
+        let mut end_line = args.get("end_line").and_then(Value::as_u64).unwrap_or(line);
+        let mut end_character = args
+            .get("end_character")
+            .and_then(Value::as_u64)
+            .unwrap_or(character + 1);
+        let _ = self.lsp_connection(config, &path).await?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (name, uri) = self.lsp_open(config, &path).await?;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let mut map = self.lsp.lock().await;
+        let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
+        let diagnostics = match args.get("diagnostics") {
+            Some(diagnostics) => diagnostics.clone(),
+            None => {
+                let notifications = conn.read_notifications(5000).await;
+                notifications
+                    .into_iter()
+                    .filter(|notification| {
+                        notification.get("method").and_then(Value::as_str)
+                            == Some("textDocument/publishDiagnostics")
+                            && notification
+                                .get("params")
+                                .and_then(|params| params.get("uri"))
+                                .and_then(Value::as_str)
+                                == Some(uri.as_str())
+                    })
+                    .filter_map(|notification| {
+                        notification
+                            .get("params")
+                            .and_then(|params| params.get("diagnostics"))
+                            .and_then(Value::as_array)
+                            .cloned()
+                    })
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+        };
+        if args.get("end_character").is_none() {
+            if let Some(first) = diagnostics.as_array().and_then(|items| items.first()) {
+                if let Some(range) = first.get("range") {
+                    end_line = range
+                        .get("end")
+                        .and_then(|end| end.get("line"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(end_line);
+                    end_character = range
+                        .get("end")
+                        .and_then(|end| end.get("character"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(end_character);
+                }
+            }
+        }
+        let result = conn
+            .request(
+                "textDocument/codeAction",
+                json!({
+                    "textDocument": {"uri": uri},
+                    "range": {
+                        "start": {"line": line, "character": character},
+                        "end": {"line": end_line, "character": end_character}
+                    },
+                    "context": {"diagnostics": diagnostics, "triggerKind": 1}
+                }),
+            )
+            .await?;
+        Ok(cap(&result.to_string(), 24_000))
+    }
+
     pub async fn lsp_rename(&self, config: &Config, args: &Value) -> Result<String> {
         let new_name = args
             .get("new_name")
@@ -551,9 +640,10 @@ impl Integrations {
         let path = safe_join(&config.workspace, rel)?;
         let line = args.get("line").and_then(Value::as_u64).unwrap_or(0);
         let character = args.get("character").and_then(Value::as_u64).unwrap_or(0);
-        let name = self.lsp_connection(config, &path).await?;
-        let uri = format!("file://{}", path.display());
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let _ = self.lsp_connection(config, &path).await?;
+        tokio::time::sleep(Duration::from_millis(3000)).await;
+        let (name, uri) = self.lsp_open(config, &path).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let mut map = self.lsp.lock().await;
         let conn = map.get_mut(&name).ok_or_else(|| anyhow!("no LSP"))?;
         let result = conn
@@ -656,6 +746,21 @@ impl Integrations {
             .unwrap_or(8)
             .min(30) as usize;
         Ok(crate::search_workspace(&config.workspace, query, limit))
+    }
+}
+
+fn language_id(path: &Path) -> &str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "rs" => "rust",
+        "ts" => "typescript",
+        "tsx" => "typescriptreact",
+        "js" => "javascript",
+        "jsx" => "javascriptreact",
+        "py" => "python",
+        "cc" | "cpp" | "hpp" => "cpp",
+        "h" => "c",
+        "md" => "markdown",
+        other => other,
     }
 }
 

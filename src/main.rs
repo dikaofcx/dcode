@@ -126,6 +126,19 @@ enum Command {
     Telemetry,
     /// Check toolchain, sandbox, browser, LSP and session health.
     Doctor,
+    /// List LSP code actions for a position.
+    Actions {
+        path: String,
+        line: u64,
+        character: u64,
+    },
+    /// Rename a symbol through LSP and apply the returned workspace edit.
+    Rename {
+        path: String,
+        line: u64,
+        character: u64,
+        new_name: String,
+    },
     /// Search workspace symbols through a configured LSP server.
     Symbols {
         query: String,
@@ -314,6 +327,54 @@ async fn main() -> Result<()> {
         Some(Command::Doctor) => {
             let report = dcode_doctor::check(&workspace);
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Some(Command::Actions {
+            path,
+            line,
+            character,
+        }) => {
+            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let registry = ToolRegistry::new(workspace, config);
+            println!(
+                "{}",
+                registry
+                    .execute(
+                        "lsp_code_actions",
+                        &serde_json::json!({
+                            "path": path,
+                            "line": line,
+                            "character": character
+                        }),
+                    )
+                    .await?
+            );
+        }
+        Some(Command::Rename {
+            path,
+            line,
+            character,
+            new_name,
+        }) => {
+            let config = make_config(&args, workspace.clone(), &opencode)?;
+            let registry = ToolRegistry::new(workspace, config);
+            let result = registry
+                .execute(
+                    "lsp_rename",
+                    &serde_json::json!({
+                        "path": path,
+                        "line": line,
+                        "character": character,
+                        "new_name": new_name
+                    }),
+                )
+                .await?;
+            let edit: serde_json::Value = serde_json::from_str(&result)?;
+            println!(
+                "{}",
+                registry
+                    .execute("apply_workspace_edit", &serde_json::json!({"edit": edit}))
+                    .await?
+            );
         }
         Some(Command::Symbols { query, server }) => {
             let config = make_config(&args, workspace.clone(), &opencode)?;

@@ -374,7 +374,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         }
     }
     lines.push(Line::from(""));
-    lines.push(styled(" tools  45 ", theme.accent, Modifier::BOLD));
+    lines.push(styled(" tools  46 ", theme.accent, Modifier::BOLD));
     lines.push(styled(
         &format!(" model  {}", truncate(&shorten_model(&app.model), 24)),
         Color::Gray,

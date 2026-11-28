@@ -24,6 +24,7 @@ pub struct RpcConn {
     reader: BufReader<ChildStdout>,
     next_id: u64,
     framing: Framing,
+    notifications: Vec<Value>,
 }
 
 impl RpcConn {
@@ -50,6 +51,7 @@ impl RpcConn {
             reader: BufReader::new(stdout),
             next_id: 1,
             framing,
+            notifications: Vec::new(),
         })
     }
 
@@ -115,6 +117,9 @@ impl RpcConn {
             loop {
                 let value = self.read_value().await?;
                 if value.get("id").and_then(Value::as_u64) != Some(id) {
+                    if value.get("method").is_some() {
+                        self.notifications.push(value);
+                    }
                     continue;
                 }
                 if let Some(error) = value.get("error") {
@@ -126,6 +131,27 @@ impl RpcConn {
         tokio::time::timeout(Duration::from_secs(20), future)
             .await
             .map_err(|_| anyhow!("rpc timeout: {method}"))?
+    }
+
+    pub async fn read_notifications(&mut self, millis: u64) -> Vec<Value> {
+        let mut notifications = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(millis);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, self.read_value()).await {
+                Ok(Ok(value)) if value.get("method").is_some() => notifications.push(value),
+                Ok(Ok(_)) => {}
+                _ => break,
+            }
+        }
+        notifications
+    }
+
+    pub fn drain_notifications(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.notifications)
     }
 
     pub async fn notify(&mut self, method: &str, params: Value) -> Result<()> {

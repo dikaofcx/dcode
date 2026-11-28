@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.9
+
+- Added `dcode rename <path> <line> <character> <new_name>`: LSP rename plus applied workspace edit.
+- Added `lsp_code_actions` and `dcode actions`: list code actions using pushed `publishDiagnostics` (or explicit diagnostics).
+- Fixed Rust rename by waiting for the LSP workspace to load and opening the document before requesting.
+- LSP `languageId` now maps `rs` to `rust`, `ts` to `typescript`, and other common extensions.
+
 ## 0.2.8
 
 - Added `apply_workspace_edit`: apply LSP `WorkspaceEdit` changes with path guards and atomic writes.

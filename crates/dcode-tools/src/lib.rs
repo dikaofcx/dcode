@@ -347,6 +347,12 @@ impl ToolRegistry {
                 &["path"],
             ),
             tool(
+                "lsp_code_actions",
+                "List LSP code actions for a range. Actions may include edits for apply_workspace_edit.",
+                json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "end_line": {"type": "integer"}, "end_character": {"type": "integer"}, "diagnostics": {"type": "array", "items": {"type": "object"}}}),
+                &["path", "line", "character"],
+            ),
+            tool(
                 "lsp_rename",
                 "Compute a workspace edit for renaming a symbol. Does not apply edits.",
                 json!({"path": {"type": "string"}, "line": {"type": "integer"}, "character": {"type": "integer"}, "new_name": {"type": "string"}}),
@@ -678,6 +684,7 @@ impl ToolRegistry {
             "lsp_hover" => self.integrations.lsp_hover(&self.config, args).await,
             "lsp_completion" => self.integrations.lsp_completion(&self.config, args).await,
             "lsp_diagnostics" => self.integrations.lsp_diagnostics(&self.config, args).await,
+            "lsp_code_actions" => self.integrations.lsp_code_actions(&self.config, args).await,
             "lsp_rename" => self.integrations.lsp_rename(&self.config, args).await,
             "apply_workspace_edit" => {
                 self.integrations
@@ -1034,7 +1041,7 @@ mod tests {
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
         assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 45);
+        assert_eq!(ToolRegistry::schemas().len(), 46);
     }
 
     #[test]

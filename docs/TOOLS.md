@@ -1,6 +1,6 @@
 # Tools
 
-45 tools, all workspace-confined unless explicitly networked.
+46 tools, all workspace-confined unless explicitly networked.
 
 - Files (14): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Shell (1): `run_command`
@@ -8,7 +8,7 @@
 - Environment (1): `env_info`
 - Web (3): `web_fetch`, `web_search`, `browser_open`
 - MCP (2): `mcp_tools`, `mcp_call`
-- LSP (8): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_rename`
+- LSP (9): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_rename`
 - Search (1): `semantic_search`
 - Agent (2): `delegate`, `parallel`
 
