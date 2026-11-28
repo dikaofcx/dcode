@@ -38,7 +38,8 @@ class DcodeDaemon:
             raise DcodeError("daemon exited")
         self._next += 1
         request_id = str(self._next)
-        message = {"id": request_id, **payload}
+        # The correlation ID is reserved; a caller-provided payload id is ignored.
+        message = {**payload, "id": request_id}
         assert self._proc.stdin
         self._proc.stdin.write(json.dumps(message) + "\n")
         self._proc.stdin.flush()

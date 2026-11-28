@@ -33,6 +33,12 @@ Add `"stream":true` to receive progress and tool events while a prompt runs. Eac
 
 Events cover model text deltas, steps, tool start/end, usage, notices, model/theme changes, completion, and errors. Consumers should match responses by `id` and treat only the final response with `done:true` as the terminal prompt result.
 
+Streaming is JSONL event forwarding, not a resumable or replayable stream. The
+protocol does not advertise a flow-control or backpressure contract, nor a
+maximum event/output size; clients should read promptly and avoid assuming
+events can be recovered after disconnect. A prompt error is returned as its
+terminal response when possible; a broken client connection can prevent delivery.
+
 ## Interactive approvals
 
 Approvals remain denied by default. A client may opt in for one prompt with `"interactive_approval":true`:

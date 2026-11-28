@@ -64,10 +64,16 @@ impl SessionBuilder {
     }
 
     pub fn open(self) -> Result<Session> {
-        let protocol = self
-            .protocol
-            .or_else(|| self.config.protocol.parse::<ApiProtocol>().ok())
-            .unwrap_or_default();
+        let protocol = match self.protocol {
+            Some(protocol) => protocol,
+            None => self
+                .config
+                .protocol
+                .parse::<ApiProtocol>()
+                .map_err(|error| {
+                    anyhow::anyhow!("invalid API protocol '{}': {error}", self.config.protocol)
+                })?,
+        };
         let transport = Box::new(HttpTransport::with_protocol(
             self.config.base_url.clone(),
             self.config.api_key.clone(),
@@ -90,7 +96,7 @@ impl SessionBuilder {
     }
 }
 
-/// A running dcode session with a bounded event stream.
+/// A running dcode session with an unbounded event stream.
 pub struct Session {
     agent: Agent,
     events: UnboundedReceiver<AgentEvent>,
@@ -222,6 +228,19 @@ mod tests {
             SlashOutcome::Handled(text) => assert!(text.contains("unknown command")),
             _ => panic!("expected handled slash outcome"),
         }
+    }
+
+    #[test]
+    fn invalid_configured_protocol_is_rejected() {
+        let config = Config {
+            protocol: "not-a-supported-protocol".into(),
+            ..Config::default()
+        };
+        let error = match SessionBuilder::new(config).open() {
+            Ok(_) => panic!("invalid protocol should be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("invalid API protocol"));
     }
 
     #[tokio::test]

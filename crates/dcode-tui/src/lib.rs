@@ -179,9 +179,20 @@ pub async fn run(
 ) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    if let Err(error) = execute!(stdout, EnterAlternateScreen) {
+        let _ = disable_raw_mode();
+        return Err(error.into());
+    }
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = match Terminal::new(backend) {
+        Ok(terminal) => terminal,
+        Err(error) => {
+            let mut stdout = std::io::stdout();
+            let _ = execute!(stdout, LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(error.into());
+        }
+    };
     let result = ui_loop(
         &mut terminal,
         &mut events,
@@ -194,10 +205,12 @@ pub async fn run(
     )
     .await;
 
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
-    result
+    let raw_mode = disable_raw_mode().map_err(anyhow::Error::from);
+    let alternate_screen =
+        execute!(terminal.backend_mut(), LeaveAlternateScreen).map_err(anyhow::Error::from);
+    let cursor = terminal.show_cursor().map_err(anyhow::Error::from);
+    let restore = raw_mode.and(alternate_screen).and(cursor);
+    result.and(restore)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -256,7 +269,7 @@ async fn ui_loop(
                 }
             }
             Trigger::Input(Some(Ok(_))) => {}
-            Trigger::Input(Some(Err(_))) => app.status = "input error".into(),
+            Trigger::Input(Some(Err(_))) => break,
             Trigger::Input(None) => break,
             Trigger::Agent(Some(event)) => {
                 handle_agent_event(&mut app, event);
@@ -265,7 +278,7 @@ async fn ui_loop(
                     handle_agent_event(&mut app, event);
                 }
             }
-            Trigger::Agent(None) => app.status = "agent stopped".into(),
+            Trigger::Agent(None) => break,
         }
     }
     Ok(())
@@ -547,12 +560,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
 }
 
 fn render_suggestions(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
-    let prefix = app.input.trim_start_matches('/');
-    let matches: Vec<&(&str, &str)> = COMMANDS
-        .iter()
-        .filter(|(name, _)| name.starts_with(prefix))
-        .take(4)
-        .collect();
+    let matches = matching_commands(&app.input);
     if matches.is_empty() {
         return;
     }
@@ -580,6 +588,14 @@ fn render_suggestions(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: 
         Paragraph::new(lines).style(Style::new().bg(Color::Rgb(24, 24, 30))),
         popup,
     );
+}
+
+fn matching_commands(input: &str) -> Vec<&'static (&'static str, &'static str)> {
+    COMMANDS
+        .iter()
+        .filter(|(name, _)| name.starts_with(input))
+        .take(4)
+        .collect()
 }
 
 fn render_help(frame: &mut ratatui::Frame, area: Rect, theme: Palette) {
@@ -688,12 +704,12 @@ fn handle_key(
         KeyCode::Esc => {
             if app.help {
                 app.help = false;
-            } else if !app.input.is_empty() {
-                app.input.clear();
-                app.input_cursor = 0;
             } else if app.busy {
                 let _ = cancel.send(true);
                 app.status = "cancelling…".into();
+            } else if !app.input.is_empty() {
+                app.input.clear();
+                app.input_cursor = 0;
             } else {
                 app.quit = true;
             }
@@ -701,10 +717,7 @@ fn handle_key(
         KeyCode::F(1) => app.help = !app.help,
         KeyCode::Tab => {
             if app.input.starts_with('/') && !app.input.contains(char::is_whitespace) {
-                if let Some((name, _)) = COMMANDS
-                    .iter()
-                    .find(|(name, _)| name.starts_with(&app.input))
-                {
+                if let Some((name, _)) = matching_commands(&app.input).first() {
                     app.input = format!("{name} ");
                     app.input_cursor = app.input.len();
                 } else {
@@ -789,7 +802,10 @@ fn handle_key(
             app.scroll = 0;
             app.busy = true;
             app.status = "working".into();
-            let _ = commands.send(prompt);
+            if commands.send(prompt).is_err() {
+                app.busy = false;
+                app.status = "command channel closed".into();
+            }
         }
         KeyCode::Backspace => {
             let previous = previous_char_boundary(&app.input, app.input_cursor);
@@ -1018,13 +1034,15 @@ fn context_pct(usage: &Usage) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        handle_agent_event, next_char_boundary, previous_char_boundary, scroll_offset,
-        short_session, view, App,
+        handle_agent_event, handle_key, matching_commands, next_char_boundary,
+        previous_char_boundary, scroll_offset, short_session, view, App,
     };
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dcode_core::{AgentEvent, Usage};
     use ratatui::backend::TestBackend;
     use ratatui::text::Line;
     use ratatui::Terminal;
+    use tokio::sync::{mpsc, watch};
 
     fn sample_app() -> App {
         App {
@@ -1098,5 +1116,42 @@ mod tests {
         assert!(app.busy);
         assert_eq!(app.active_tool.as_deref(), Some("run_tests"));
         assert_eq!(app.status, "working");
+    }
+
+    #[test]
+    fn slash_completion_matches_the_typed_prefix_including_slash() {
+        assert_eq!(matching_commands("/mod")[0].0, "/model <id>");
+        assert!(matching_commands("/zz").is_empty());
+        assert!(matching_commands("/mod x").is_empty());
+    }
+
+    #[test]
+    fn escape_cancels_active_generation_before_clearing_draft() {
+        let mut app = sample_app();
+        app.input = "keep this draft".into();
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        let (approvals, _approval_rx) = mpsc::unbounded_channel();
+        let (cancel, cancel_rx) = watch::channel(false);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &commands,
+            &approvals,
+            &cancel,
+        );
+        assert!(*cancel_rx.borrow());
+        assert_eq!(app.input, "keep this draft");
+        assert!(app.busy);
+
+        app.busy = false;
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &commands,
+            &approvals,
+            &cancel,
+        );
+        assert!(app.input.is_empty());
+        assert!(!app.quit);
     }
 }

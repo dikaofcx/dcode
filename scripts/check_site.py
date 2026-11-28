@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -177,6 +178,131 @@ def check(site_root: Path = DOCS) -> int:
         errors.append("document must have exactly one <main> landmark")
     if len(by_tag.get("h1", [])) != 1:
         errors.append("document must have exactly one <h1>")
+    for element in by_tag.get("a", []):
+        attrs = element["attrs"]
+        if attrs.get("target") == "_blank":
+            accessible_name = (attrs.get("aria-label") or " ".join("".join(element["text"]).split())).lower()
+            if "opens in a new tab" not in accessible_name:
+                errors.append(
+                    f"line {element['line']}: target=_blank link name must say it opens in a new tab"
+                )
+    required_copy = {
+        "file-tool writes and deletes snapshot": "file-tool writes and deletes snapshot",
+        "undo shell-effects limitation": "undo does not reverse arbitrary shell effects",
+        "opt-in sandbox flag": "--sandbox",
+        "default sandbox policy": "commands are not sandboxed by default",
+        "provider context disclosure": "prompts and relevant context are sent to your configured llm provider",
+        "telemetry distinction": "separate from telemetry",
+    }
+    normalized_source = " ".join(source.lower().split())
+    for label, phrase in required_copy.items():
+        if phrase not in normalized_source:
+            errors.append(f"site copy is missing required disclosure: {label}")
+    harness_link = any(
+        element["tag"] == "a"
+        and element["attrs"].get("href") == "https://github.com/dikaofcx/dcode/blob/main/examples/cases.json"
+        and "examples/cases.json" in "".join(element["text"])
+        for element in elements
+    )
+    if not harness_link:
+        errors.append("scripted harness count must link to examples/cases.json")
+    share_button = ids.get("share-page")
+    if not share_button or share_button["tag"] != "button":
+        errors.append("document must include a share button with id=share-page")
+
+    meta_elements = by_tag.get("meta", [])
+
+    def required_meta(attribute: str, key: str) -> str:
+        matches = [element for element in meta_elements if element["attrs"].get(attribute) == key]
+        if len(matches) != 1:
+            errors.append(f"document must have exactly one <meta {attribute}={key!r}> (found {len(matches)})")
+        if not matches:
+            return ""
+        value = (matches[0]["attrs"].get("content") or "").strip()
+        if not value:
+            errors.append(f"<meta {attribute}={key!r}> needs non-empty content")
+        elif "{{stats." in value:
+            errors.append(f"<meta {attribute}={key!r}> contains an unresolved project metric")
+        return value
+
+    description = required_meta("name", "description")
+    if len(description) > 200:
+        errors.append("meta description should be 200 characters or fewer")
+    og = {
+        key: required_meta("property", key)
+        for key in (
+            "og:title", "og:description", "og:type", "og:url", "og:site_name",
+            "og:image", "og:image:secure_url", "og:image:type", "og:image:width",
+            "og:image:height", "og:image:alt",
+        )
+    }
+    twitter = {
+        key: required_meta("name", key)
+        for key in (
+            "twitter:card", "twitter:title", "twitter:description", "twitter:image",
+            "twitter:image:alt",
+        )
+    }
+    if og["og:type"] and og["og:type"] != "website":
+        errors.append("og:type must be website")
+    if twitter["twitter:card"] and twitter["twitter:card"] != "summary_large_image":
+        errors.append("twitter:card must be summary_large_image")
+    for og_key, twitter_key in (
+        ("og:title", "twitter:title"),
+        ("og:description", "twitter:description"),
+        ("og:image", "twitter:image"),
+        ("og:image:alt", "twitter:image:alt"),
+    ):
+        if og[og_key] and twitter[twitter_key] and og[og_key] != twitter[twitter_key]:
+            errors.append(f"{og_key} and {twitter_key} must match")
+
+    canonical_links = [
+        element for element in by_tag.get("link", [])
+        if "canonical" in (element["attrs"].get("rel") or "").lower().split()
+    ]
+    if len(canonical_links) != 1:
+        errors.append(f"document must have exactly one canonical URL (found {len(canonical_links)})")
+    canonical = canonical_links[0]["attrs"].get("href", "").strip() if canonical_links else ""
+    canonical_parts = urlsplit(canonical)
+    if not canonical or canonical_parts.scheme not in {"http", "https"} or not canonical_parts.netloc:
+        errors.append("canonical URL must be an absolute HTTP(S) URL")
+    if og["og:url"] and og["og:url"] != canonical:
+        errors.append("og:url must exactly match the canonical URL")
+    if og["og:image"]:
+        image_parts = urlsplit(og["og:image"])
+        if image_parts.scheme not in {"http", "https"} or not image_parts.netloc:
+            errors.append("og:image must be an absolute HTTP(S) URL")
+        if og["og:image:secure_url"] != og["og:image"]:
+            errors.append("og:image:secure_url must match og:image")
+        if og["og:image:type"] != "image/png":
+            errors.append("og:image:type must be image/png")
+        base_path = canonical_parts.path.rstrip("/") + "/" if canonical_parts.path else "/"
+        if (image_parts.scheme, image_parts.netloc) != (canonical_parts.scheme, canonical_parts.netloc):
+            errors.append("og:image must use the same origin as the canonical URL")
+        elif not image_parts.path.startswith(base_path):
+            errors.append("og:image must be inside the canonical site's path")
+        else:
+            relative_image = unquote(image_parts.path[len(base_path):])
+            image_path = (site_root / relative_image).resolve()
+            try:
+                image_path.relative_to(site_root.resolve())
+            except ValueError:
+                errors.append("og:image path escapes the site root")
+            else:
+                if not image_path.is_file():
+                    errors.append(f"og:image points to missing local file: {relative_image}")
+                else:
+                    with image_path.open("rb") as image_file:
+                        header = image_file.read(24)
+                    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+                        errors.append("og:image asset must be a valid PNG")
+                    else:
+                        width, height = struct.unpack(">II", header[16:24])
+                        if og["og:image:width"] != str(width) or og["og:image:height"] != str(height):
+                            errors.append(
+                                "og:image width/height metadata must match the PNG asset "
+                                f"({width}x{height})"
+                            )
 
     for element in elements:
         tag, attrs = element["tag"], element["attrs"]
@@ -239,9 +365,19 @@ def check(site_root: Path = DOCS) -> int:
                 result = subprocess.run(
                     [node, "--check", temp.name], capture_output=True, text=True, check=False
                 )
-            if result.returncode:
-                details = (result.stderr or result.stdout).strip()
-                errors.append(f"inline script {index} has invalid JavaScript:\n{details}")
+                if result.returncode:
+                    details = (result.stderr or result.stdout).strip()
+                    errors.append(f"inline script {index} has invalid JavaScript:\n{details}")
+                if "navigator.share" in script and not result.returncode:
+                    behavior = subprocess.run(
+                        [node, str(ROOT / "scripts/test_site_share.js"), temp.name],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if behavior.returncode:
+                        details = (behavior.stderr or behavior.stdout).strip()
+                        errors.append(f"share behavior test failed:\n{details}")
 
     if errors:
         for message in errors:
@@ -250,8 +386,8 @@ def check(site_root: Path = DOCS) -> int:
         return 1
 
     print(
-        "Website checks passed: HTML structure and a11y basics, local references, "
-        "CSS delimiters, and inline JavaScript syntax."
+        "Website checks passed: HTML structure and a11y basics, social metadata and PNG preview, "
+        "share behavior, local references, CSS delimiters, and inline JavaScript syntax."
     )
     return 0
 

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200, initial-scale=1">
+<title>dcode — social preview</title>
+<style>
+  @font-face {
+    font-family: "JetBrains Mono";
+    src: url("../docs/site-assets/JetBrainsMono-Regular.woff2") format("woff2");
+    font-weight: 400;
+    font-display: block;
+  }
+  @font-face {
+    font-family: "JetBrains Mono";
+    src: url("../docs/site-assets/JetBrainsMono-Bold.woff2") format("woff2");
+    font-weight: 700;
+    font-display: block;
+  }
+  * { box-sizing: border-box; }
+  html, body { width: 1200px; height: 630px; margin: 0; overflow: hidden; }
+  body {
+    background: #0b0c0b;
+    color: #ededeb;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+  main {
+    position: relative;
+    width: 1200px;
+    height: 630px;
+    padding: 54px 76px 44px;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 520px 360px at 18% 53%, rgba(110, 231, 168, .075), transparent 72%),
+      #0b0c0b;
+  }
+  main::before {
+    position: absolute;
+    inset: 24px;
+    border: 1px solid #2b2f2b;
+    border-radius: 14px;
+    content: "";
+    pointer-events: none;
+  }
+  .inner { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
+  header, footer { display: flex; align-items: center; justify-content: space-between; }
+  header { min-height: 54px; }
+  .wordmark { font-size: 25px; font-weight: 700; letter-spacing: -.08em; }
+  .accent { color: #6ee7a8; }
+  .eyebrow, footer { color: #a3a7a2; font-size: 13px; letter-spacing: .055em; }
+  .eyebrow { display: flex; align-items: center; gap: 11px; text-transform: uppercase; }
+  .eyebrow .rule { width: 36px; height: 1px; background: #3c433d; }
+  .hero { flex: 1; display: flex; align-items: center; gap: 50px; padding: 4px 27px 0; }
+  .brand-mark { width: 205px; height: 205px; flex: none; color: #ededeb; }
+  .copy { padding-bottom: 1px; }
+  .kicker { margin: 0 0 15px; color: #a3a7a2; font-size: 15px; letter-spacing: .09em; text-transform: uppercase; }
+  .kicker::before { display: inline-block; width: 7px; height: 7px; margin: 0 10px 2px 0; border-radius: 50%; background: #6ee7a8; content: ""; }
+  h1 { margin: 0; font-size: 52px; line-height: 1.13; letter-spacing: -.07em; font-weight: 700; }
+  h1 span { color: #a3a7a2; font-weight: 400; }
+  .summary { margin: 21px 0 0; color: #a3a7a2; font-size: 15px; line-height: 1.75; }
+  footer { min-height: 53px; padding: 0 27px; border-top: 1px solid #2b2f2b; font-size: 12px; letter-spacing: .035em; }
+  .url { color: #6ee7a8; }
+  .signals { color: #a3a7a2; }
+</style>
+</head>
+<body>
+<main aria-label="dcode social preview image">
+  <div class="inner">
+    <header>
+      <div class="wordmark">dcode<span class="accent">_</span></div>
+      <div class="eyebrow"><span class="rule"></span>LOCAL-FIRST <span class="rule"></span> OPEN SOURCE</div>
+    </header>
+    <section class="hero" aria-label="Product summary">
+      <svg class="brand-mark" viewBox="0 0 240 240" role="img" aria-label="dcode D mark">
+        <defs>
+          <pattern id="dmark-dots" width="10" height="10" patternUnits="userSpaceOnUse">
+            <circle cx="5" cy="5" r="2.15" fill="currentColor"/>
+          </pattern>
+          <path id="dmark-shape" fill-rule="evenodd" d="M33 22H109A98 98 0 0 1 109 218H33ZM71 60H109A60 60 0 0 1 109 180H71Z"/>
+        </defs>
+        <g fill="url(#dmark-dots)" opacity=".11">
+          <use href="#dmark-shape" x="7" y="7"/>
+          <use href="#dmark-shape" x="4" y="4"/>
+        </g>
+        <use href="#dmark-shape" fill="url(#dmark-dots)"/>
+      </svg>
+      <div class="copy">
+        <p class="kicker">Rust · inspectable by design</p>
+        <h1>A coding agent<br><span>you can audit.</span></h1>
+        <p class="summary">Tools, MCP + LSP, TUI, SDK and daemon.<br>No service between you and your source.</p>
+      </div>
+    </section>
+    <footer>
+      <span class="url">dikaofcx.github.io/dcode</span>
+      <span class="signals">RUNS LOCALLY · MIT LICENSED</span>
+    </footer>
+  </div>
+</main>
+</body>
+</html>

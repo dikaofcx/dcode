@@ -21,6 +21,12 @@ are skipped. The report is JSON:
 {"total": 2, "passed": 2, "failed": 0, "results": [{"prompt": "...", "ok": true, "text": "..."}]}
 ```
 
+Each result corresponds to a prompt and records `prompt` plus either `ok` and
+`text`, or `ok: false` and `error`. The report also includes `total`, `passed`,
+and `failed`; shared-session runs may add `session_id` and `batch_id`.
+`--out` writes this report as JSON. The command exits non-zero when one or more
+prompts fail.
+
 By default, every prompt gets a fresh agent and session persistence is disabled.
 `--session` opts into one shared, checkpointed session for the whole batch; its
 JSON report includes `session_id`. Use `--session latest` or `--session <id>` to
@@ -69,3 +75,15 @@ dcode review --base main
 
 Reads `git diff HEAD` (or the given base), sends it to the agent, and asks for
 correctness, regressions, security and missing tests with `file:line` citations.
+
+## Harness
+
+`dcode harness` runs cases from `examples/cases.json` using scripted provider
+responses, so it checks deterministic tool/response expectations rather than
+live-model quality. Its JSON report contains `total`, `passed`, `failed`,
+`pass_rate`, `duration_ms`, and per-case `name`, `passed`, `attempts`,
+`duration_ms`, and `reason`. `--retries N` allows up to N additional attempts
+after the initial attempt; retries stop on the first pass. `--baseline FILE`
+prints the difference in percentage points from the file's `pass_rate` when it
+can be read and parsed; it does not enforce a regression threshold. Harness exits
+non-zero when any reported case fails.

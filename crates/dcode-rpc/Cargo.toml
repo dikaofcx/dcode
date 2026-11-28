@@ -5,6 +5,9 @@ edition = "2021"
 description = "JSON-RPC stdio transport for dcode MCP and LSP clients"
 license = "MIT"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
 [dependencies]
 anyhow = "1"
 serde_json = "1"

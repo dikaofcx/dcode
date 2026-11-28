@@ -20,24 +20,43 @@ pub struct DoctorReport {
     pub completion_tokens: u64,
 }
 
+fn executable_file(candidate: &Path) -> bool {
+    if !candidate.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(candidate)
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 fn present(binary: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| {
-                let candidate = dir.join(binary);
-                candidate.is_file()
-            })
-        })
+        .map(|paths| std::env::split_paths(&paths).any(|dir| executable_file(&dir.join(binary))))
         .unwrap_or(false)
 }
 
 pub fn check(workspace: &Path) -> DoctorReport {
-    let probe = workspace
-        .join(".dcode")
-        .join(format!(".doctor-{}", std::process::id()));
-    let writable = std::fs::create_dir_all(probe.parent().unwrap_or(Path::new("."))).is_ok()
+    let dcode_dir = workspace.join(".dcode");
+    let dir_existed = dcode_dir.exists();
+    let probe = dcode_dir.join(format!(".doctor-{}", std::process::id()));
+    let probe_created = !probe.exists()
+        && std::fs::create_dir_all(&dcode_dir).is_ok()
         && std::fs::write(&probe, b"ok").is_ok();
-    let _ = std::fs::remove_file(&probe);
+    let writable = probe_created;
+    if probe_created {
+        let _ = std::fs::remove_file(&probe);
+    }
+    if !dir_existed {
+        let _ = std::fs::remove_dir(&dcode_dir);
+    }
     let telemetry =
         dcode_telemetry::summarize(workspace).unwrap_or_else(|_| TelemetryReport::default());
     DoctorReport {
@@ -65,5 +84,38 @@ mod tests {
         assert!(report.writable);
         assert!(report.tools >= 54);
         assert!(report.git);
+    }
+
+    #[test]
+    fn check_on_new_workspace_does_not_leave_dcode_directory() {
+        let workspace = std::env::temp_dir().join(format!(
+            "dcode-doctor-clean-workspace-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&workspace);
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let report = check(&workspace);
+
+        assert!(report.writable);
+        assert!(!workspace.join(".dcode").exists());
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignores_files_without_execute_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = std::env::temp_dir().join(format!(
+            "dcode-doctor-non-executable-{}",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"not executable").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(!executable_file(&path));
+
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -20,3 +20,10 @@ The updater:
 
 No update is installed when the checksum or version does not match. A failed
 download never leaves a half-written binary.
+
+The updater replaces the current executable in its existing install location;
+that location must be writable by the current user. It does not request or use
+`sudo` to elevate permissions. If replacement is denied by filesystem
+permissions, the update fails and the existing installed binary is left in
+place. Run the updater as the owner of the installation or install a writable
+copy in a user-owned location.

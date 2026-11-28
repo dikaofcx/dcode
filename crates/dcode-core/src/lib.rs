@@ -6,7 +6,12 @@ pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule}
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -99,10 +104,18 @@ impl Config {
             if let Some(expected) = &rule.command {
                 let hit = command
                     .map(|c| {
-                        if let Some(prefix) = expected.strip_suffix("*") {
-                            c.starts_with(prefix)
+                        if expected == "*" {
+                            true
+                        } else if let Some(prefix) = expected.strip_suffix("*") {
+                            c.strip_prefix(prefix)
+                                .map(|suffix| {
+                                    prefix.ends_with(char::is_whitespace)
+                                        || suffix.is_empty()
+                                        || suffix.starts_with(char::is_whitespace)
+                                })
+                                .unwrap_or(false)
                         } else {
-                            c.contains(expected)
+                            c == expected
                         }
                     })
                     .unwrap_or(false);
@@ -114,6 +127,121 @@ impl Config {
         }
         None
     }
+}
+
+/// Acquire a blocking advisory file lock, waiting until another process releases it.
+pub fn acquire_file_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+/// Replace a file through a unique sibling temporary file.
+pub fn atomic_write_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let (temporary, mut file) = loop {
+        let id = NEXT_TEMP_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), id));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => break (temporary, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+/// Append one project-memory fact under a cross-process lock and atomically replace the file.
+pub fn append_project_memory(workspace: &Path, text: &str) -> std::io::Result<(usize, bool)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "memory text cannot be empty",
+        ));
+    }
+    let root = workspace.canonicalize()?;
+    let directory = root.join(".dcode");
+    if std::fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project memory directory must not be a symlink",
+        ));
+    }
+    std::fs::create_dir_all(&directory)?;
+    let directory_meta = std::fs::symlink_metadata(&directory)?;
+    if directory_meta.file_type().is_symlink()
+        || !directory_meta.is_dir()
+        || !directory.canonicalize()?.starts_with(&root)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project memory directory is not a real directory inside the workspace",
+        ));
+    }
+    let lock_path = directory.join("memory.lock");
+    if std::fs::symlink_metadata(&lock_path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project memory lock must not be a symlink",
+        ));
+    }
+    let _lock = acquire_file_lock(&lock_path)?;
+    let path = directory.join("memory.md");
+    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project memory file must not be a symlink",
+        ));
+    }
+    let mut body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    if body.lines().any(|line| line.trim() == trimmed) {
+        return Ok((body.lines().count(), false));
+    }
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    body.push_str(trimmed);
+    body.push('\n');
+    atomic_write_file(&path, body.as_bytes())?;
+    Ok((body.lines().count(), true))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -231,6 +359,62 @@ mod tests {
         assert!(cap("abcdefghij", 3).starts_with("abc"));
     }
 
+    #[test]
+    fn concurrent_project_memory_appends_are_locked_and_deduplicated() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_memory_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let workers = (0..8)
+            .map(|index| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    append_project_memory(&root, &format!("fact {index}")).unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap().1, true);
+        }
+        assert_eq!(append_project_memory(&root, "fact 3").unwrap().1, false);
+        let memory = std::fs::read_to_string(root.join(".dcode/memory.md")).unwrap();
+        assert_eq!(memory.lines().count(), 8);
+        for index in 0..8 {
+            assert!(memory.lines().any(|line| line == format!("fact {index}")));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_memory_rejects_symlink_directory_and_file() {
+        use std::os::unix::fs::symlink;
+
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_memory_symlink_{id}"));
+        let outside = std::env::temp_dir().join(format!("dcode_memory_outside_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        symlink(&outside, root.join(".dcode")).unwrap();
+        let error = append_project_memory(&root, "must not escape").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!outside.exists());
+
+        std::fs::remove_file(root.join(".dcode")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir(root.join(".dcode")).unwrap();
+        symlink(outside.join("memory.md"), root.join(".dcode/memory.md")).unwrap();
+        let error = append_project_memory(&root, "must not follow symlink").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
     fn rule(
         action: &str,
         tool: Option<&str>,
@@ -274,6 +458,73 @@ mod tests {
         assert_eq!(
             config.permission("run_command", &serde_json::json!({"command":"rm -rf x"})),
             None
+        );
+    }
+
+    #[test]
+    fn permission_command_without_wildcard_requires_exact_match() {
+        let mut config = Config::default();
+        config
+            .permissions
+            .push(rule("allow", Some("run_command"), None, Some("cargo")));
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo"})),
+            Some(true)
+        );
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo test"})),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_command_suffix_wildcard_respects_token_boundary() {
+        let mut config = Config::default();
+        config
+            .permissions
+            .push(rule("allow", Some("run_command"), None, Some("cargo*")));
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo test"})),
+            Some(true)
+        );
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo"})),
+            Some(true)
+        );
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargoevil"})),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_command_star_space_matches_argument_commands() {
+        let mut config = Config::default();
+        config
+            .permissions
+            .push(rule("allow", Some("run_command"), None, Some("cargo *")));
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo test"})),
+            Some(true)
+        );
+        assert_eq!(
+            config.permission("run_command", &serde_json::json!({"command":"cargo"})),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_command_global_wildcard_matches_any_command() {
+        let mut config = Config::default();
+        config
+            .permissions
+            .push(rule("allow", Some("run_command"), None, Some("*")));
+        assert_eq!(
+            config.permission(
+                "run_command",
+                &serde_json::json!({"command":"anything at all"})
+            ),
+            Some(true)
         );
     }
 }

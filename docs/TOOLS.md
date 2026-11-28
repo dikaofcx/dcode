@@ -15,10 +15,34 @@ are workspace-confined unless explicitly networked.
   directly with their server-provided input schemas.
 - LSP (11): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`, `lsp_apply_code_action`, `lsp_rename`
 - Search (1): `semantic_search`
+
+`web_fetch` and `http_request` require matching `web_allow_hosts` entries in
+`~/.config/dcode/dcode.json` or `.dcode/config.json`; an empty list denies network
+requests. DNS results are pinned for each checked request, private/reserved
+destinations are rejected, and redirects are not followed. A private IP literal
+can be used only when that exact IP is explicitly allowlisted. `browser_open`
+remains in the schema for compatibility but is disabled: an unrestricted
+headless browser could follow redirects or fetch private subresources.
 - Agent (4): `delegate`, `parallel`, `todo`, `remember`
 
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
+
+Risk is policy-based, not a complete capability boundary: destructive calls
+include shell/background commands, deletion, patch/workspace edits, checks,
+network requests and MCP tools; ordinary file writes and staging are write-risk.
+MCP tools are treated as destructive because their effects are server-defined.
+The default approval policy applies to destructive actions (including
+`run_command`, `mcp_call`, `delete_file`, and `git_commit`); explicit rules or
+auto-approval can change that behavior. See [SECURITY.md](../SECURITY.md).
+
+`run_command` uses `sh -c`, defaults to a 120-second timeout (configurable), and
+returns output capped at 20,000 with invalid UTF-8 decoded lossily.
+`apply_patch` accepts Git's `git apply` patch format and checks the patch before
+applying it; it does not provide fuzzy context matching. Text tools expect UTF-8.
+`semantic_search` queries the local incremental term-count index; it is not
+embedding-based semantic retrieval. See [Architecture](ARCHITECTURE.md) for its
+scope.
 
 `process_wait` waits for one session process to exit, up to 10 seconds by default
 and 60 seconds maximum. It returns the exit status and a bounded log tail; pass
@@ -77,7 +101,7 @@ response schemas.
 
 ## MCP servers
 
-Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/config.json`:
+Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/dcode.json`:
 
 ```json
 {

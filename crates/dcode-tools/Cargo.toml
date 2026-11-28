@@ -11,3 +11,6 @@ dcode-rpc = { path = "../dcode-rpc" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "process", "io-util", "sync", "time", "macros", "rt"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -13,7 +13,7 @@ TUI · 55 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Goog
 [![Rust](https://img.shields.io/badge/rust-stable-dea584.svg)](rust-toolchain.toml)
 [![Release](https://img.shields.io/github/v/release/dikaofcx/dcode?color=39d353)](https://github.com/dikaofcx/dcode/releases)
 
-[Install](#install) · [Quick start](#quick-start) · [Tools](#tools) · [SDK](#sdk-and-daemon) · [Architecture](#architecture) · [Docs](docs/ARCHITECTURE.md)
+[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Tools](#tools) · [Automation](#automation) · [Harness](#harness) · [Security](#security) · [SDK](#sdk-and-daemon) · [Architecture](#architecture) · [Docs](docs/ARCHITECTURE.md)
 
 </div>
 
@@ -24,10 +24,10 @@ TUI · 55 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Goog
 Most coding agents are wrappers around a huge runtime. dcode is a small native
 binary with the agent loop, tools, protocols, policy and UI in one place.
 
-- **Small and fast.** ~5 MB headless session, ~3 ms to first prompt, ~14 MB for
-  `dcode --version` on the development machine.
-- **Local-first.** No telemetry service, no account, no background upload. Your
-  sessions and metrics stay in `.dcode/`.
+- **Local-first.** Prompts, attached content and tool results used in a session
+  are sent to the configured LLM provider. Dcode has no telemetry service or
+  background upload; its optional usage summary reads local session files in
+  `.dcode/sessions/`.
 - **Provider-native.** OpenAI-compatible, Anthropic Messages and Google
   `streamGenerateContent` are implemented directly, including tool calls.
 - **Real integrations.** MCP over stdio, LSP over stdio with correct
@@ -38,7 +38,11 @@ binary with the agent loop, tools, protocols, policy and UI in one place.
 - **Embeddable.** Use the Rust SDK or the JSONL daemon from an editor, script or
   another language.
 
-dcode is not a fork. It is an independent Rust implementation.
+dcode is an independent Rust implementation, not a fork of OpenCode. For
+compatibility, it can read provider/model details (including endpoint and API
+key settings) from `~/.config/opencode/opencode.json`; this is a settings input,
+not a dependency on or execution of OpenCode. Dcode's own configuration is
+`~/.config/dcode/dcode.json` (with project overrides in `.dcode/config.json`).
 
 ## Workspace
 
@@ -62,21 +66,20 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 
 | Area | What you get |
 |---|---|
-| Agent loop | streaming, retry with backoff, loop detection, cooperative cancellation propagated to child agents; independent local reads in one tool batch run concurrently (max 8) |
+| Agent loop | streaming, retry with backoff, loop detection, cooperative cancellation propagated to child agents |
 | Context | model summarization, tool-output trimming, `/compact`, `/context` |
 | Planning | `--plan` and `/plan <task>` before execution |
-| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and can be adopted as staged changes after review |
+| Subagents | `delegate` and concurrent `parallel`; isolated writes stay in a git worktree, inherit policy, approvals and hooks, and can be reviewed then adopted as staged changes (added to the parent Git index) |
 | Files | read, read-many, write, append, edit, copy, move, delete, dirs, search, info, `apply_patch` |
 | Verify | `run_tests` auto-detects Cargo, npm, Go, pytest and Make; changed work gets a policy-controlled `check`, one focused repair attempt on failure, and a recheck after repair; unsupported or failed checks stay explicit, and `/verify` keeps its 3-call, 8-step cap |
-| Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed |
+| Sessions | atomic local checkpoints after prompts and tool results; interrupted calls are marked unknown on resume rather than replayed; `/undo` snapshots files changed by file-write tools, not arbitrary shell effects |
 | Git | status, diff, log, branch, show, stage, unstage, commit, worktree management and guarded delegate adoption |
-| Web | `web_fetch`, `web_search`, `browser_open` with JS-rendered DOM |
+| Web | `web_fetch`, `http_request` and `web_search` use explicit host policy; `browser_open` is disabled until browser egress can be isolated |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
 | LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, fixes, formatting, rename |
 | Policy | permission rules, approval `y/n/a`, deny list, hooks, sandbox |
-| Sessions | save, resume, rename, fork, delete, export, stats |
 | Input | image attachments via `@path.png` on all three protocols |
-| Extensibility | local plugin manifests, skills, project memory |
+| Extensibility | local plugin manifests, skills, project memory in `.dcode/memory.md` |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
@@ -89,20 +92,22 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 ```bash
 git clone https://github.com/dikaofcx/dcode.git
 cd dcode
-cargo build --release --workspace
+cargo build --locked --release --workspace
 ./packaging/install.sh
 ```
 
-`packaging/install.sh` installs `dcode` and `dcode-daemon` into
-`~/.local/bin`.
+`packaging/install.sh` builds the workspace and installs `dcode` and
+`dcode-daemon` into `~/.local/bin`. Ensure that directory is on your `PATH`.
 
 ### Prebuilt release
 
-Download the Linux x86_64 tarball from
-[Releases](https://github.com/dikaofcx/dcode/releases), verify the `.sha256`,
-then put both binaries on your `PATH`.
+Download the Linux x86_64 tarball and matching `.sha256` from
+[Releases](https://github.com/dikaofcx/dcode/releases). From the directory
+containing both files, verify the checksum, then put both binaries on your
+`PATH`:
 
 ```bash
+sha256sum -c dcode-*-x86_64-unknown-linux-gnu.tar.gz.sha256
 tar -xzf dcode-*-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 dcode-*/dcode ~/.local/bin/dcode
 install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
@@ -119,7 +124,11 @@ Run `dcode doctor` to see what is available.
 ## Quick start
 
 ```bash
-# Uses ~/.config/opencode/opencode.json when present.
+# Create dcode's own ~/.config/dcode/dcode.json and local project scaffolding.
+dcode init
+
+# The default config refers to OPENAI_API_KEY; keep the actual secret in env.
+export OPENAI_API_KEY="..."
 dcode "summarize this repository"
 
 # Full-screen TUI (default when no prompt is given).
@@ -129,16 +138,18 @@ dcode
 dcode --repl
 ```
 
-If you do not use an OpenCode config, pass a provider explicitly:
+Model and provider settings belong to `~/.config/dcode/dcode.json`; workspace
+settings such as MCP and permissions can be kept in `.dcode/config.json`. The
+global config can reference a secret by environment variable instead of storing
+the key itself:
 
 ```bash
-export DCODE_API_KEY="..."
-export DCODE_BASE_URL="https://api.openai.com/v1"
-export DCODE_MODEL="gpt-4o-mini"
+export OPENAI_API_KEY="..."
 dcode "explain src/main.rs"
 ```
 
-Priority: CLI flag > environment > OpenCode config > built-in default.
+Explicit CLI options and supported `DCODE_*` environment variables can override
+the saved defaults.
 
 ## Providers
 
@@ -149,7 +160,7 @@ dcode --protocol google    "hi"   # Google streamGenerateContent
 ```
 
 Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
-`DCODE_API_KEY`. Settings key `protocol` works too.
+`DCODE_API_KEY`. Protocol can also be set in the dcode configuration.
 
 ## Tools
 
@@ -165,7 +176,7 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
 - **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - **Environment (1):** `env_info`
-- **Web (4):** `web_fetch`, `http_request`, `web_search`, `browser_open`
+- **Web (4):** `web_fetch`, `http_request`, `web_search`, `browser_open` (disabled)
 - **MCP (2):** `mcp_tools`, `mcp_call`
 - **LSP (11):** `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`,
   `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`,
@@ -289,7 +300,7 @@ Python client: [`sdk/python`](sdk/python/). Details: [`docs/DAEMON.md`](docs/DAE
 dcode update --check   # check GitHub releases, no download
 dcode update           # install latest release (SHA-256 verified)
 dcode update --force   # reinstall current release
-dcode init             # scaffold .dcode/config.json, memory, skills, AGENTS.md
+dcode init             # create user dcode.json and scaffold project settings, memory, skills, AGENTS.md
 dcode completions bash # bash | zsh | fish | powershell
 ```
 
@@ -302,8 +313,11 @@ dcode telemetry   # sessions, tokens, calls, models
 dcode doctor      # git, bwrap, Chrome, rust-analyzer, python, tools, sessions
 ```
 
-No network, no upload, no telemetry worker. See [`docs/TELEMETRY.md`](docs/TELEMETRY.md)
-and [`docs/DOCTOR.md`](docs/DOCTOR.md).
+The `telemetry` command itself makes no network requests or uploads: it reads
+session JSON under `.dcode/sessions/` and summarizes locally. This is separate
+from normal agent requests, which send prompt/context and tool results to the
+configured provider. See [`docs/TELEMETRY.md`](docs/TELEMETRY.md) and
+[`docs/DOCTOR.md`](docs/DOCTOR.md).
 
 ## Search index
 
@@ -354,6 +368,19 @@ Use `--resume-batch <batch_id>` or `--resume-batch latest` to continue a batch f
 its saved prompt cursor; this checks that the original prompt file is unchanged. An interrupted active prompt is not replayed unless you pass
 `--retry-interrupted`, since its side effects may already have happened. See
 [`docs/AUTOMATION.md`](docs/AUTOMATION.md).
+
+The normal agent loop may run eligible independent local read-only tool calls
+from one model response concurrently, in batches of up to eight. This is
+separate from concurrent child agents (`parallel`); writes, shell/check,
+network, MCP and calls with before/after-tool hooks stay on the serial tool path.
+
+For changed work, the agent can run the detected `check` through the ordinary
+policy, approval and hook path. A failed automatic check gets one focused repair
+attempt and, if workspace changes, one recheck; `/verify` instead has its own
+three-check/eight-step limit. A `before_tool` hook runs before dispatch, so it
+can block a tool before the dispatch path applies permissions and any required
+approval; `after_tool` runs after dispatch. See [`docs/TOOLS.md`](docs/TOOLS.md)
+for details.
 
 ## Harness
 
@@ -416,7 +443,7 @@ dcode / dcode-daemon / TUI
         └── dcode-update     GitHub release self-update
 ```
 
-More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/TOOLS.md`](docs/TOOLS.md).
+More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/TOOLS.md`](docs/TOOLS.md) · [`docs/DAEMON.md`](docs/DAEMON.md) · [`docs/AUTOMATION.md`](docs/AUTOMATION.md) · [`docs/UPDATING.md`](docs/UPDATING.md) · [`docs/TELEMETRY.md`](docs/TELEMETRY.md) · [`docs/DOCTOR.md`](docs/DOCTOR.md) · [`changelog/CHANGELOG.md`](changelog/CHANGELOG.md) · [`docs/`](docs/)
 
 ## Roadmap
 

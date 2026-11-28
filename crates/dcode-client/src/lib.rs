@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::Duration;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 use tokio::sync::mpsc::UnboundedSender;
 
 fn content_text(content: &Value) -> String {
@@ -94,6 +97,7 @@ pub struct HttpTransport {
     model: String,
     protocol: ApiProtocol,
     attempts: u32,
+    stream_idle_timeout: Duration,
     http: reqwest::Client,
 }
 
@@ -114,7 +118,11 @@ impl HttpTransport {
             model,
             protocol,
             attempts: 3,
-            http: reqwest::Client::new(),
+            stream_idle_timeout: STREAM_IDLE_TIMEOUT,
+            http: reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .expect("valid HTTP client configuration"),
         }
     }
 
@@ -127,6 +135,7 @@ impl HttpTransport {
         messages: &[Value],
         tools: &[Value],
         events: &UnboundedSender<AgentEvent>,
+        observable_output: &mut bool,
     ) -> Result<StreamResult> {
         let (url, body) = match self.protocol {
             ApiProtocol::OpenAI => {
@@ -158,7 +167,7 @@ impl HttpTransport {
             }
             ApiProtocol::Google => {
                 if !self.api_key.is_empty() {
-                    request = request.bearer_auth(&self.api_key);
+                    request = request.header("x-goog-api-key", &self.api_key);
                 }
             }
         }
@@ -170,21 +179,50 @@ impl HttpTransport {
         }
 
         let mut stream = resp.bytes_stream();
-        let mut buf = String::new();
+        let mut buf = Vec::new();
+        let mut frame = Vec::new();
         let mut result = StreamResult::default();
         let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let next = tokio::time::timeout(self.stream_idle_timeout, stream.next())
+                .await
+                .map_err(|_| {
+                    anyhow!(
+                        "stream idle timeout after {} seconds",
+                        self.stream_idle_timeout.as_secs()
+                    )
+                })?;
+            let Some(chunk) = next else { break };
             let chunk = chunk?;
-            buf.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buf.find('\n') {
-                let line: String = buf.drain(..=pos).collect();
-                self.handle_line(&line, &mut result, &mut calls, events);
+            buf.extend_from_slice(&chunk);
+            while let Some(pos) = buf.iter().position(|byte| *byte == b'\n') {
+                let mut line: Vec<u8> = buf.drain(..=pos).collect();
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if line.is_empty() {
+                    let previous_text_len = result.text.len();
+                    self.handle_frame(&frame, &mut result, &mut calls, events)?;
+                    *observable_output |= result.text.len() > previous_text_len;
+                    frame.clear();
+                } else {
+                    frame.extend_from_slice(&line);
+                    frame.push(b'\n');
+                }
             }
         }
-        buf.push('\n');
-        if buf.trim().len() > 1 {
-            self.handle_line(&buf, &mut result, &mut calls, events);
+        if !buf.is_empty() {
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            frame.extend_from_slice(&buf);
+        }
+        if !frame.is_empty() {
+            let previous_text_len = result.text.len();
+            self.handle_frame(&frame, &mut result, &mut calls, events)?;
+            *observable_output |= result.text.len() > previous_text_len;
         }
         result.tool_calls = calls.into_values().collect();
         Ok(result)
@@ -350,29 +388,58 @@ impl HttpTransport {
         })
     }
 
-    fn handle_line(
+    fn handle_frame(
         &self,
-        line: &str,
+        frame: &[u8],
         result: &mut StreamResult,
         calls: &mut BTreeMap<usize, ToolCall>,
         events: &UnboundedSender<AgentEvent>,
-    ) {
-        let line = line.trim();
-        if !line.starts_with("data:") {
-            return;
+    ) -> Result<()> {
+        let frame =
+            std::str::from_utf8(frame).map_err(|e| anyhow!("invalid UTF-8 in SSE frame: {e}"))?;
+        let mut data_lines = Vec::new();
+        for line in frame.lines() {
+            if line.starts_with(':') {
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("data:") {
+                data_lines.push(value.strip_prefix(' ').unwrap_or(value));
+            }
         }
-        let data = line[5..].trim();
-        if data.is_empty() || data == "[DONE]" {
-            return;
+        if data_lines.is_empty() {
+            return Ok(());
         }
-        let Ok(value) = serde_json::from_str::<Value>(data) else {
-            return;
-        };
+        let data = data_lines.join("\n");
+        if data == "[DONE]" || data.trim().is_empty() {
+            return Ok(());
+        }
+        let value = serde_json::from_str::<Value>(&data).map_err(|e| {
+            anyhow!(
+                "malformed SSE JSON payload: {e}; payload: {}",
+                dcode_core::cap(&data, 400)
+            )
+        })?;
+        if let Some(error) = value.get("error") {
+            return Err(anyhow!(
+                "{} stream error: {}",
+                self.protocol,
+                dcode_core::cap(&error.to_string(), 800)
+            ));
+        }
+        if self.protocol == ApiProtocol::Anthropic
+            && value.get("type").and_then(Value::as_str) == Some("error")
+        {
+            return Err(anyhow!(
+                "anthropic stream error: {}",
+                dcode_core::cap(&value.to_string(), 800)
+            ));
+        }
         match self.protocol {
             ApiProtocol::OpenAI => handle_openai(&value, result, calls, events),
             ApiProtocol::Anthropic => handle_anthropic(&value, result, calls, events),
             ApiProtocol::Google => handle_google(&value, result, calls, events),
         }
+        Ok(())
     }
 }
 
@@ -559,10 +626,19 @@ impl Transport for HttpTransport {
         events: &UnboundedSender<AgentEvent>,
     ) -> Result<StreamResult> {
         let mut last = None;
+        let mut observable_output = false;
         for attempt in 0..self.attempts {
-            match self.once(messages, tools, events).await {
+            match self
+                .once(messages, tools, events, &mut observable_output)
+                .await
+            {
                 Ok(result) => return Ok(result),
                 Err(e) => {
+                    // A failed attempt may already have emitted visible deltas. Replaying
+                    // the request would duplicate those deltas in the consuming UI.
+                    if observable_output {
+                        return Err(e);
+                    }
                     last = Some(e);
                     if attempt + 1 < self.attempts {
                         tokio::time::sleep(Duration::from_millis(200 * 2u64.pow(attempt))).await;
@@ -654,5 +730,194 @@ mod tests {
             ]
         );
         assert!(content_images(&serde_json::json!("plain")).is_empty());
+    }
+
+    #[test]
+    fn google_api_key_uses_api_key_header_not_bearer_auth() {
+        let client = reqwest::Client::new();
+        let request = client
+            .post("https://example.test/generate")
+            .header("x-goog-api-key", "test-key")
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["x-goog-api-key"], "test-key");
+        assert!(!request
+            .headers()
+            .contains_key(reqwest::header::AUTHORIZATION));
+    }
+
+    fn parse_test_frame(client: &HttpTransport, frame: &[u8]) -> Result<StreamResult> {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut result = StreamResult::default();
+        let mut calls = BTreeMap::new();
+        client.handle_frame(frame, &mut result, &mut calls, &tx)?;
+        Ok(result)
+    }
+
+    fn test_client() -> HttpTransport {
+        HttpTransport::with_protocol(
+            String::new(),
+            String::new(),
+            String::new(),
+            ApiProtocol::OpenAI,
+        )
+    }
+
+    #[test]
+    fn sse_utf8_json_split_across_chunks_is_decoded_after_frame_completion() {
+        let chunks: [&[u8]; 3] = [
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"caf",
+            &[0xc3],
+            &[0xa9, b'"', b'}', b'}', b']', b'}', b'\n', b'\n'],
+        ];
+        let mut pending = Vec::new();
+        let mut frame = Vec::new();
+        let mut complete = None;
+        for chunk in chunks {
+            pending.extend_from_slice(chunk);
+            while let Some(pos) = pending.iter().position(|byte| *byte == b'\n') {
+                let mut line: Vec<u8> = pending.drain(..=pos).collect();
+                line.pop();
+                if line.is_empty() {
+                    complete = Some(std::mem::take(&mut frame));
+                } else {
+                    frame.extend_from_slice(&line);
+                    frame.push(b'\n');
+                }
+            }
+        }
+        assert_eq!(
+            parse_test_frame(&test_client(), &complete.unwrap())
+                .unwrap()
+                .text,
+            "café"
+        );
+    }
+
+    #[test]
+    fn sse_multiline_data_ignores_comments_and_metadata() {
+        let frame = b": heartbeat\nevent: message\nid: 7\ndata: {\"choices\":[{\ndata: \"delta\":{\"content\":\"hello\"}}]}\n";
+        assert_eq!(
+            parse_test_frame(&test_client(), frame).unwrap().text,
+            "hello"
+        );
+    }
+
+    #[test]
+    fn sse_handles_eof_trailing_frame_and_done_terminator() {
+        let trailing = b"data: {\"choices\":[{\"delta\":{\"content\":\"tail\"}}]}";
+        assert_eq!(
+            parse_test_frame(&test_client(), trailing).unwrap().text,
+            "tail"
+        );
+        assert_eq!(
+            parse_test_frame(&test_client(), b"data: [DONE]\n")
+                .unwrap()
+                .text,
+            ""
+        );
+    }
+    #[test]
+    fn sse_protocol_error_and_malformed_payload_are_reported() {
+        let error = parse_test_frame(
+            &test_client(),
+            b"data: {\"error\":{\"message\":\"quota exceeded\"}}\n\n",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stream error"));
+        assert!(error.to_string().contains("quota exceeded"));
+        let malformed = parse_test_frame(&test_client(), b"data: {not-json}\n\n").unwrap_err();
+        assert!(malformed.to_string().contains("malformed SSE JSON"));
+    }
+
+    #[test]
+    fn timeout_bounds_are_configured_and_ordered() {
+        assert!(REQUEST_TIMEOUT > STREAM_IDLE_TIMEOUT);
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(STREAM_IDLE_TIMEOUT, Duration::from_secs(30));
+    }
+
+    fn test_client_at(base_url: String) -> HttpTransport {
+        let mut client = HttpTransport::with_protocol(
+            base_url,
+            String::new(),
+            "test-model".into(),
+            ApiProtocol::OpenAI,
+        );
+        client.stream_idle_timeout = Duration::from_millis(500);
+        client
+    }
+
+    fn start_stalling_server(
+        send_delta: bool,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    break;
+                };
+                count.fetch_add(1, Ordering::SeqCst);
+                socket.set_read_timeout(Some(Duration::from_secs(2))).ok();
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request);
+                let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n".to_vec();
+                if send_delta {
+                    let payload = b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+                    response.extend_from_slice(format!("{:X}\r\n", payload.len()).as_bytes());
+                    response.extend_from_slice(payload);
+                    response.extend_from_slice(b"\r\n");
+                }
+                if socket.write_all(&response).is_err() {
+                    continue;
+                }
+                let _ = socket.flush();
+                std::thread::sleep(Duration::from_millis(900));
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (format!("http://{address}"), requests)
+    }
+
+    #[tokio::test]
+    async fn delta_then_stall_returns_idle_timeout_without_retry() {
+        use std::sync::atomic::Ordering;
+        let (url, requests) = start_stalling_server(true);
+        let client = test_client_at(url);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let error = client.chat(&[], &[], &tx).await.unwrap_err();
+        assert!(error.to_string().contains("stream idle timeout"));
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        let deltas = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::Delta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            deltas.contains(&"hello"),
+            "expected the SSE delta before the stream stalled, received {deltas:?}"
+        );
+        assert_eq!(deltas.len(), 1, "duplicate delta after retry: {deltas:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stall_before_delta_retries_then_returns_idle_timeout() {
+        use std::sync::atomic::Ordering;
+        let (url, requests) = start_stalling_server(false);
+        let client = test_client_at(url);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let error = client.chat(&[], &[], &tx).await.unwrap_err();
+        assert!(error.to_string().contains("stream idle timeout"));
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
     }
 }

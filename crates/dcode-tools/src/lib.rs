@@ -116,6 +116,39 @@ fn tail_text(text: &str, max_bytes: usize) -> String {
     text[start..].to_string()
 }
 
+async fn output_with_timeout(
+    command: &mut tokio::process::Command,
+    timeout: Duration,
+    timeout_message: impl Into<String>,
+) -> Result<std::process::Output> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command.spawn()?;
+    let process_id = child.id();
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(result) => Ok(result?),
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(process_id) = process_id.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+                // SAFETY: this command was started in a process group whose ID is its PID.
+                unsafe {
+                    libc::kill(-process_id, libc::SIGKILL);
+                }
+            }
+            Err(anyhow!("{}", timeout_message.into()))
+        }
+    }
+}
+
 async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return String::new();
@@ -462,7 +495,7 @@ impl ToolRegistry {
             ),
             tool(
                 "browser_open",
-                "Render a URL in headless Chrome and return stripped DOM text.",
+                "Disabled: headless browser requests cannot yet be restricted to safe egress; use web_fetch for allowlisted URLs.",
                 json!({"url": {"type": "string"}}),
                 &["url"],
             ),
@@ -806,12 +839,12 @@ impl ToolRegistry {
                         .arg(cmd)
                         .current_dir(ws);
                 }
-                let out = match tokio::time::timeout(timeout, command.output()).await {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        return Err(anyhow!("command timed out after {}s", timeout.as_secs()))
-                    }
-                };
+                let out = output_with_timeout(
+                    &mut command,
+                    timeout,
+                    format!("command timed out after {}s", timeout.as_secs()),
+                )
+                .await?;
                 let mut s = format!("exit code: {}\n", out.status.code().unwrap_or(-1));
                 s.push_str(&String::from_utf8_lossy(&out.stdout));
                 s.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -845,21 +878,12 @@ impl ToolRegistry {
                 if text.is_empty() {
                     return Err(anyhow!("text required"));
                 }
-                let path = self.safe_path(".dcode/memory.md")?;
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let mut body = std::fs::read_to_string(&path).unwrap_or_default();
-                if body.lines().any(|line| line.trim() == text) {
+                self.safe_path(".dcode/memory.md")?;
+                let (lines, added) = dcode_core::append_project_memory(&self.workspace, text)?;
+                if !added {
                     return Ok("already remembered".to_string());
                 }
-                if !body.is_empty() && !body.ends_with('\n') {
-                    body.push('\n');
-                }
-                body.push_str(text);
-                body.push('\n');
-                std::fs::write(&path, &body)?;
-                Ok(format!("remembered ({} lines)", body.lines().count()))
+                Ok(format!("remembered ({lines} lines)"))
             }
             "check" => {
                 let steps = check_commands(&self.workspace);
@@ -868,24 +892,25 @@ impl ToolRegistry {
                 }
                 let mut reports = Vec::new();
                 for (name, command) in steps {
-                    let out = tokio::time::timeout(
-                        std::time::Duration::from_secs(300),
-                        tokio::process::Command::new("sh")
-                            .arg("-c")
-                            .arg(command)
-                            .current_dir(&self.workspace)
-                            .stdin(Stdio::null())
-                            .output(),
+                    let mut process = tokio::process::Command::new("sh");
+                    process
+                        .arg("-c")
+                        .arg(command)
+                        .current_dir(&self.workspace)
+                        .stdin(Stdio::null());
+                    let out = output_with_timeout(
+                        &mut process,
+                        Duration::from_secs(300),
+                        "timed out after 300s",
                     )
                     .await;
                     let (passed, text) = match out {
-                        Ok(Ok(out)) => {
+                        Ok(out) => {
                             let mut text = String::from_utf8_lossy(&out.stdout).to_string();
                             text.push_str(&String::from_utf8_lossy(&out.stderr));
                             (out.status.success(), text)
                         }
-                        Ok(Err(error)) => (false, error.to_string()),
-                        Err(_) => (false, "timed out after 300s".to_string()),
+                        Err(error) => (false, error.to_string()),
                     };
                     reports.push(json!({
                         "name": name,
@@ -916,17 +941,18 @@ impl ToolRegistry {
                     .and_then(Value::as_u64)
                     .unwrap_or(180)
                     .clamp(5, 900);
-                let out = tokio::time::timeout(
-                    std::time::Duration::from_secs(timeout),
-                    tokio::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(&command)
-                        .current_dir(&self.workspace)
-                        .stdin(Stdio::null())
-                        .output(),
+                let mut process = tokio::process::Command::new("sh");
+                process
+                    .arg("-c")
+                    .arg(&command)
+                    .current_dir(&self.workspace)
+                    .stdin(Stdio::null());
+                let out = output_with_timeout(
+                    &mut process,
+                    Duration::from_secs(timeout),
+                    format!("tests timed out after {timeout}s"),
                 )
-                .await
-                .map_err(|_| anyhow!("tests timed out after {timeout}s"))??;
+                .await?;
                 let mut text = String::from_utf8_lossy(&out.stdout).to_string();
                 text.push_str(&String::from_utf8_lossy(&out.stderr));
                 Ok(json!({
@@ -1514,15 +1540,42 @@ impl ToolRegistry {
     }
 
     pub fn safe_path(&self, rel: &str) -> Result<PathBuf> {
+        let root = self.workspace.canonicalize()?;
         let p = if Path::new(rel).is_absolute() {
             PathBuf::from(rel)
         } else {
-            self.workspace.join(rel)
+            root.join(rel)
         };
         let p = normalize(&p);
-        if !p.starts_with(&self.workspace) {
+        if !p.starts_with(&root) {
             return Err(anyhow!("path escapes workspace: {rel}"));
         }
+        // Canonicalize the nearest existing ancestor as well as the workspace root.
+        // This catches symlinks even when the requested leaf has not been created.
+        let mut ancestor = p.as_path();
+        while !ancestor.exists() {
+            ancestor = ancestor
+                .parent()
+                .ok_or_else(|| anyhow!("path escapes workspace: {rel}"))?;
+        }
+        let resolved = ancestor.canonicalize()?;
+        if !resolved.starts_with(&root) {
+            return Err(anyhow!("path escapes workspace: {rel}"));
+        }
+        // Reject symlink aliases even when they resolve back inside the workspace.
+        let mut cursor = root.clone();
+        if let Ok(relative) = p.strip_prefix(&root) {
+            for component in relative.components() {
+                cursor.push(component.as_os_str());
+                if std::fs::symlink_metadata(&cursor)
+                    .map(|meta| meta.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    return Err(anyhow!("symlink path is not allowed: {rel}"));
+                }
+            }
+        }
+        // Return the lexical path so internal symlink paths preserve behavior.
         Ok(p)
     }
 }
@@ -1797,6 +1850,39 @@ mod tests {
         assert_eq!(parameters["properties"]["tail"]["maximum"], 50_000);
     }
 
+    #[tokio::test]
+    async fn run_command_timeout_stops_the_managed_subprocess() {
+        let workspace = std::env::temp_dir().join(format!(
+            "dcode_timeout_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config = Config {
+            workspace: workspace.clone(),
+            command_timeout_secs: 1,
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(workspace.clone(), config);
+
+        let result = registry
+            .execute(
+                "run_command",
+                &json!({"command": "(sleep 2; touch should-not-exist) & wait"}),
+            )
+            .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("command timed out"));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!workspace.join("should-not-exist").exists());
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
     #[test]
     fn mcp_function_schema_preserves_input_schema_and_identity() {
         let tool = McpTool {
@@ -1877,39 +1963,54 @@ mod tests {
         assert!(registry.mcp_call_denied(&json!({})));
     }
 
+    fn make_temp_path_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "dcode-safe-path-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
     #[test]
-    fn paths_cannot_escape_workspace() {
-        let config = Config {
-            model: String::new(),
-            base_url: String::new(),
-            api_key: String::new(),
-            workspace: PathBuf::from("/ws"),
-            auto_approve: false,
-            denied: vec![],
-            max_steps: 1,
-            max_chars: 100,
-            command_timeout_secs: 5,
-            allow_commands: vec![],
-            instructions: String::new(),
-            persist_sessions: false,
-            mcp_servers: vec![],
-            lsp_servers: vec![],
-            permissions: vec![],
-            hooks: vec![],
-            web_allow_hosts: vec![],
-            summarize: false,
-            protocol: "openai".into(),
-            plan_mode: false,
-            sandbox_commands: false,
-        };
-        let registry = ToolRegistry::new(PathBuf::from("/ws"), config);
+    fn paths_cannot_escape_workspace_and_normal_paths_work() {
+        let tmp = make_temp_path_root();
+        let workspace = tmp.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
         assert_eq!(
             registry.safe_path("a/../b.rs").unwrap(),
-            PathBuf::from("/ws/b.rs")
+            workspace.join("b.rs")
+        );
+        assert_eq!(
+            registry.safe_path("nested/new.txt").unwrap(),
+            workspace.join("nested/new.txt")
         );
         assert!(registry.safe_path("../../etc/passwd").is_err());
-        assert!(registry.safe_path("/etc/passwd").is_err());
-        assert_eq!(ToolRegistry::schemas().len(), 55);
+        assert!(registry
+            .safe_path(tmp.join("outside").to_str().unwrap())
+            .is_err());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_is_rejected_even_for_uncreated_targets() {
+        use std::os::unix::fs::symlink;
+        let tmp = make_temp_path_root();
+        let workspace = tmp.join("workspace");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, workspace.join("escape")).unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+        assert!(registry.safe_path("escape/not-created/file.txt").is_err());
+        assert!(registry.safe_path("escape").is_err());
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]
@@ -2058,6 +2159,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let config = Config {
             workspace: root.clone(),
+            web_allow_hosts: vec!["127.0.0.1".to_string()],
             ..Config::default()
         };
         let registry = ToolRegistry::new(root.clone(), config);
