@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.res.Configuration;
 import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -18,8 +19,14 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -40,6 +47,7 @@ import android.text.style.TypefaceSpan;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -93,12 +101,34 @@ public final class MainActivity extends Activity {
     private static final String UPDATE_PATH = "pending_update_path";
     private static final String PREF_PROJECT_TREE_URI = "project_tree_uri";
     private static final String PREF_PROJECT_TREE_NAME = "project_tree_name";
-    private static final int COLOR_BG = Color.rgb(11, 14, 18);
-    private static final int COLOR_SURFACE = Color.rgb(20, 25, 31);
-    private static final int COLOR_SURFACE_2 = Color.rgb(29, 35, 43);
-    private static final int COLOR_TEXT = Color.rgb(236, 239, 232);
-    private static final int COLOR_MUTED = Color.rgb(149, 160, 169);
-    private static final int COLOR_ACCENT = Color.rgb(182, 243, 106);
+    private int COLOR_BG = Color.rgb(11, 14, 18);
+    private int COLOR_SURFACE = Color.rgb(20, 25, 31);
+    private int COLOR_SURFACE_2 = Color.rgb(29, 35, 43);
+    private int COLOR_TEXT = Color.rgb(236, 239, 232);
+    private int COLOR_MUTED = Color.rgb(149, 160, 169);
+    private int COLOR_ACCENT = Color.rgb(182, 243, 106);
+    private int COLOR_ACCENT_ON = Color.rgb(11, 14, 18);
+    private int COLOR_ACCENT_CONTAINER = Color.rgb(37, 53, 27);
+    private boolean darkPalette = true;
+
+    private boolean keyboardVisible;
+    private static final class UiTokens {
+        static final int SCREEN_MARGIN = 16;
+        static final int SCREEN_MARGIN_LARGE = 20;
+        static final int LARGE_WIDTH_DP = 400;
+        static final int SPACE_4 = 4;
+        static final int SPACE_8 = 8;
+        static final int SPACE_12 = 12;
+        static final int SPACE_16 = 16;
+        static final int SPACE_20 = 20;
+        static final int RADIUS_SM = 14;
+        static final int RADIUS_MD = 20;
+        static final int RADIUS_LG = 28;
+        static final int RADIUS_XL = 36;
+        static final int RADIUS_CAPSULE = 999;
+        static final int TOUCH_TARGET = 48;
+        static final int DOCK_CLEARANCE = 88;
+    }
     private static final int MAX_IMAGE_ATTACHMENT_BYTES = 4_000_000;
     private static final int MAX_TEXT_ATTACHMENT_BYTES = 48 * 1024;
     private static final int MAX_IMPORT_ENTRIES = 10000;
@@ -113,6 +143,8 @@ public final class MainActivity extends Activity {
     private Object backCallback;
     private LinearLayout pageContent;
     private TextView[] navigationItems;
+    private LinearLayout[] navigationContainers;
+    private LineIconView[] navigationIcons;
     private LinearLayout messages;
     private LinearLayout emptyState;
     private TextView status;
@@ -168,9 +200,34 @@ public final class MainActivity extends Activity {
     private int voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
     private long voiceCallGeneration;
 
+    private void applyPalette() {
+        int nightMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        darkPalette = nightMode != Configuration.UI_MODE_NIGHT_NO;
+        if (darkPalette) {
+            COLOR_BG = Color.rgb(11, 14, 18);
+            COLOR_SURFACE = Color.rgb(20, 25, 31);
+            COLOR_SURFACE_2 = Color.rgb(29, 35, 43);
+            COLOR_TEXT = Color.rgb(236, 239, 232);
+            COLOR_MUTED = Color.rgb(160, 169, 177);
+            COLOR_ACCENT = Color.rgb(182, 243, 106);
+            COLOR_ACCENT_ON = COLOR_BG;
+            COLOR_ACCENT_CONTAINER = Color.rgb(37, 53, 27);
+        } else {
+            COLOR_BG = Color.rgb(245, 246, 242);
+            COLOR_SURFACE = Color.rgb(255, 255, 255);
+            COLOR_SURFACE_2 = Color.rgb(233, 237, 230);
+            COLOR_TEXT = Color.rgb(24, 31, 25);
+            COLOR_MUTED = Color.rgb(83, 94, 84);
+            COLOR_ACCENT = Color.rgb(78, 112, 37);
+            COLOR_ACCENT_ON = Color.WHITE;
+            COLOR_ACCENT_CONTAINER = Color.rgb(221, 234, 207);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        applyPalette();
         workspaceManager = new ProjectWorkspaceManager(this);
         Window window = getWindow();
         window.setStatusBarColor(Color.TRANSPARENT);
@@ -181,6 +238,9 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false);
         }
+        int systemBarFlags = darkPalette ? 0
+                : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        window.getDecorView().setSystemUiVisibility(systemBarFlags);
         workspace = new File(getFilesDir(), "workspace");
         File rollback = new File(getFilesDir(), "workspace-import-rollback");
         if (!workspace.exists() && rollback.isDirectory()) rollback.renameTo(workspace);
@@ -270,21 +330,25 @@ public final class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(COLOR_BG);
         root.setClipToPadding(false);
-        root.setPadding(dp(16), dp(8), dp(16), dp(8));
+        root.setPadding(dp(screenMargin()), dp(UiTokens.SPACE_8),
+                dp(screenMargin()), dp(UiTokens.DOCK_CLEARANCE));
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView menu = text("☰", 22, COLOR_TEXT, false);
-        menu.setGravity(Gravity.CENTER);
-        menu.setBackground(glassSurface(26));
+        FrameLayout menu = new FrameLayout(this);
+        menu.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_MD));
         menu.setContentDescription("Open Dcode menu");
+        menu.setFocusable(true);
+        LineIconView menuIcon = new LineIconView(this, "menu");
+        menuIcon.setTint(COLOR_TEXT);
+        menu.addView(menuIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         menu.setOnClickListener(v -> showSidebar());
-        header.addView(menu, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        header.addView(menu, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
         LinearLayout identity = new LinearLayout(this);
         identity.setOrientation(LinearLayout.VERTICAL);
         identity.setGravity(Gravity.CENTER_VERTICAL);
-        identity.setPadding(dp(14), 0, dp(8), 0);
-        TextView title = text("Dcode", 18, COLOR_TEXT, true);
+        identity.setPadding(dp(UiTokens.SPACE_12), 0, dp(UiTokens.SPACE_8), 0);
+        TextView title = text("Dcode", 20, COLOR_TEXT, true);
         identity.addView(title);
         projectLabel = text(projectName, 11, COLOR_MUTED, false);
         projectLabel.setSingleLine(true);
@@ -293,19 +357,22 @@ public final class MainActivity extends Activity {
         projectLabel.setOnClickListener(v -> navigateToPage("project"));
         identity.addView(projectLabel);
         header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView newChat = text("+", 27, COLOR_TEXT, false);
-        newChat.setGravity(Gravity.CENTER);
-        newChat.setBackground(glassSurface(26));
+        FrameLayout newChat = new FrameLayout(this);
+        newChat.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_MD));
         newChat.setContentDescription("Start a new chat");
+        newChat.setFocusable(true);
+        LineIconView composeIcon = new LineIconView(this, "compose");
+        composeIcon.setTint(COLOR_TEXT);
+        newChat.addView(composeIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         newChat.setOnClickListener(v -> {
             createSession();
             resetConversation();
             renderPage("chat");
         });
-        header.addView(newChat, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        header.addView(newChat, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        status = text("READY · PRIVATE WORKSPACE", 10, COLOR_ACCENT, true);
+        status = text("Ready · private workspace", 12, COLOR_ACCENT, true);
         status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setPadding(dp(4), dp(6), dp(4), dp(4));
@@ -317,7 +384,7 @@ public final class MainActivity extends Activity {
         messages = new LinearLayout(this);
         messages.setOrientation(LinearLayout.VERTICAL);
         messages.setGravity(Gravity.BOTTOM);
-        messages.setPadding(0, dp(6), 0, dp(10));
+        messages.setPadding(0, dp(UiTokens.SPACE_8), 0, dp(UiTokens.SPACE_12));
         emptyState = buildEmptyState();
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
@@ -327,7 +394,7 @@ public final class MainActivity extends Activity {
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.CENTER_VERTICAL);
         composer.setPadding(dp(6), dp(4), dp(6), dp(4));
-        composer.setBackground(glassSurface(28));
+        composer.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 20), UiTokens.RADIUS_LG));
         promptInput = new EditText(this);
         promptInput.setTextColor(COLOR_TEXT);
         promptInput.setHintTextColor(COLOR_MUTED);
@@ -350,17 +417,22 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
-        TextView attachButton = text("+", 28, COLOR_TEXT, false);
-        attachButton.setGravity(Gravity.CENTER);
+        FrameLayout attachButton = new FrameLayout(this);
+        attachButton.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
         attachButton.setContentDescription("Attach an image or text document");
-        attachButton.setBackgroundColor(Color.TRANSPARENT);
+        attachButton.setFocusable(true);
+        LineIconView attachIcon = new LineIconView(this, "attach");
+        attachIcon.setTint(COLOR_TEXT);
+        attachButton.addView(attachIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         attachButton.setOnClickListener(v -> showAttachmentOptions());
-        composer.addView(attachButton, new LinearLayout.LayoutParams(dp(46), dp(48)));
+        composer.addView(attachButton, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
         composer.addView(promptInput, new LinearLayout.LayoutParams(0, -2, 1));
 
-        sendButton = text("↑", 25, COLOR_BG, true);
+        sendButton = text("↑", 18, COLOR_ACCENT_ON, true);
         sendButton.setGravity(Gravity.CENTER);
-        sendButton.setBackground(round(COLOR_ACCENT, 26));
+        sendButton.setBackground(rippleRound(COLOR_ACCENT, withAlpha(COLOR_ACCENT_ON, 28), UiTokens.RADIUS_CAPSULE));
+        sendButton.setMinWidth(dp(UiTokens.TOUCH_TARGET));
+        sendButton.setMinHeight(dp(UiTokens.TOUCH_TARGET));
         sendButton.setContentDescription("Send message");
         sendButton.setOnClickListener(v -> sendPrompt());
         composer.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -370,12 +442,12 @@ public final class MainActivity extends Activity {
 
         callActionRow = new LinearLayout(this);
         callActionRow.setGravity(Gravity.CENTER_VERTICAL);
-        callActionRow.setPadding(0, dp(6), 0, 0);
-        voiceButton = actionButton("☎  Call Dcode · offline speech", COLOR_SURFACE_2, COLOR_TEXT);
+        callActionRow.setPadding(0, dp(UiTokens.SPACE_8), 0, 0);
+        voiceButton = actionButton("Call Dcode · on-device speech", COLOR_SURFACE_2, COLOR_TEXT);
         voiceButton.setGravity(Gravity.CENTER);
         voiceButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
         voiceButton.setOnClickListener(v -> startVoiceConversation());
-        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-1, dp(46)));
+        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-1, -2));
         root.addView(callActionRow, new LinearLayout.LayoutParams(-1, -2));
 
         appShell = new LinearLayout(this);
@@ -386,13 +458,16 @@ public final class MainActivity extends Activity {
         pageHost.addView(root, new FrameLayout.LayoutParams(-1, -1));
         appShell.addView(pageHost, new LinearLayout.LayoutParams(-1, 0, 1));
         bottomNavigation = createBottomNavigation();
-        appShell.addView(bottomNavigation, new LinearLayout.LayoutParams(-1, -2));
+        bottomNavigation.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> updateDockClearance());
+        FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        pageHost.addView(bottomNavigation, dockParams);
         appShell.setOnApplyWindowInsetsListener((view, insets) -> {
             int left = 0;
             int top = 0;
             int right = 0;
             int bottom = 0;
-            boolean keyboardVisible = false;
+            boolean imeVisible = false;
             if (Build.VERSION.SDK_INT >= 30) {
                 int safeTypes = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
                 android.graphics.Insets safe = insets.getInsets(safeTypes);
@@ -401,7 +476,7 @@ public final class MainActivity extends Activity {
                 top = safe.top;
                 right = safe.right;
                 bottom = Math.max(safe.bottom, ime.bottom);
-                keyboardVisible = insets.isVisible(WindowInsets.Type.ime());
+                imeVisible = insets.isVisible(WindowInsets.Type.ime());
             } else {
                 left = insets.getSystemWindowInsetLeft();
                 top = insets.getSystemWindowInsetTop();
@@ -409,14 +484,16 @@ public final class MainActivity extends Activity {
                 bottom = insets.getSystemWindowInsetBottom();
             }
             appShell.setPadding(left, top, right, bottom);
+            keyboardVisible = imeVisible;
             if (bottomNavigation != null && Build.VERSION.SDK_INT >= 30) {
-                bottomNavigation.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+                bottomNavigation.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
+            updateDockClearance();
             if (privacyNote != null && Build.VERSION.SDK_INT >= 30) {
-                privacyNote.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+                privacyNote.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
             if (callActionRow != null && Build.VERSION.SDK_INT >= 30) {
-                callActionRow.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+                callActionRow.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
             return insets;
         });
@@ -431,20 +508,22 @@ public final class MainActivity extends Activity {
         TextView heading = text("Start with", 13, COLOR_MUTED, true);
         heading.setPadding(dp(4), 0, 0, dp(8));
         suggestions.addView(heading, new LinearLayout.LayoutParams(-1, -2));
-        addStarterAction(suggestions, "✧", "Explore this project", "Explain this project and its main files.");
-        addStarterAction(suggestions, "＋", "Plan a feature", "Help me plan a useful feature for this project.");
-        addStarterAction(suggestions, "⌁", "Fix a bug", "Help me investigate and fix a bug in this project.");
+        addStarterAction(suggestions, "folder", "Explore this project", "Explain this project and its main files.");
+        addStarterAction(suggestions, "idea", "Plan a feature", "Help me plan a useful feature for this project.");
+        addStarterAction(suggestions, "bug", "Fix a bug", "Help me investigate and fix a bug in this project.");
         return suggestions;
     }
 
     private void addStarterAction(LinearLayout parent, String symbol, String title, String prompt) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(10), dp(3), dp(10), dp(3));
-        row.setBackground(round(COLOR_BG, 18));
+        row.setPadding(dp(UiTokens.SPACE_8), dp(UiTokens.SPACE_4),
+                dp(UiTokens.SPACE_8), dp(UiTokens.SPACE_4));
+        row.setBackground(rippleRound(COLOR_SURFACE, withAlpha(COLOR_TEXT, 20), UiTokens.RADIUS_MD));
         row.setContentDescription(title + ". Fill the composer with a suggested prompt.");
-        TextView icon = text(symbol, 21, COLOR_MUTED, true);
-        icon.setGravity(Gravity.CENTER);
+        row.setFocusable(true);
+        LineIconView icon = new LineIconView(this, symbol);
+        icon.setTint(COLOR_MUTED);
         row.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(44)));
         TextView label = text(title, 15, COLOR_TEXT, true);
         label.setPadding(dp(10), 0, dp(4), 0);
@@ -463,42 +542,67 @@ public final class MainActivity extends Activity {
 
     private LinearLayout createBottomNavigation() {
         LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER);
-        bar.setPadding(dp(18), dp(5), dp(18), dp(8));
+        bar.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+        bar.setPadding(dp(screenMargin()), 0, dp(screenMargin()), dp(UiTokens.SPACE_12));
         bar.setBackgroundColor(Color.TRANSPARENT);
         LinearLayout dock = new LinearLayout(this);
         dock.setGravity(Gravity.CENTER_VERTICAL);
-        dock.setPadding(dp(6), dp(5), dp(6), dp(5));
-        dock.setBackground(glassSurface(28));
-        dock.setElevation(dp(5));
+        dock.setPadding(dp(UiTokens.SPACE_4), dp(UiTokens.SPACE_4),
+                dp(UiTokens.SPACE_4), dp(UiTokens.SPACE_4));
+        dock.setBackground(glassSurface(UiTokens.RADIUS_CAPSULE));
+        dock.setElevation(dp(UiTokens.SPACE_8));
         bar.addView(dock, new LinearLayout.LayoutParams(-1, -2));
         String[] labels = {"Chat", "Project", "More"};
         String[] routes = {"chat", "project", "more"};
-        String[] icons = {"⌂", "▤", "•••"};
+        String[] icons = {"chat", "folder", "more"};
         navigationItems = new TextView[labels.length];
+        navigationContainers = new LinearLayout[labels.length];
+        navigationIcons = new LineIconView[labels.length];
         for (int i = 0; i < labels.length; i++) {
             final String route = routes[i];
-            TextView item = text(icons[i] + "\n" + labels[i], 10, COLOR_MUTED, true);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
-            item.setMinHeight(dp(54));
-            item.setPadding(dp(4), dp(4), dp(4), dp(4));
-            item.setContentDescription("Open " + labels[i] + " page");
-            item.setOnClickListener(v -> navigateToPage(route));
-            navigationItems[i] = item;
+            item.setMinimumHeight(dp(UiTokens.TOUCH_TARGET));
+            item.setPadding(dp(UiTokens.SPACE_4), dp(UiTokens.SPACE_4),
+                    dp(UiTokens.SPACE_4), dp(UiTokens.SPACE_4));
+            item.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
+            item.setFocusable(true);
+            LineIconView icon = new LineIconView(this, icons[i]);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            TextView label = text(labels[i], 12, COLOR_MUTED, false);
+            label.setGravity(Gravity.CENTER);
+            label.setIncludeFontPadding(true);
+            item.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(-1, -2);
+            labelParams.topMargin = dp(UiTokens.SPACE_4);
+            item.addView(label, labelParams);
+            item.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                navigateToPage(route);
+            });
+            navigationContainers[i] = item;
+            navigationIcons[i] = icon;
+            navigationItems[i] = label;
             dock.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
         }
         return bar;
     }
 
     private void updateNavigationSelection() {
-        if (navigationItems == null) return;
+        if (navigationItems == null || navigationContainers == null || navigationIcons == null) return;
         int selected = ("chat".equals(currentPage) || "attachments".equals(currentPage) || "voice".equals(currentPage))
                 ? 0 : "project".equals(currentPage) ? 1 : 2;
         for (int i = 0; i < navigationItems.length; i++) {
-            navigationItems[i].setTextColor(i == selected ? COLOR_ACCENT : COLOR_MUTED);
-            navigationItems[i].setBackground(i == selected
-                    ? round(Color.argb(44, 182, 243, 106), 18)
-                    : round(Color.TRANSPARENT, 18));
+            boolean active = i == selected;
+            navigationItems[i].setTextColor(active ? COLOR_ACCENT : COLOR_MUTED);
+            navigationContainers[i].setSelected(active);
+            navigationContainers[i].setContentDescription(navigationItems[i].getText()
+                    + (active ? ", selected tab" : " tab"));
+            navigationContainers[i].setBackground(rippleRound(
+                    active ? COLOR_ACCENT_CONTAINER : Color.TRANSPARENT,
+                    withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
+            navigationIcons[i].setTint(active ? COLOR_ACCENT : COLOR_MUTED);
         }
     }
 
@@ -533,11 +637,14 @@ public final class MainActivity extends Activity {
         }
         pageHost.removeAllViews();
         pageHost.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        pageHost.addView(bottomNavigation, dockParams);
         currentPage = page;
         updateNavigationSelection();
         if (bottomNavigation != null) {
             bottomNavigation.setVisibility("voice".equals(page) ? View.GONE : View.VISIBLE);
         }
+        updateDockClearance();
     }
 
     private LinearLayout createPageShell(String title) {
@@ -564,7 +671,8 @@ public final class MainActivity extends Activity {
         scroll.setClipToPadding(false);
         pageContent = new LinearLayout(this);
         pageContent.setOrientation(LinearLayout.VERTICAL);
-        pageContent.setPadding(dp(18), dp(12), dp(18), dp(20));
+        pageContent.setPadding(dp(screenMargin()), dp(UiTokens.SPACE_12),
+                dp(screenMargin()), dp(UiTokens.DOCK_CLEARANCE + UiTokens.SPACE_8));
         scroll.addView(pageContent, new ScrollView.LayoutParams(-1, -2));
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         return page;
@@ -583,7 +691,7 @@ public final class MainActivity extends Activity {
     private TextView addPageNote(LinearLayout content, String message) {
         TextView note = text(message, 13, COLOR_MUTED, false);
         note.setPadding(dp(16), dp(14), dp(16), dp(14));
-        note.setBackground(glassSurface(18));
+        note.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_MD));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(14);
         content.addView(note, params);
@@ -673,6 +781,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = createPageShell("Voice call");
         LinearLayout content = pageContent;
         content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(screenMargin()), dp(UiTokens.SPACE_12),
+                dp(screenMargin()), dp(UiTokens.SPACE_20));
 
         TextView avatar = text("D", 48, COLOR_ACCENT, true);
         avatar.setGravity(Gravity.CENTER);
@@ -834,12 +944,14 @@ public final class MainActivity extends Activity {
     }
 
     private TextView actionButton(String label, int background, int foreground) {
-        TextView view = text(label, 12, foreground, true);
+        TextView view = text(label, 14, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setMaxLines(2);
-        view.setPadding(dp(16), dp(10), dp(16), dp(10));
-        view.setMinHeight(dp(48));
-        view.setBackground(background == COLOR_SURFACE_2 ? glassSurface(16) : round(background, 16));
+        view.setMaxLines(4);
+        view.setPadding(dp(UiTokens.SPACE_16), dp(UiTokens.SPACE_12),
+                dp(UiTokens.SPACE_16), dp(UiTokens.SPACE_12));
+        view.setMinHeight(dp(UiTokens.TOUCH_TARGET));
+        view.setFocusable(true);
+        view.setBackground(rippleRound(background, withAlpha(foreground, 24), UiTokens.RADIUS_SM));
         return view;
     }
 
@@ -862,15 +974,157 @@ public final class MainActivity extends Activity {
     }
 
     private GradientDrawable glassSurface(int radiusDp) {
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(Color.argb(194, 29, 35, 43));
-        shape.setCornerRadius(dp(radiusDp));
-        shape.setStroke(dp(1), Color.argb(54, 236, 239, 232));
+        boolean highContrast = Settings.Secure.getInt(getContentResolver(),
+                "high_text_contrast_enabled", 0) == 1;
+        boolean solidFallback = Build.VERSION.SDK_INT < 31
+                || highContrast;
+        int fill = solidFallback
+                ? (darkPalette ? COLOR_SURFACE : COLOR_SURFACE_2)
+                : (darkPalette ? Color.argb(222, 20, 25, 31) : Color.argb(232, 255, 255, 255));
+        int rim = withAlpha(COLOR_TEXT, solidFallback ? 56 : (darkPalette ? 36 : 32));
+        GradientDrawable shape = round(fill, radiusDp);
+        shape.setStroke(dp(1), rim);
         return shape;
+    }
+
+    private android.graphics.drawable.Drawable rippleRound(int color, int rippleColor, int radiusDp) {
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), round(color, radiusDp), null);
+    }
+
+    private int withAlpha(int color, int alpha) {
+        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color));
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private int screenMargin() {
+        return getResources().getConfiguration().screenWidthDp >= UiTokens.LARGE_WIDTH_DP
+                ? UiTokens.SCREEN_MARGIN_LARGE : UiTokens.SCREEN_MARGIN;
+    }
+
+    private void updateDockClearance() {
+        int margin = dp(screenMargin());
+        boolean dockVisible = bottomNavigation != null && bottomNavigation.getVisibility() == View.VISIBLE;
+        int dockHeight = dockVisible ? bottomNavigation.getHeight() : 0;
+        int rootBottom = keyboardVisible ? dp(UiTokens.SPACE_8) : dp(UiTokens.DOCK_CLEARANCE);
+        if (!keyboardVisible && dockHeight > 0) rootBottom = Math.max(rootBottom, dockHeight + dp(UiTokens.SPACE_16));
+        if (root != null) {
+            root.setPadding(margin, dp(UiTokens.SPACE_8), margin, rootBottom);
+        }
+        if (pageContent != null) {
+            int pageBottom = keyboardVisible || "voice".equals(currentPage)
+                    ? dp(UiTokens.SPACE_20) : dp(UiTokens.DOCK_CLEARANCE + UiTokens.SPACE_8);
+            if (!keyboardVisible && dockHeight > 0) pageBottom = Math.max(pageBottom, dockHeight + dp(UiTokens.SPACE_16));
+            pageContent.setPadding(margin, dp(UiTokens.SPACE_12), margin, pageBottom);
+        }
+    }
+
+    private static final class LineIconView extends View {
+        private final String name;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int tint = Color.BLACK;
+
+        LineIconView(Context context, String name) {
+            super(context);
+            this.name = name;
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void setTint(int color) {
+            tint = color;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float scale = Math.min(getWidth(), getHeight()) / 24f;
+            if (scale <= 0f) return;
+            canvas.save();
+            canvas.translate((getWidth() - 24f * scale) / 2f, (getHeight() - 24f * scale) / 2f);
+            canvas.scale(scale, scale);
+            paint.setColor(tint);
+            paint.setStrokeWidth(1.8f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStyle(Paint.Style.STROKE);
+            switch (name) {
+                case "menu":
+                    canvas.drawLine(4, 6, 20, 6, paint);
+                    canvas.drawLine(4, 12, 20, 12, paint);
+                    canvas.drawLine(4, 18, 20, 18, paint);
+                    break;
+                case "chat": {
+                    canvas.drawRoundRect(new RectF(3, 4, 21, 18), 4, 4, paint);
+                    Path tail = new Path();
+                    tail.moveTo(8, 18);
+                    tail.lineTo(6, 21);
+                    tail.lineTo(12, 18);
+                    canvas.drawPath(tail, paint);
+                    break;
+                }
+                case "folder": {
+                    Path folder = new Path();
+                    folder.moveTo(3, 7);
+                    folder.lineTo(9, 7);
+                    folder.lineTo(11, 9);
+                    folder.lineTo(21, 9);
+                    folder.lineTo(20, 19);
+                    folder.lineTo(4, 19);
+                    folder.close();
+                    canvas.drawPath(folder, paint);
+                    break;
+                }
+                case "compose":
+                    canvas.drawRoundRect(new RectF(4, 4, 17, 20), 2, 2, paint);
+                    canvas.drawLine(8, 9, 13, 9, paint);
+                    canvas.drawLine(8, 13, 12, 13, paint);
+                    canvas.drawLine(12, 18, 20, 10, paint);
+                    canvas.drawLine(18, 8, 21, 11, paint);
+                    break;
+                case "attach": {
+                    Path clip = new Path();
+                    clip.moveTo(8, 12);
+                    clip.lineTo(14, 6);
+                    clip.cubicTo(16, 4, 20, 7, 18, 9);
+                    clip.lineTo(10, 17);
+                    clip.cubicTo(6, 21, 2, 16, 6, 12);
+                    clip.lineTo(13, 5);
+                    canvas.drawPath(clip, paint);
+                    break;
+                }
+                case "idea":
+                    canvas.drawCircle(12, 9, 5, paint);
+                    canvas.drawLine(9, 14, 9, 17, paint);
+                    canvas.drawLine(15, 14, 15, 17, paint);
+                    canvas.drawLine(9, 17, 15, 17, paint);
+                    canvas.drawLine(10, 20, 14, 20, paint);
+                    break;
+                case "bug":
+                    canvas.drawCircle(12, 6, 2.5f, paint);
+                    canvas.drawRoundRect(new RectF(8, 9, 16, 19), 4, 4, paint);
+                    canvas.drawLine(8, 11, 4, 9, paint);
+                    canvas.drawLine(16, 11, 20, 9, paint);
+                    canvas.drawLine(8, 15, 4, 15, paint);
+                    canvas.drawLine(16, 15, 20, 15, paint);
+                    canvas.drawLine(8, 18, 5, 20, paint);
+                    canvas.drawLine(16, 18, 19, 20, paint);
+                    break;
+                case "more":
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawCircle(5, 12, 1.6f, paint);
+                    canvas.drawCircle(12, 12, 1.6f, paint);
+                    canvas.drawCircle(19, 12, 1.6f, paint);
+                    break;
+                default:
+                    canvas.drawLine(5, 12, 19, 12, paint);
+                    canvas.drawLine(12, 5, 12, 19, paint);
+                    break;
+            }
+            canvas.restore();
+        }
     }
 
     private static final class FlowLayout extends ViewGroup {
@@ -1326,12 +1580,15 @@ public final class MainActivity extends Activity {
         LinearLayout bubble = new LinearLayout(this);
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
-        bubble.setBackground(glassSurface(18));
+        bubble.setBackground(round(user ? COLOR_SURFACE_2 : COLOR_SURFACE, UiTokens.RADIUS_MD));
         String displayContent = user ? stripImageMentions(content) : content;
         ArrayList<File> attachedImages = user ? findImageAttachments(content) : new ArrayList<>();
         if (displayContent.isEmpty() && !attachedImages.isEmpty()) displayContent = "Shared an image";
         if (!displayContent.isEmpty()) renderMarkdown(bubble, displayContent, user);
-        for (File image : attachedImages) addImageAttachmentPreview(bubble, image);
+        for (File image : attachedImages) {
+            if (displayContent.contains("](@attachments/" + image.getName() + ")")) continue;
+            addImageAttachmentPreview(bubble, image);
+        }
         if (bubble.getChildCount() == 0) addMarkdownText(bubble, "…", 14, COLOR_TEXT, false);
         message.addView(bubble, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams messageParams = new LinearLayout.LayoutParams(-1, -2);
@@ -1395,9 +1652,9 @@ public final class MainActivity extends Activity {
     private void addImageAttachmentPreview(LinearLayout container, File file) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(8), dp(7), dp(8), dp(8));
-        card.setBackground(glassSurface(14));
-        TextView caption = text("IMAGE · " + file.getName(), 10, COLOR_MUTED, true);
+        card.setPadding(0, dp(UiTokens.SPACE_4), 0, 0);
+        card.setBackgroundColor(Color.TRANSPARENT);
+        TextView caption = text("Image · " + file.getName(), 12, COLOR_MUTED, false);
         caption.setMaxLines(1);
         caption.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         caption.setPadding(dp(2), 0, dp(2), dp(6));
@@ -1408,8 +1665,9 @@ public final class MainActivity extends Activity {
             image.setImageBitmap(bitmap);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             image.setAdjustViewBounds(true);
+            image.setContentDescription("Attached image: " + file.getName());
             image.setMaxHeight(dp(260));
-            image.setBackground(round(COLOR_BG, 12));
+            image.setBackground(round(COLOR_BG, UiTokens.RADIUS_XL));
             image.setClipToOutline(true);
             card.addView(image, new LinearLayout.LayoutParams(-1, dp(230)));
         } else {
@@ -1511,7 +1769,35 @@ public final class MainActivity extends Activity {
 
     private void flushMarkdownParagraph(LinearLayout container, StringBuilder paragraph, boolean user) {
         if (paragraph.length() == 0) return;
-        addMarkdownText(container, paragraph.toString(), 14, COLOR_TEXT, false);
+        String value = paragraph.toString();
+        Matcher images = Pattern.compile("!\\[([^\\]]*)\\]\\(([^\\s)]+)\\)").matcher(value);
+        int cursor = 0;
+        boolean foundImage = false;
+        while (images.find()) {
+            foundImage = true;
+            if (images.start() > cursor) addMarkdownText(container, value.substring(cursor, images.start()), 14, COLOR_TEXT, false);
+            String alt = images.group(1).trim();
+            String source = images.group(2);
+            if (source.startsWith("@attachments/")) {
+                ArrayList<File> localImages = findImageAttachments(source);
+                if (!localImages.isEmpty()) {
+                    addImageAttachmentPreview(container, localImages.get(0));
+                } else {
+                    addMarkdownText(container, alt.isEmpty() ? "Image attachment unavailable." : alt, 14, COLOR_MUTED, false);
+                }
+            } else if (isSafeExternalUrl(source)) {
+                String label = alt.isEmpty() ? "Open image" : alt;
+                addMarkdownText(container, "Image: [" + label + "](" + source + ")", 14, COLOR_TEXT, false);
+            } else {
+                addMarkdownText(container, alt.isEmpty() ? "Unsupported image reference." : alt, 14, COLOR_MUTED, false);
+            }
+            cursor = images.end();
+        }
+        if (!foundImage) {
+            addMarkdownText(container, value, 14, COLOR_TEXT, false);
+        } else if (cursor < value.length()) {
+            addMarkdownText(container, value.substring(cursor), 14, COLOR_TEXT, false);
+        }
         paragraph.setLength(0);
     }
 
@@ -1569,7 +1855,7 @@ public final class MainActivity extends Activity {
             if (end > start) {
                 if (style == 0) {
                     formatted.setSpan(new TypefaceSpan("monospace"), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    formatted.setSpan(new BackgroundColorSpan(Color.argb(90, 182, 243, 106)), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    formatted.setSpan(new BackgroundColorSpan(withAlpha(COLOR_ACCENT, 42)), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
                 } else {
                     formatted.setSpan(new StyleSpan(style == 1 ? Typeface.BOLD : Typeface.ITALIC), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
@@ -1583,8 +1869,8 @@ public final class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(10), dp(8), dp(10), dp(8));
-        GradientDrawable background = round(Color.argb(226, 11, 14, 18), 15);
-        background.setStroke(dp(1), Color.argb(54, 236, 239, 232));
+        GradientDrawable background = round(COLOR_BG, UiTokens.RADIUS_SM);
+        background.setStroke(dp(1), withAlpha(COLOR_TEXT, 54));
         card.setBackground(background);
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -2050,8 +2336,47 @@ public final class MainActivity extends Activity {
         if (updateProgressDialog != null && updateProgressDialog.isShowing()) updateProgressDialog.dismiss();
     }
     private void installCachedApk(String path) {
-        PackageInstaller installer=getPackageManager().getPackageInstaller(); int id=-1;
-        try { File apk=new File(path); if(!apk.isFile())throw new Exception("Downloaded APK is missing."); PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL); params.setAppPackageName("com.dikaofcx.dcode"); id=installer.createSession(params); try(PackageInstaller.Session session=installer.openSession(id); InputStream in=new FileInputStream(apk); OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);session.fsync(out); Intent callback=new Intent(this,UpdateInstallReceiver.class).setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS); PendingIntent pi=PendingIntent.getBroadcast(this,0,callback,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_MUTABLE); session.commit(pi.getIntentSender());} runOnUiThread(()->{dismissUpdateProgress();updateOperationActive=false;}); } catch(Throwable e){if(id>=0)try{installer.abandonSession(id);}catch(Throwable ignored){} runOnUiThread(()->{dismissUpdateProgress();updateOperationActive=false;toast("Install preparation failed: "+e.getMessage());});}
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        int sessionId = -1;
+        try {
+            File apk = new File(path);
+            if (!apk.isFile()) throw new Exception("Downloaded APK is missing.");
+            PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                    PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName("com.dikaofcx.dcode");
+            sessionId = installer.createSession(params);
+            try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+                try (InputStream input = new FileInputStream(apk);
+                     OutputStream output = session.openWrite("base.apk", 0, apk.length())) {
+                    byte[] buffer = new byte[65536];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    session.fsync(output);
+                }
+                Intent callback = new Intent(this, UpdateInstallReceiver.class)
+                        .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS);
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(this, 0, callback,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                session.commit(pendingIntent.getIntentSender());
+            }
+            runOnUiThread(() -> {
+                dismissUpdateProgress();
+                updateOperationActive = false;
+            });
+        } catch (Throwable error) {
+            if (sessionId >= 0) {
+                try {
+                    installer.abandonSession(sessionId);
+                } catch (Throwable ignored) {
+                }
+            }
+            String detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            runOnUiThread(() -> {
+                dismissUpdateProgress();
+                updateOperationActive = false;
+                toast("Install preparation failed: " + detail);
+            });
+        }
     }
 
     private void showSettings() {

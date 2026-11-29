@@ -1,6 +1,6 @@
 # dcode for Android (beta preview)
 
-This is a standalone Android app shell around the Rust `dcode-sdk`, separate from the Termux CLI. The universal debug preview `0.4.0-beta.6` (version code 9) improves the separate Call Dcode flow with bounded recovery after missed speech, one response per transcript, and reliable mute/end cleanup while retaining beta.5 UI and features. Speech remains on-device only, with no cloud-voice fallback. It also retains richer Markdown/code/link/image chat rendering, staged streamed folder imports with storage checks, progress, and cancellation, explicit SAF sync, adaptive layouts, and the beta.3 startup fix.
+This is a standalone Android app shell around the Rust `dcode-sdk`, separate from the Termux CLI. The universal debug preview `0.4.0-beta.7` (version code 10) refreshes the native Java Views navigation, chat composer, color roles, and solid content surfaces; the floating dock is the only translucent layer. Markdown image syntax can render app-local attachments without fetching remote images automatically. The updater closes APK streams before committing its Android package-install session. Speech remains on-device only, with no cloud-voice fallback. It also retains bounded voice recovery, staged streamed folder imports with storage checks/progress/cancellation, explicit SAF sync, the beta.3 startup fix, and the previous feature set.
 
 ## Build a universal APK
 
@@ -16,19 +16,19 @@ cd android
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Version `0.4.0-beta.6` uses version code 9. It compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. It is debug-signed for review and sideloading, not signed with a production key.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Version `0.4.0-beta.7` uses version code 10. It compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. It is debug-signed for review and sideloading, not signed with a production key.
 
 Dcode accepts custom model API endpoints, which may be on a local network. Android 17 requires the `ACCESS_LOCAL_NETWORK` runtime permission when targeting API 37; this app does not yet have that permission flow, so it deliberately keeps `targetSdk` at 36 while compiling against API 37. See the [Android 17 SDK setup](https://developer.android.com/about/versions/17/setup-sdk) and [migration guidance](https://developer.android.com/about/versions/17/migration).
 
 ## Beta APK
 
-The `beta` branch stores the review APK at [`../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk). Its updater manifest is [`../artifacts/android/latest.json`](../artifacts/android/latest.json), and its standalone SHA-256 checksum is [`../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk.sha256`](../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk.sha256). The available static home-screen concept is an earlier illustration: [`../artifacts/android/dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png).
+The `beta` branch stores the review APK at [`../artifacts/android/dcode-0.4.0-beta.7-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.7-universal-debug.apk). Its updater manifest is [`../artifacts/android/latest.json`](../artifacts/android/latest.json), and its standalone SHA-256 checksum is [`../artifacts/android/dcode-0.4.0-beta.7-universal-debug.apk.sha256`](../artifacts/android/dcode-0.4.0-beta.7-universal-debug.apk.sha256). The static home-screen preview is [`../artifacts/android/dcode-0.4.0-beta.7-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.7-home-preview.png); it is a rendered mockup, not a device capture.
 
 The in-app beta updater checks `https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json`, downloads only a newer compatible version, verifies the declared APK size and SHA-256, and asks Android to show its package-installer flow. Installation is not silent and may require user confirmation.
 
 ### Required migration from the previous beta
 
-The old `0.3.0` beta has a different signing certificate, so export the project ZIP before uninstalling it and installing this APK; unexported app-private data may be lost. Beta.1 through beta.5 use the same debug certificate, and beta.6 keeps that signer with version code 9, allowing an in-place update from beta.5 without clearing app data. Keep that signing key when rebuilding; Android rejects updates signed with a different key.
+The old `0.3.0` beta has a different signing certificate, so export the project ZIP before uninstalling it and installing this APK; unexported app-private data may be lost. Beta.1 through beta.6 use the same debug certificate, and beta.7 keeps that signer with version code 10, allowing an in-place update from beta.6 without clearing app data. Keep that signing key when rebuilding; Android rejects updates signed with a different key.
 
 ## Use
 

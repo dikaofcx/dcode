@@ -11,7 +11,7 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.5` (version code 8) and updater manifest; debug-signed, not a production APK or GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.7` (version code 10) and updater manifest; debug-signed, not a production APK or GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` fast-forwards a clean source checkout and rebuilds; not yet verified on a device |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
@@ -43,7 +43,7 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.6-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk), version code 9. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It retains beta.5's UI and signer, so beta.5 installations can update in place. It is debug-signed, not production-signed or a GitHub Release asset. The static UI concept [`dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png) is an earlier illustration, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.7-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.7-universal-debug.apk), version code 10. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. Beta.7 keeps beta.6's debug signer, so beta.6 installations can update in place. The app refreshes native Views navigation, adaptive margins, solid content surfaces, and local Markdown-image previews; remote images are not fetched automatically. It is debug-signed, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.7-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.7-home-preview.png) is not a captured device screenshot.
 
 The app keeps its active workspace in private app storage. A folder selected
 through Android's Storage Access Framework is streamed file by file into a
@@ -69,10 +69,10 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.6 APK retains the beta.5 debug signer and raises the version code to 9,
-so beta.1 through beta.5 can update in place without clearing app data. The
+The beta.7 APK retains the beta.6 debug signer and raises the version code to 10,
+so beta.1 through beta.6 can update in place without clearing app data. The
 older `0.3.0` beta uses a different signer; export its workspace ZIP and
-uninstall that older app before installing beta.6, or its private app data may
+uninstall that older app before installing beta.7, or its private app data may
 be lost. This is still a locally debug-signed review build, not production
 signing; a later build that changes signer would require a fresh-install migration.
 

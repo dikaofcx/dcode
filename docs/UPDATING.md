@@ -50,12 +50,19 @@ the checkout has moved since the CLI was built, set `DCODE_SOURCE_DIR` to its
 path. The installer builds and installs `dcode` and `dcode-daemon` in the
 Termux prefix. It does not install an Android or Linux release binary.
 
-The first CLI that adds this source-update behavior cannot update itself; from
-the Dcode source checkout, run `git pull --ff-only` and then
-`./packaging/install.sh` once. Future updates can then use `dcode update`. A
-failed pull or build reports the error and does not claim that a new version was
-installed. This path is covered by unit tests but has not been verified on a
-physical Termux device.
+The first CLI that adds this source-update behavior cannot update itself. If an
+older installed binary prints `unsupported platform: aarch64-android`, bootstrap
+it once from the existing Dcode checkout:
+
+```bash
+cd /path/to/dcode
+git pull --ff-only
+./packaging/install.sh
+```
+
+Future updates can then use `dcode update`. A failed pull or build reports the
+error and does not claim that a new version was installed. This path is covered
+by unit tests but has not been verified on a physical Termux device.
 
 ## Install location and permissions
 
