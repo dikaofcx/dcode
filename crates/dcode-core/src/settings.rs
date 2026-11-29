@@ -322,20 +322,9 @@ pub fn ensure_user_config() -> Result<PathBuf> {
     let body = if legacy_user_config_path().exists() {
         std::fs::read(legacy_user_config_path())?
     } else {
-        br#"{
-  "model": "openai/gpt-4o-mini",
-  "default_provider": "openai",
-  "providers": {
-    "openai": {
-      "base_url": "https://api.openai.com/v1",
-      "api_key_env": "OPENAI_API_KEY",
-      "protocol": "openai",
-      "models": ["gpt-4o-mini"]
-    }
-  }
-}
-"#
-        .to_vec()
+        include_str!("../../../examples/dcode.json")
+            .as_bytes()
+            .to_vec()
     };
     file.write_all(&body)?;
     file.sync_all()?;
@@ -447,6 +436,14 @@ mod tests {
             config_directory_from(None, None, Some(Path::new("/home/test"))),
             Path::new("/home/test/.config/dcode")
         );
+    }
+
+    #[test]
+    fn bundled_dcode_json_example_matches_settings_schema() {
+        let settings: Settings =
+            serde_json::from_str(include_str!("../../../examples/dcode.json")).unwrap();
+        assert_eq!(settings.model.as_deref(), Some("openai/gpt-4o-mini"));
+        assert_eq!(settings.default_provider.as_deref(), Some("openai"));
     }
 
     #[test]
