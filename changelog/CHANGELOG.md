@@ -14,6 +14,8 @@
 - Made the updater require an exact downloaded binary version match instead of accepting a version substring.
 - Made Unix release checksum generation compatible with macOS, and sourced notes for newly created releases from the exact version's changelog section; the six-target release workflow remains unverified end-to-end.
 - Added a repository-tracked `examples/dcode.json` starter config used by `dcode init`, with clearer README guidance for config path overrides, project settings, and environment-based API keys.
+- Extended `read_file` with optional numbered line ranges so the agent can inspect focused sections of a workspace file.
+- Extended `git_diff` with bounded unified output and staged or unstaged scope, while retaining the default unstaged summary.
 
 ## 0.2.18
 
