@@ -11,8 +11,8 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI builds and assembles four ABIs; no emulator or device execution | Beta APK `0.4.0-beta.2` and updater manifest are committed on `beta`; debug-signed, not a production APK or GitHub Release asset |
-| Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` gives source-rebuild guidance |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.4` (version code 7) and updater manifest; debug-signed, not a production APK or GitHub Release asset |
+| Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` fast-forwards a clean source checkout and rebuilds; not yet verified on a device |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
 workflow targets Linux, macOS and Windows x86_64/ARM64; check [GitHub
@@ -43,24 +43,28 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.2-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk), version code 5. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It is debug-signed, not production-signed or a GitHub Release asset.
+The beta APK is [`dcode-0.4.0-beta.4-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk), version code 7. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It is debug-signed, not production-signed or a GitHub Release asset. A static UI illustration is available as [`dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png); it is not a device screenshot.
 
-The app keeps its workspace in private app storage and supports project ZIP
-import/export; it does not directly access arbitrary folders selected through
-Android's Storage Access Framework. Settings expose `openai`, `anthropic`, and
-`google` protocol choices with an HTTPS API endpoint; an optional vision model
-can process image attachments. On-device speech recognition is available only
-when the device provides Android's recognizer (API 31+). The app does not bundle
+The app keeps its active workspace in private app storage. A folder selected
+through Android's Storage Access Framework is imported into that working copy;
+its read/write grant is restored after restart when Android retains permission.
+Edits are sent back only through an explicit sync, which checks for outside edits
+and stops on conflicts. Project ZIP import/export is also supported. Settings
+expose `openai`, `anthropic`, and `google` protocol choices with an HTTPS API
+endpoint; an optional vision model can process image attachments. On-device
+speech recognition is available only when the device provides Android's
+recognizer (API 31+). The app does not bundle
 Git, language servers, compilers, test runners, MCP servers, or a general Linux
 environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The `0.4.0-beta.2` signer differs from the previous `0.3.0` beta signer. Before
+The `0.4.0-beta.4` signer differs from the previous `0.3.0` beta signer. Before
 moving from the old APK, export the workspace ZIP, uninstall the old app, then
-install the new APK; unexported app-private data may be lost. No persistent
-production signing key is configured for this debug workflow, so a later beta
-build may use another signer and require the same fresh-install migration again.
+install the new APK; unexported app-private data may be lost. Beta.1 through
+beta.4 share the same debug signer, so version code 7 can update those builds in place.
+No persistent production signing key is configured for this debug workflow, so a
+later beta build may use another signer and require the same fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android
@@ -70,9 +74,9 @@ operation; no public tunnel was started. The APK has not been run on a physical
 Android device or emulator. API 37 compilation and CI assembly do not establish
 complete Android 17 runtime compatibility.
 
-The app preview is separate from Termux. The source installer below still builds
-the CLI inside Termux; it is not the APK build, and `dcode update` does not
-update the Android app.
+The app preview is separate from Termux. The source installer below builds the
+CLI inside Termux, not the APK. `dcode update` updates only that CLI checkout and
+does not update the Android app.
 
 ## Source installers
 

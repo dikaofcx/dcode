@@ -1,10 +1,10 @@
 {
   "app_id": "com.dikaofcx.dcode",
   "channel": "beta",
-  "version_name": "0.4.0-beta.2",
-  "version_code": 5,
+  "version_name": "0.4.0-beta.4",
+  "version_code": 7,
   "min_sdk": 26,
-  "apk_url": "https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk",
-  "sha256": "f18684d07010feec1c65a823c1415e09c7848a3a1e9b8cf6447a71eb8658e0e9",
-  "size_bytes": 43942573
+  "apk_url": "https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk",
+  "sha256": "38e4911a62464ae02f099d9129f8f479e3fea617f6420a67a270da3c241031d7",
+  "size_bytes": 43959758
 }

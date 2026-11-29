@@ -1,6 +1,6 @@
 # dcode for Android (beta preview)
 
-This is a standalone Android app shell around the Rust `dcode-sdk`, separate from the Termux CLI. Universal debug APK `0.4.0-beta.2` (version code 5) is published on the `beta` branch for review; it is not a production release.
+This is a standalone Android app shell around the Rust `dcode-sdk`, separate from the Termux CLI. The universal debug preview `0.4.0-beta.4` (version code 7) adds a compact, rounded Chat/Project/More interface, explicit SAF folder import/sync, an animated updater-progress dialog, and adaptive layouts for display width, density, font scale, keyboard, and system insets. It retains the beta.3 startup fix.
 
 ## Build a universal APK
 
@@ -16,23 +16,23 @@ cd android
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Version `0.4.0-beta.2` has version code 5, compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. It is debug-signed for review and sideloading, not signed with a production key.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Version `0.4.0-beta.4` uses version code 7. It compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. It is debug-signed for review and sideloading, not signed with a production key.
 
 Dcode accepts custom model API endpoints, which may be on a local network. Android 17 requires the `ACCESS_LOCAL_NETWORK` runtime permission when targeting API 37; this app does not yet have that permission flow, so it deliberately keeps `targetSdk` at 36 while compiling against API 37. See the [Android 17 SDK setup](https://developer.android.com/about/versions/17/setup-sdk) and [migration guidance](https://developer.android.com/about/versions/17/migration).
 
 ## Beta APK
 
-The `beta` branch stores the review APK at [`../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk). Its updater manifest is [`../artifacts/android/latest.json`](../artifacts/android/latest.json), and the standalone SHA-256 checksum is [`../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk.sha256`](../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk.sha256).
+The `beta` branch stores the review APK at [`../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk). Its updater manifest is [`../artifacts/android/latest.json`](../artifacts/android/latest.json), and the standalone SHA-256 checksum is [`../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk.sha256`](../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk.sha256). A static home-screen preview is [`../artifacts/android/dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png).
 
 The in-app beta updater checks `https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json`, downloads only a newer compatible version, verifies the declared APK size and SHA-256, and asks Android to show its package-installer flow. Installation is not silent and may require user confirmation.
 
 ### Required migration from the previous beta
 
-The old `0.3.0` beta has a different signing certificate, so Android cannot install this build over it. First export the project workspace as a ZIP, uninstall the old app, and then install `0.4.0-beta.2`. Uninstalling deletes app-private data; any project or other local data that was not exported may be lost. The published `0.4.0-beta.1` APK uses the same debug certificate, and version code 5 allows the updater to offer this `.2` build from `.1`. Later debug builds may use another signer and require the same fresh-install migration.
+The old `0.3.0` beta has a different signing certificate, so export the project ZIP before uninstalling it and installing this APK; unexported app-private data may be lost. Beta.1, beta.2, beta.3, and beta.4 use the same debug certificate, and version code 7 allows an in-place update from those builds without clearing app data. Keep that signing key when rebuilding; Android rejects updates signed with a different key.
 
 ## Use
 
-Open **Settings** to configure a model, HTTPS API base URL, API key, and protocol (`openai`, `anthropic`, or `google`). The key is encrypted with Android Keystore and stored in app-private preferences. Import a project as a ZIP; dcode works in the app's private workspace. Export the edited workspace as a ZIP when you want to move it elsewhere. Import replaces the current workspace only after explicit confirmation. ZIP imports are limited to 10,000 entries and 256 MiB unpacked.
+Open **Settings** to configure a model, HTTPS API base URL, API key, and protocol (`openai`, `anthropic`, or `google`). The key is encrypted with Android Keystore and stored in app-private preferences. In **Project**, choose a folder through Android's Storage Access Framework; Dcode imports it into the app-private Rust working copy and restores the read/write URI grant after restart when Android retains it. Edits are written back only when you explicitly sync. Sync checks for external edits and stops on conflicts; it does not delete files from the selected folder. ZIP import/export is also available, and replacing the working copy requires confirmation. ZIP imports are limited to 10,000 entries and 256 MiB unpacked.
 
 Images up to 4 MiB can be analyzed by a vision-capable primary model or an optional vision adapter configured for the same endpoint, protocol, and API key. Selected content is sent only when you submit a prompt. On-device speech recognition is available only when the device provides Android's on-device recognizer (API 31+); it starts only after you tap **Listen**. Prompts and relevant project content are sent to the configured model endpoint. The app does not bundle a provider key.
 
@@ -42,6 +42,6 @@ Actions that need dcode approval ask in the app and are approved once at a time.
 
 - The APK is a beta/debug build, not a production-signed APK or a GitHub Release asset. No physical Android device or emulator runtime test has been performed; an API 37 build does not by itself prove Android 17 device compatibility.
 - The Android server/tunnel flow was traced from the `MainActivity` menu through `DcodeBridge` and Rust JNI into the Rust server implementation. A host-side loopback test exercises the local health route (200), an unauthenticated protected route (401), and running/stopped status. It does not test Android UI/JNI behavior or a public tunnel provider, and no public tunnel was started.
-- The app uses an app-private workspace and ZIP import/export; it does not directly edit arbitrary folders selected through Android's Storage Access Framework.
+- A selected SAF folder is imported into a private working copy; it is not edited live. Changes are sent back only through explicit sync, while ZIP import/export remains available.
 - Android does not include the general developer toolchain expected by desktop dcode. Git, language servers, MCP servers, compilers, test runners, and many shell utilities are not bundled; commands that depend on them may fail. The app does not claim feature parity with Termux.
-- This app build does not create a CLI Android release binary. The Termux source installation remains separate, and `dcode update` updates the CLI rather than this Android app.
+- The in-app progress dialog covers the Android beta APK check/download/verification; Android still owns the final install confirmation. This app build does not create a CLI Android release binary. The Termux source installation remains separate, and `dcode update` updates the CLI rather than this Android app.

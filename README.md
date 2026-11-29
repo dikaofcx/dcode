@@ -66,7 +66,7 @@ Thirteen listed workspace member crates plus the root `dcode` package, two binar
 - `dcode-daemon` — headless JSONL server for editors and scripts
 - `dcode-telemetry` — local-only session usage summary
 - `dcode-doctor` — environment and integration diagnostics
-- `dcode-update` — GitHub release self-update with SHA-256 verification
+- `dcode-update` — GitHub release self-update with SHA-256 verification, plus a guarded Termux source rebuild
 - `dcode-index` — incremental workspace text index for search
 
 ## Features
@@ -145,18 +145,28 @@ from 1 to 64) before running the installer. This setting is only applied on
 Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
 a mock build and do not establish that a real-device Termux build succeeds.
 
+After installing a CLI version that includes the source updater, Termux can use
+`dcode update` to fast-forward the clean Dcode checkout configured for that
+binary and rebuild with `packaging/install.sh`. The updater checks the GitHub
+origin, clean working tree, and branch upstream, and never selects a Linux
+release binary for Android. For the first update to a CLI that predates this
+route, update the checkout once with `git pull --ff-only` and rerun
+`./packaging/install.sh`. See [UPDATING.md](docs/UPDATING.md) for details. This
+updates the Termux CLI, not the Android app.
+
 ### Android app (universal beta preview)
 
-The standalone universal debug APK `0.4.0-beta.2` (version code 5) is committed
-on the `beta` branch at
-[`artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk)
+The standalone universal debug APK `0.4.0-beta.4` (version code 7) is available at
+[`artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk)
 for review only; it is not a production build or GitHub Release asset. It
 compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
-`armeabi-v7a`, `x86_64`, and `x86`. The app is separate from the Termux CLI and
-uses an app-private workspace with ZIP import/export. It supports HTTPS model
-endpoints, does not bundle Git, language servers, compilers, MCP servers or other
-developer tools, and encrypts the API key with Android Keystore. No physical
-Android device or emulator runtime test has been performed. See
+`armeabi-v7a`, `x86_64`, and `x86`. The app is separate from the Termux CLI. A
+SAF-selected folder is imported into a private Rust working copy; changes are
+written back only through explicit sync, and ZIP import/export is also available.
+It supports HTTPS model endpoints, does not bundle Git, language servers,
+compilers, MCP servers or other developer tools, and encrypts the API key with
+Android Keystore. No physical Android device or emulator runtime test has been
+performed. See
 [`android/README.md`](android/README.md) for the checksum, build instructions,
 migration warning, and limitations.
 

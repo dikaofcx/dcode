@@ -88,6 +88,10 @@ public final class LocalVoiceChat implements AutoCloseable {
 
     /** Starts one explicit recognition turn using the device-local recognizer. */
     public void listenOnce() {
+        if (Build.VERSION.SDK_INT < 31) {
+            listener.onStatus("On-device speech recognition requires Android 12 or later.");
+            return;
+        }
         if (!isOfflineRecognitionAvailable(activity)) {
             listener.onStatus("On-device speech recognition is unavailable on this device.");
             return;

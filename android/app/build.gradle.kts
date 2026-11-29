@@ -45,8 +45,8 @@ android {
         applicationId = "com.dikaofcx.dcode"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0-beta.2"
+        versionCode = 7
+        versionName = "0.4.0-beta.4"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         }

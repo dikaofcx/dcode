@@ -56,18 +56,40 @@ pub fn target_triple() -> Result<&'static str> {
     target_triple_for(std::env::consts::ARCH, std::env::consts::OS)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateMethod {
+    ReleaseAsset(&'static str),
+    AndroidSource,
+}
+
+fn update_method_for(arch: &str, os: &str) -> Result<UpdateMethod> {
+    let method = match (arch, os) {
+        ("x86_64", "linux") => UpdateMethod::ReleaseAsset("x86_64-unknown-linux-gnu"),
+        ("aarch64", "linux") => UpdateMethod::ReleaseAsset("aarch64-unknown-linux-gnu"),
+        ("x86_64", "macos") => UpdateMethod::ReleaseAsset("x86_64-apple-darwin"),
+        ("aarch64", "macos") => UpdateMethod::ReleaseAsset("aarch64-apple-darwin"),
+        ("x86_64", "windows") => UpdateMethod::ReleaseAsset("x86_64-pc-windows-msvc"),
+        ("aarch64", "windows") => UpdateMethod::ReleaseAsset("aarch64-pc-windows-msvc"),
+        (_, "android") => UpdateMethod::AndroidSource,
+        (arch, os) => return Err(anyhow!("unsupported platform: {arch}-{os}")),
+    };
+    Ok(method)
+}
+
+/// True when this executable must be rebuilt from the Android/Termux source checkout.
+pub fn uses_android_source_update() -> bool {
+    matches!(
+        update_method_for(std::env::consts::ARCH, std::env::consts::OS),
+        Ok(UpdateMethod::AndroidSource)
+    )
+}
+
 fn target_triple_for(arch: &str, os: &str) -> Result<&'static str> {
-    match (arch, os) {
-        ("x86_64", "linux") => Ok("x86_64-unknown-linux-gnu"),
-        ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
-        ("x86_64", "macos") => Ok("x86_64-apple-darwin"),
-        ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
-        ("x86_64", "windows") => Ok("x86_64-pc-windows-msvc"),
-        ("aarch64", "windows") => Ok("aarch64-pc-windows-msvc"),
-        (_, "android") => Err(anyhow!(
-            "Termux/Android platform detected; `dcode update` cannot install an Android release binary. Update from the source checkout with `git pull --ff-only` followed by `./packaging/install.sh` (or use the same source-build procedure you used to install dcode). No Android release asset is claimed or selected."
+    match update_method_for(arch, os)? {
+        UpdateMethod::ReleaseAsset(triple) => Ok(triple),
+        UpdateMethod::AndroidSource => Err(anyhow!(
+            "Android/Termux uses the source-rebuild update route; no Android or Linux release asset is selected. Run `dcode update` from a clean Dcode source checkout, or update once with `git pull --ff-only` followed by `./packaging/install.sh`."
         )),
-        (arch, os) => Err(anyhow!("unsupported platform: {arch}-{os}")),
     }
 }
 
@@ -602,7 +624,143 @@ where
     Ok(())
 }
 
+fn source_checkout_root() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("DCODE_SOURCE_DIR") {
+        if !path.is_empty() {
+            return Ok(PathBuf::from(path));
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow!("could not locate the source checkout used to build this Dcode CLI"))
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .context("run git for the Termux source update")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(anyhow!("git {} failed: {}", args.join(" "), stderr));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn remote_matches_repo(remote: &str, repo: &str) -> bool {
+    let repo = repo.trim_matches('/');
+    [
+        format!("https://github.com/{repo}"),
+        format!("https://github.com/{repo}.git"),
+        format!("git@github.com:{repo}"),
+        format!("git@github.com:{repo}.git"),
+        format!("ssh://git@github.com/{repo}"),
+        format!("ssh://git@github.com/{repo}.git"),
+    ]
+    .iter()
+    .any(|expected| remote.trim_end_matches('/').eq_ignore_ascii_case(expected))
+}
+
+/// Fast-forward and rebuild a Termux install from its verified source checkout.
+/// No Android or Linux release binary is downloaded or installed on this route.
+pub fn install_from_source_checkout(repo: &str) -> Result<InstallReport> {
+    let root = source_checkout_root()
+        .context("Termux/Android uses a source rebuild; set DCODE_SOURCE_DIR to the checkout if it moved")?
+        .canonicalize()
+        .context("Dcode source checkout is unavailable; from the checkout run `git pull --ff-only` then `./packaging/install.sh`")?;
+    if !root.join("packaging/install.sh").is_file() {
+        return Err(anyhow!(
+            "Dcode source checkout is missing packaging/install.sh; update once from a checkout with `git pull --ff-only` and `./packaging/install.sh`"
+        ));
+    }
+    let git_root = run_git(&root, &["rev-parse", "--show-toplevel"])
+        .context("Termux source update requires a Git checkout")?;
+    if Path::new(&git_root).canonicalize().ok().as_deref() != Some(root.as_path()) {
+        return Err(anyhow!(
+            "the selected Dcode source directory is not the Git repository root"
+        ));
+    }
+    let remote = run_git(&root, &["remote", "get-url", "origin"])
+        .context("Dcode source checkout has no origin remote")?;
+    if !remote_matches_repo(&remote, repo) {
+        return Err(anyhow!(
+            "refusing to update a source checkout whose origin is not https://github.com/{repo}"
+        ));
+    }
+    let changes = run_git(
+        &root,
+        &["status", "--porcelain", "--untracked-files=normal"],
+    )?;
+    if !changes.is_empty() {
+        return Err(anyhow!(
+            "Dcode source checkout has local or untracked changes; commit or move them before `dcode update` so the source rebuild does not overwrite your work"
+        ));
+    }
+    let upstream = run_git(
+        &root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .context(
+        "Dcode source branch has no upstream; configure its intended upstream before updating",
+    )?;
+    if upstream.is_empty() {
+        return Err(anyhow!(
+            "Dcode source branch has no upstream; configure its intended upstream before updating"
+        ));
+    }
+
+    let current_exe = std::env::current_exe().context("locate installed Dcode executable")?;
+    let pull = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["pull", "--ff-only"])
+        .status()
+        .context("fast-forward the Dcode source checkout")?;
+    if !pull.success() {
+        return Err(anyhow!(
+            "git pull --ff-only did not complete; no source rebuild was installed"
+        ));
+    }
+    let install = Command::new("bash")
+        .arg("packaging/install.sh")
+        .current_dir(&root)
+        .status()
+        .context("run the supported Termux source installer")?;
+    if !install.success() {
+        return Err(anyhow!("source rebuild or installation failed; rerun `./packaging/install.sh` from the Dcode checkout after resolving the reported build error"));
+    }
+    let installed = Command::new(&current_exe)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|output| !output.is_empty())
+        .unwrap_or_else(|| "source rebuild completed".to_string());
+    let daemon = current_exe
+        .parent()
+        .map(|parent| parent.join(binary_name("dcode-daemon")))
+        .filter(|path| path.is_file())
+        .map(|path| path.display().to_string());
+    Ok(InstallReport {
+        current: current_version().to_string(),
+        installed,
+        binary: current_exe.display().to_string(),
+        daemon,
+    })
+}
+
 pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<InstallReport> {
+    if uses_android_source_update() {
+        if tag.is_some() {
+            return Err(anyhow!("Termux source updates follow the checkout's configured branch; select a source branch/tag manually before running `dcode update`"));
+        }
+        return install_from_source_checkout(repo);
+    }
     let triple = target_triple()?;
     let release = fetch_release(repo, tag).await?;
     if !force && !is_newer(&release.tag_name, current_version()) {
@@ -697,15 +855,47 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn android_target_points_source_installs_to_source_rebuild_without_claiming_binary_support() {
+    fn android_target_selects_source_rebuild_and_never_selects_linux_release_asset() {
+        assert!(matches!(
+            update_method_for("aarch64", "android"),
+            Ok(UpdateMethod::AndroidSource)
+        ));
         let error = target_triple_for("aarch64", "android")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("Termux/Android platform"));
+        assert!(error.contains("source-rebuild update route"));
         assert!(error.contains("./packaging/install.sh"));
-        assert!(error.contains("No Android release asset is claimed or selected"));
-        assert!(target_triple_for("arm", "android").is_err());
+        assert!(error.contains("no Android or Linux release asset is selected"));
+        assert!(!error.contains("aarch64-unknown-linux-gnu"));
+        assert!(matches!(
+            update_method_for("arm", "android"),
+            Ok(UpdateMethod::AndroidSource)
+        ));
+        assert!(matches!(
+            update_method_for("aarch64", "linux"),
+            Ok(UpdateMethod::ReleaseAsset("aarch64-unknown-linux-gnu"))
+        ));
         assert!(target_triple_for("aarch64", "linux").is_ok());
+    }
+
+    #[test]
+    fn source_update_accepts_only_the_expected_github_origin() {
+        assert!(remote_matches_repo(
+            "https://github.com/dikaofcx/dcode.git",
+            DEFAULT_REPO
+        ));
+        assert!(remote_matches_repo(
+            "git@github.com:dikaofcx/dcode.git",
+            DEFAULT_REPO
+        ));
+        assert!(!remote_matches_repo(
+            "https://example.com/dikaofcx/dcode.git",
+            DEFAULT_REPO
+        ));
+        assert!(!remote_matches_repo(
+            "https://github.com/someone-else/dcode.git",
+            DEFAULT_REPO
+        ));
     }
 
     #[test]

@@ -10,6 +10,7 @@ import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import android.app.AlertDialog;
+import android.animation.ObjectAnimator;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -17,11 +18,16 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.AttributeSet;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.database.Cursor;
@@ -31,7 +37,9 @@ import android.content.Context;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -63,6 +71,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_ATTACHMENT_TEXT = 107;
     private static final String UPDATE_MANIFEST = "pending_update_manifest";
     private static final String UPDATE_PATH = "pending_update_path";
+    private static final String PREF_PROJECT_TREE_URI = "project_tree_uri";
+    private static final String PREF_PROJECT_TREE_NAME = "project_tree_name";
     private static final int COLOR_BG = Color.rgb(11, 14, 18);
     private static final int COLOR_SURFACE = Color.rgb(20, 25, 31);
     private static final int COLOR_SURFACE_2 = Color.rgb(29, 35, 43);
@@ -76,11 +86,17 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "dcode-settings";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private LinearLayout appShell;
     private LinearLayout root;
+    private FrameLayout pageHost;
+    private LinearLayout bottomNavigation;
+    private LinearLayout pageContent;
+    private TextView[] navigationItems;
     private LinearLayout messages;
-    private TextView emptyState;
+    private LinearLayout emptyState;
     private TextView status;
     private TextView projectLabel;
+    private TextView privacyNote;
     private EditText promptInput;
     private TextView sendButton;
     private TextView voiceButton;
@@ -90,7 +106,26 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean projectOperation;
     private Uri projectTree;
-    private final ProjectWorkspaceManager workspaceManager = new ProjectWorkspaceManager(this);
+    private Uri pendingProjectTree;
+    private int pendingProjectTreeFlags;
+    private Uri pendingProjectZip;
+    private String projectRestoreMessage = "";
+    private TextView projectPageStatus;
+    private TextView serverResult;
+    private EditText serverPasswordInput;
+    private EditText serverPortInput;
+    private AlertDialog updateProgressDialog;
+    private TextView updateProgressSubtitle;
+    private TextView updateProgressDots;
+    private ProgressBar updateProgressBar;
+    private ObjectAnimator updateDotsAnimator;
+    private final Handler updateProgressHandler = new Handler(Looper.getMainLooper());
+    private Runnable updateProgressPoller;
+    private boolean updateOperationActive;
+    private String currentPage = "chat";
+    private String previousPage = "chat";
+    // Activity's base Context is not attached during field initialization.
+    private ProjectWorkspaceManager workspaceManager;
     private LocalVoiceChat localVoiceChat;
     private AlertDialog voiceDialog;
     private TextView voiceStatus;
@@ -100,6 +135,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        workspaceManager = new ProjectWorkspaceManager(this);
         Window window = getWindow();
         window.setStatusBarColor(COLOR_BG);
         window.setNavigationBarColor(COLOR_BG);
@@ -114,103 +150,136 @@ public final class MainActivity extends Activity {
         if (!workspace.exists() && rollback.isDirectory()) rollback.renameTo(workspace);
         else if (workspace.exists() && rollback.exists()) deleteRecursively(rollback);
         if (!workspace.exists()) workspace.mkdirs();
+        restoreProjectTree();
         buildUi();
         createSession();
     }
 
+    @Override
+    public void onBackPressed() {
+        if (!"chat".equals(currentPage)) {
+            if ("voice".equals(currentPage)) finishVoiceConversation();
+            navigateBack();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    private void restoreProjectTree() {
+        android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+        String saved = preferences.getString(PREF_PROJECT_TREE_URI, "");
+        if (saved == null || saved.isEmpty()) return;
+        Uri restored = Uri.parse(saved);
+        if (workspaceManager.hasReadWriteTreePermission(restored)) {
+            projectTree = restored;
+            projectName = preferences.getString(PREF_PROJECT_TREE_NAME, "");
+            if (projectName == null || projectName.isEmpty()) {
+                projectName = "Folder · " + folderDisplayName(restored);
+            }
+        } else {
+            projectTree = null;
+            projectRestoreMessage = "Android no longer grants access to the previously connected folder. Choose it again to reconnect; the app's local working copy is preserved.";
+            preferences.edit().remove(PREF_PROJECT_TREE_URI).remove(PREF_PROJECT_TREE_NAME).apply();
+        }
+    }
+
+    private String folderDisplayName(Uri tree) {
+        if (tree == null) return "selected folder";
+        try {
+            String documentId = android.provider.DocumentsContract.getTreeDocumentId(tree);
+            Uri document = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, documentId);
+            try (Cursor cursor = getContentResolver().query(document,
+                    new String[]{android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    String label = cursor.getString(0);
+                    if (label != null && !label.trim().isEmpty()) return label;
+                }
+            }
+            if (documentId != null && !documentId.isEmpty()) {
+                int separator = documentId.lastIndexOf('/');
+                String tail = separator >= 0 ? documentId.substring(separator + 1) : documentId;
+                int colon = tail.lastIndexOf(':');
+                if (colon >= 0) tail = tail.substring(colon + 1);
+                if (!tail.isEmpty()) return tail;
+            }
+        } catch (Exception ignored) {
+        }
+        return "selected folder";
+    }
+
     private void buildUi() {
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(COLOR_BG);
-        root.setPadding(dp(18), dp(8), dp(18), dp(10));
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int left = 0;
-            int top = 0;
-            int right = 0;
-            int bottom = 0;
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                left = bars.left;
-                top = bars.top;
-                right = bars.right;
-                bottom = bars.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
-            }
-            root.setPadding(dp(18) + left, dp(8) + top, dp(18) + right, dp(10) + bottom);
-            return insets;
-        });
+        root.setClipToPadding(false);
+        root.setPadding(dp(16), dp(8), dp(16), dp(8));
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView mark = actionButton("D", COLOR_ACCENT, COLOR_BG);
-        mark.setTextSize(22);
-        mark.setOnClickListener(v -> showSidebar());
-        mark.setGravity(Gravity.CENTER);
-        mark.setBackground(round(COLOR_ACCENT, 24));
-        header.addView(mark, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView menu = text("☰", 22, COLOR_TEXT, false);
+        menu.setGravity(Gravity.CENTER);
+        menu.setBackground(round(COLOR_SURFACE_2, 26));
+        menu.setContentDescription("Open Dcode menu");
+        menu.setOnClickListener(v -> showSidebar());
+        header.addView(menu, new LinearLayout.LayoutParams(dp(46), dp(46)));
         LinearLayout identity = new LinearLayout(this);
         identity.setOrientation(LinearLayout.VERTICAL);
-        identity.setPadding(dp(12), 0, 0, 0);
-        TextView title = text("dcode", 20, COLOR_TEXT, true);
-        TextView subtitle = text("RUST CODING AGENT", 10, COLOR_MUTED, true);
+        identity.setGravity(Gravity.CENTER_VERTICAL);
+        identity.setPadding(dp(14), 0, dp(8), 0);
+        TextView title = text("Dcode", 18, COLOR_TEXT, true);
         identity.addView(title);
-        identity.addView(subtitle);
+        projectLabel = text(projectName, 11, COLOR_MUTED, false);
+        projectLabel.setSingleLine(true);
+        projectLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        projectLabel.setContentDescription("Open project page. " + projectName);
+        projectLabel.setOnClickListener(v -> navigateToPage("project"));
+        identity.addView(projectLabel);
         header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
-        status = text("READY", 10, COLOR_ACCENT, true);
-        status.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        header.addView(status);
-        root.addView(header, new LinearLayout.LayoutParams(-1, dp(54)));
+        TextView newChat = text("+", 27, COLOR_TEXT, false);
+        newChat.setGravity(Gravity.CENTER);
+        newChat.setBackground(round(COLOR_SURFACE_2, 26));
+        newChat.setContentDescription("Start a new chat");
+        newChat.setOnClickListener(v -> {
+            createSession();
+            resetConversation();
+            renderPage("chat");
+        });
+        header.addView(newChat, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView intro = text("Ask anything. Get clear, practical help — coding is optional.", 13, COLOR_MUTED, false);
-        intro.setPadding(0, dp(8), 0, dp(12));
-        root.addView(intro);
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        TextView projectButton = actionButton("PROJECT", COLOR_SURFACE_2, COLOR_TEXT);
-        projectButton.setOnClickListener(v -> chooseProjectTree());
-        TextView settingsButton = actionButton("SETTINGS", COLOR_SURFACE_2, COLOR_TEXT);
-        settingsButton.setOnClickListener(v -> showSettings());
-        TextView exportButton = actionButton("EXPORT ZIP", COLOR_SURFACE_2, COLOR_TEXT);
-        exportButton.setOnClickListener(v -> chooseExportLocation());
-        actions.addView(projectButton, new LinearLayout.LayoutParams(0, dp(48), 1));
-        actions.addView(settingsButton, spacedButtonParams());
-        actions.addView(exportButton, spacedButtonParams());
-        root.addView(actions);
-
-        projectLabel = text(projectName, 11, COLOR_ACCENT, true);
-        projectLabel.setPadding(dp(2), dp(10), dp(2), dp(8));
-        root.addView(projectLabel);
+        status = text("READY · PRIVATE WORKSPACE", 10, COLOR_ACCENT, true);
+        status.setMaxLines(1);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        status.setPadding(dp(4), dp(6), dp(4), dp(4));
+        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         messages = new LinearLayout(this);
         messages.setOrientation(LinearLayout.VERTICAL);
-        messages.setPadding(0, dp(6), 0, dp(12));
-        emptyState = text("Start with a task like:\n\n• Explain this project\n• Find and fix a bug\n• Add a feature\n\nImport a project ZIP above, or start with an empty workspace. Your files stay in this app until you export them.", 15, COLOR_MUTED, false);
-        emptyState.setPadding(dp(16), dp(18), dp(16), dp(18));
-        emptyState.setBackground(round(COLOR_SURFACE, 18));
+        messages.setGravity(Gravity.BOTTOM);
+        messages.setPadding(0, dp(6), 0, dp(10));
+        emptyState = buildEmptyState();
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));
-        scroll.addView(messages);
+        scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout composer = new LinearLayout(this);
-        composer.setGravity(Gravity.BOTTOM | Gravity.CENTER_VERTICAL);
-        composer.setPadding(dp(10), dp(8), dp(8), dp(8));
-        composer.setBackground(round(COLOR_SURFACE, 18));
+        composer.setOrientation(LinearLayout.HORIZONTAL);
+        composer.setGravity(Gravity.CENTER_VERTICAL);
+        composer.setPadding(dp(6), dp(4), dp(6), dp(4));
+        composer.setBackground(round(COLOR_SURFACE_2, 28));
         promptInput = new EditText(this);
         promptInput.setTextColor(COLOR_TEXT);
         promptInput.setHintTextColor(COLOR_MUTED);
-        promptInput.setHint("Ask a question or describe what you need…");
-        promptInput.setTextSize(15);
-        promptInput.setPadding(dp(8), dp(8), dp(8), dp(8));
+        promptInput.setHint("Ask Dcode…");
+        promptInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        promptInput.setPadding(dp(10), dp(10), dp(6), dp(10));
+        promptInput.setMinHeight(dp(48));
         promptInput.setBackgroundColor(Color.TRANSPARENT);
-        promptInput.setGravity(Gravity.TOP | Gravity.START);
+        promptInput.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         promptInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         promptInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         promptInput.setMaxLines(5);
@@ -224,58 +293,429 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
-        TextView attachButton = text("+", 27, COLOR_TEXT, false);
+        TextView attachButton = text("+", 28, COLOR_TEXT, false);
         attachButton.setGravity(Gravity.CENTER);
         attachButton.setContentDescription("Attach an image or text document");
-        attachButton.setBackground(round(COLOR_SURFACE_2, 24));
+        attachButton.setBackgroundColor(Color.TRANSPARENT);
         attachButton.setOnClickListener(v -> showAttachmentOptions());
-        LinearLayout.LayoutParams attachParams = new LinearLayout.LayoutParams(dp(48), dp(48));
-        attachParams.rightMargin = dp(7);
-        composer.addView(attachButton, attachParams);
-
-        voiceButton = text("\u260e", 23, COLOR_BG, true);
-        voiceButton.setGravity(Gravity.CENTER);
-        voiceButton.setContentDescription("Start local voice conversation");
-        voiceButton.setBackground(round(COLOR_ACCENT, 24));
-        voiceButton.setOnClickListener(v -> startVoiceConversation());
-        LinearLayout.LayoutParams voiceParams = new LinearLayout.LayoutParams(dp(48), dp(48));
-        voiceParams.rightMargin = dp(7);
-        composer.addView(voiceButton, voiceParams);
+        composer.addView(attachButton, new LinearLayout.LayoutParams(dp(46), dp(48)));
         composer.addView(promptInput, new LinearLayout.LayoutParams(0, -2, 1));
-        sendButton = text("SEND", 12, COLOR_BG, true);
+
+        voiceButton = text("", 16, COLOR_TEXT, false);
+        voiceButton.setGravity(Gravity.CENTER);
+        voiceButton.setBackgroundColor(Color.TRANSPARENT);
+        android.graphics.drawable.Drawable microphone = getDrawable(R.drawable.ic_mic);
+        if (microphone != null) {
+            microphone = microphone.mutate();
+            microphone.setTint(COLOR_TEXT);
+            voiceButton.setCompoundDrawables(null, microphone, null, null);
+        }
+        voiceButton.setContentDescription("Start local voice conversation");
+        voiceButton.setOnClickListener(v -> startVoiceConversation());
+        composer.addView(voiceButton, new LinearLayout.LayoutParams(dp(46), dp(48)));
+
+        sendButton = text("↑", 25, COLOR_BG, true);
         sendButton.setGravity(Gravity.CENTER);
-        sendButton.setBackground(round(COLOR_ACCENT, 14));
+        sendButton.setBackground(round(COLOR_ACCENT, 26));
+        sendButton.setContentDescription("Send message");
         sendButton.setOnClickListener(v -> sendPrompt());
-        composer.addView(sendButton, new LinearLayout.LayoutParams(dp(68), dp(48)));
+        composer.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout.LayoutParams composerParams = new LinearLayout.LayoutParams(-1, -2);
-        composerParams.topMargin = dp(10);
+        composerParams.topMargin = dp(8);
         root.addView(composer, composerParams);
 
-        TextView privacy = text("API requests use your configured endpoint. Approval is required for sensitive actions.", 10, COLOR_MUTED, false);
-        privacy.setGravity(Gravity.CENTER);
-        privacy.setPadding(dp(4), dp(8), dp(4), 0);
-        root.addView(privacy);
-        setContentView(root);
-        root.requestApplyInsets();
+        appShell = new LinearLayout(this);
+        appShell.setOrientation(LinearLayout.VERTICAL);
+        appShell.setBackgroundColor(COLOR_BG);
+        appShell.setClipToPadding(false);
+        pageHost = new FrameLayout(this);
+        pageHost.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        appShell.addView(pageHost, new LinearLayout.LayoutParams(-1, 0, 1));
+        bottomNavigation = createBottomNavigation();
+        appShell.addView(bottomNavigation, new LinearLayout.LayoutParams(-1, -2));
+        appShell.setOnApplyWindowInsetsListener((view, insets) -> {
+            int left = 0;
+            int top = 0;
+            int right = 0;
+            int bottom = 0;
+            boolean keyboardVisible = false;
+            if (Build.VERSION.SDK_INT >= 30) {
+                int safeTypes = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
+                android.graphics.Insets safe = insets.getInsets(safeTypes);
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = safe.left;
+                top = safe.top;
+                right = safe.right;
+                bottom = Math.max(safe.bottom, ime.bottom);
+                keyboardVisible = insets.isVisible(WindowInsets.Type.ime());
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            appShell.setPadding(left, top, right, bottom);
+            if (bottomNavigation != null && Build.VERSION.SDK_INT >= 30) {
+                bottomNavigation.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+            }
+            if (privacyNote != null && Build.VERSION.SDK_INT >= 30) {
+                privacyNote.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+            }
+            return insets;
+        });
+        setContentView(appShell);
+        appShell.requestApplyInsets();
+        updateNavigationSelection();
     }
 
-    private LinearLayout.LayoutParams spacedButtonParams() {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
-        params.leftMargin = dp(7);
-        return params;
+    private LinearLayout buildEmptyState() {
+        LinearLayout suggestions = new LinearLayout(this);
+        suggestions.setOrientation(LinearLayout.VERTICAL);
+        TextView heading = text("Start with", 13, COLOR_MUTED, true);
+        heading.setPadding(dp(4), 0, 0, dp(8));
+        suggestions.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        addStarterAction(suggestions, "✧", "Explore this project", "Explain this project and its main files.");
+        addStarterAction(suggestions, "＋", "Plan a feature", "Help me plan a useful feature for this project.");
+        addStarterAction(suggestions, "⌁", "Fix a bug", "Help me investigate and fix a bug in this project.");
+        return suggestions;
+    }
+
+    private void addStarterAction(LinearLayout parent, String symbol, String title, String prompt) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(3), dp(10), dp(3));
+        row.setBackground(round(COLOR_BG, 18));
+        row.setContentDescription(title + ". Fill the composer with a suggested prompt.");
+        TextView icon = text(symbol, 21, COLOR_MUTED, true);
+        icon.setGravity(Gravity.CENTER);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(42), dp(44)));
+        TextView label = text(title, 15, COLOR_TEXT, true);
+        label.setPadding(dp(10), 0, dp(4), 0);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setOnClickListener(v -> {
+            promptInput.setText(prompt);
+            promptInput.setSelection(promptInput.length());
+            promptInput.requestFocus();
+            InputMethodManager input = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            input.showSoftInput(promptInput, InputMethodManager.SHOW_IMPLICIT);
+        });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(3);
+        parent.addView(row, params);
+    }
+
+    private LinearLayout createBottomNavigation() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        bar.setBackgroundColor(COLOR_SURFACE);
+        String[] labels = {"Chat", "Project", "More"};
+        String[] routes = {"chat", "project", "more"};
+        navigationItems = new TextView[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            final String route = routes[i];
+            TextView item = text(labels[i], 12, COLOR_MUTED, true);
+            item.setGravity(Gravity.CENTER);
+            item.setMinHeight(dp(48));
+            item.setPadding(dp(8), dp(8), dp(8), dp(8));
+            item.setContentDescription("Open " + labels[i] + " page");
+            item.setOnClickListener(v -> navigateToPage(route));
+            navigationItems[i] = item;
+            bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        return bar;
+    }
+
+    private void updateNavigationSelection() {
+        if (navigationItems == null) return;
+        int selected = ("chat".equals(currentPage) || "attachments".equals(currentPage) || "voice".equals(currentPage))
+                ? 0 : "project".equals(currentPage) ? 1 : 2;
+        for (int i = 0; i < navigationItems.length; i++) {
+            navigationItems[i].setTextColor(i == selected ? COLOR_ACCENT : COLOR_MUTED);
+            navigationItems[i].setBackground(round(i == selected ? COLOR_SURFACE_2 : COLOR_SURFACE, 16));
+        }
+    }
+
+    private void navigateToPage(String page) {
+        if (!page.equals(currentPage)) previousPage = currentPage;
+        if (promptInput != null && promptInput.hasFocus()) {
+            InputMethodManager input = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            input.hideSoftInputFromWindow(promptInput.getWindowToken(), 0);
+        }
+        renderPage(page);
+    }
+
+    private void navigateBack() {
+        String target = previousPage;
+        previousPage = "chat";
+        renderPage(target == null || target.equals(currentPage) ? "chat" : target);
+    }
+
+    private void renderPage(String page) {
+        if (pageHost == null) return;
+        View screen;
+        switch (page) {
+            case "project": screen = buildProjectPage(); break;
+            case "more": screen = buildMorePage(); break;
+            case "settings": screen = buildSettingsPage(); break;
+            case "sessions": screen = buildSessionsPage(); break;
+            case "server": screen = buildServerPage(); break;
+            case "attachments": screen = buildAttachmentPage(); break;
+            case "voice": screen = buildVoicePage(); break;
+            default: page = "chat"; screen = root; break;
+        }
+        pageHost.removeAllViews();
+        pageHost.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        currentPage = page;
+        updateNavigationSelection();
+    }
+
+    private LinearLayout createPageShell(String title) {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(COLOR_BG);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(8), dp(4), dp(16), dp(4));
+        TextView back = text("‹", 32, COLOR_ACCENT, false);
+        back.setGravity(Gravity.CENTER);
+        back.setMinWidth(dp(48));
+        back.setMinHeight(dp(48));
+        back.setContentDescription("Back");
+        back.setOnClickListener(v -> navigateBack());
+        header.addView(back, new LinearLayout.LayoutParams(-2, -2));
+        TextView heading = text(title, 21, COLOR_TEXT, true);
+        heading.setPadding(dp(8), 0, 0, 0);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        pageContent = new LinearLayout(this);
+        pageContent.setOrientation(LinearLayout.VERTICAL);
+        pageContent.setPadding(dp(18), dp(12), dp(18), dp(20));
+        scroll.addView(pageContent, new ScrollView.LayoutParams(-1, -2));
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        return page;
+    }
+
+    private TextView addPageButton(LinearLayout content, String label, Runnable action) {
+        TextView button = actionButton(label, COLOR_SURFACE_2, COLOR_TEXT);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(10);
+        content.addView(button, params);
+        if (action != null) button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private TextView addPageNote(LinearLayout content, String message) {
+        TextView note = text(message, 13, COLOR_MUTED, false);
+        note.setPadding(dp(16), dp(14), dp(16), dp(14));
+        note.setBackground(round(COLOR_SURFACE, 18));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(14);
+        content.addView(note, params);
+        return note;
+    }
+
+    private LinearLayout buildProjectPage() {
+        LinearLayout page = createPageShell("Project");
+        LinearLayout content = pageContent;
+        TextView name = text(projectName, 19, COLOR_TEXT, true);
+        name.setPadding(dp(2), dp(4), dp(2), dp(8));
+        name.setMaxLines(3);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        content.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        boolean linked = projectTree != null;
+        String rootDescription = "Rust engine working directory:\n" + workspace.getAbsolutePath()
+                + "\n\nThe engine edits this app-private working copy. A selected Android folder is imported here, then explicit sync writes changed/new files back through Android's document provider.";
+        addPageNote(content, rootDescription);
+        if (!projectRestoreMessage.isEmpty()) addPageNote(content, projectRestoreMessage);
+        projectPageStatus = text(pendingProjectTree != null || pendingProjectZip != null
+                ? "Selection pending. Confirm below to make it active."
+                : linked ? "Folder connected · this working copy is the active Rust project." : "No external folder connected · this app workspace is active.",
+                12, COLOR_ACCENT, true);
+        projectPageStatus.setPadding(dp(2), dp(6), dp(2), dp(12));
+        content.addView(projectPageStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        if (pendingProjectTree != null) {
+            String pendingName = folderDisplayName(pendingProjectTree);
+            addPageNote(content, "Selected folder: " + pendingName + "\nImporting it replaces the active working copy. Unsynced edits in the current copy may be lost.");
+            addPageButton(content, "Import & use this folder", this::activatePendingProjectTree);
+            addPageButton(content, "Cancel folder selection", () -> {
+                pendingProjectTree = null;
+                pendingProjectTreeFlags = 0;
+                renderPage("project");
+            });
+        }
+        if (pendingProjectZip != null) {
+            addPageNote(content, "The selected ZIP will replace the active working copy. Export any changes you want to keep first.");
+            addPageButton(content, "Replace project with selected ZIP", () -> {
+                importProject(pendingProjectZip);
+            });
+            addPageButton(content, "Cancel ZIP import", () -> {
+                pendingProjectZip = null;
+                renderPage("project");
+            });
+        }
+
+        addPageButton(content, "Choose or change folder…", this::chooseProjectTree);
+        addPageButton(content, "Import project ZIP…", this::chooseProjectZip);
+        TextView sync = addPageButton(content, linked ? "Sync changes to connected folder" : "Sync to folder (choose a folder first)", linked ? this::syncBack : null);
+        if (!linked) {
+            sync.setEnabled(false);
+            sync.setAlpha(0.55f);
+        }
+        addPageButton(content, "Export project ZIP…", this::chooseExportLocation);
+        addPageNote(content, "Sync is explicit: it checks for outside edits and stops on conflicts. It copies changed or new files and does not delete files from the selected folder.");
+        return page;
+    }
+
+    private LinearLayout buildMorePage() {
+        LinearLayout page = createPageShell("More");
+        LinearLayout content = pageContent;
+        addPageNote(content, "Choose a destination. Project files, provider settings, sessions, and server controls live on their own pages.");
+        addPageButton(content, "Provider settings", this::showSettings);
+        addPageButton(content, "Saved sessions", this::showSessions);
+        addPageButton(content, "Server & tunnel", this::showServer);
+        addPageButton(content, "Attachments", () -> navigateToPage("attachments"));
+        addPageButton(content, "Accessibility actions", this::accessibilityMenu);
+        addPageButton(content, "Check for updates", this::checkUpdate);
+        return page;
+    }
+
+    private LinearLayout buildAttachmentPage() {
+        LinearLayout page = createPageShell("Attachments");
+        LinearLayout content = pageContent;
+        addPageNote(content, "Choose a file to add it to the composer. Nothing is uploaded until you send the prompt.");
+        addPageButton(content, "Photo or image · PNG/JPEG/GIF/WebP · max 4 MB", this::chooseImageAttachment);
+        addPageButton(content, "Text document · TXT/Markdown/CSV/JSON · max 48 KB", this::chooseTextAttachment);
+        addPageNote(content, "Video analysis is not available in this Android preview. Dcode will not treat a video as if it can interpret it.");
+        return page;
+    }
+
+    private LinearLayout buildVoicePage() {
+        LinearLayout page = createPageShell("Local voice");
+        LinearLayout content = pageContent;
+        addPageNote(content, "Speech recognition stays on-device. Only the recognized text is sent to your configured model, and the microphone starts only when you tap Listen.");
+        if (voiceStatus == null) voiceStatus = text("Ready when you are.", 14, COLOR_TEXT, false);
+        voiceStatus.setPadding(dp(2), dp(8), dp(2), dp(14));
+        content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+        if (LocalVoiceChat.isOfflineRecognitionAvailable(this)) {
+            addPageButton(content, "Listen once", () -> {
+                if (localVoiceChat != null) localVoiceChat.listenOnce();
+            });
+        } else {
+            addPageNote(content, "On-device recognition is unavailable on this device. Dcode will not fall back to an online recognizer.");
+        }
+        addPageButton(content, "End voice chat", () -> {
+            finishVoiceConversation();
+            renderPage("chat");
+        });
+        return page;
+    }
+
+    private LinearLayout buildSettingsPage() {
+        LinearLayout page = createPageShell("Provider settings");
+        LinearLayout content = pageContent;
+        EditText model = formField("Model", getPreferences(MODE_PRIVATE).getString("model", "gpt-4o-mini"), InputType.TYPE_CLASS_TEXT);
+        EditText baseUrl = formField("OpenAI-compatible HTTPS API base URL", getPreferences(MODE_PRIVATE).getString("base_url", "https://api.openai.com/v1"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText protocol = formField("Protocol: openai, anthropic, or google", getPreferences(MODE_PRIVATE).getString("protocol", "openai"), InputType.TYPE_CLASS_TEXT);
+        EditText visionModel = formField("Optional vision adapter model", getPreferences(MODE_PRIVATE).getString("vision_model", ""), InputType.TYPE_CLASS_TEXT);
+        EditText apiKey = formField("API key · encrypted on this device", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        apiKey.setHint(SecretStore.read(this).isEmpty() ? "Paste API key" : "Saved securely · blank keeps current key");
+        CheckBox clearKey = new CheckBox(this);
+        clearKey.setText("Remove the saved API key");
+        clearKey.setTextColor(COLOR_MUTED);
+        clearKey.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        content.addView(model);
+        content.addView(baseUrl);
+        content.addView(apiKey);
+        content.addView(clearKey);
+        content.addView(protocol);
+        content.addView(visionModel);
+        addPageNote(content, "API requests use this endpoint. Selected prompts and project context are sent only when you submit. Accessibility actions require separate approval.");
+        addPageButton(content, "Accessibility actions", this::accessibilityMenu);
+        addPageButton(content, "Save settings", () -> saveSettings(model, baseUrl, protocol, visionModel, apiKey, clearKey));
+        return page;
+    }
+
+    private LinearLayout buildSessionsPage() {
+        LinearLayout page = createPageShell("Saved sessions");
+        LinearLayout content = pageContent;
+        addPageButton(content, "Start a new session", () -> {
+            createSession();
+            resetConversation();
+            renderPage("chat");
+        });
+        addPageNote(content, "Loading saved sessions…");
+        return page;
+    }
+
+    private LinearLayout buildServerPage() {
+        LinearLayout page = createPageShell("Server & tunnel");
+        LinearLayout content = pageContent;
+        serverPortInput = formField("Port", "4096", InputType.TYPE_CLASS_NUMBER);
+        serverPasswordInput = formField("Server password", getPreferences(MODE_PRIVATE).getString("server_password", "DK123"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        content.addView(serverPortInput);
+        content.addView(serverPasswordInput);
+        serverResult = text("Server status will appear here.", 13, COLOR_MUTED, false);
+        serverResult.setTextIsSelectable(true);
+        serverResult.setPadding(dp(14), dp(12), dp(14), dp(12));
+        serverResult.setBackground(round(COLOR_SURFACE, 18));
+        content.addView(serverResult, new LinearLayout.LayoutParams(-1, -2));
+        addPageButton(content, "Start server", () -> runServerActionFromPage(0));
+        addPageButton(content, "Stop server", () -> runServerActionFromPage(1));
+        addPageButton(content, "Status and port", () -> runServerActionFromPage(2));
+        addPageButton(content, "View logs", () -> runServerActionFromPage(3));
+        addPageNote(content, "A public Quick Tunnel exposes this authenticated server to the internet until stopped. Use a strong password and keep the tunnel temporary.");
+        addPageButton(content, "Start public tunnel", () -> runServerActionFromPage(4));
+        addPageButton(content, "Stop tunnel", () -> runServerActionFromPage(5));
+        addPageButton(content, "Create one-time pairing code", () -> runServerActionFromPage(6));
+        addPageButton(content, "Save server password", () -> runServerActionFromPage(7));
+        return page;
+    }
+
+    private void runServerActionFromPage(int action) {
+        String password = serverPasswordInput == null ? "" : serverPasswordInput.getText().toString();
+        int port = 0;
+        if (action == 0) {
+            try {
+                port = Integer.parseInt(serverPortInput.getText().toString());
+                if (port < 0 || port > 65535) throw new NumberFormatException();
+            } catch (NumberFormatException error) {
+                toast("Port must be between 0 and 65535.");
+                return;
+            }
+            if (password.isEmpty()) {
+                toast("Server password cannot be empty.");
+                return;
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("server_password", password).apply();
+        } else if (action == 4 && ("DK123".equals(password) || password.length() < 12)) {
+            toast("Change the default/short password before starting a public tunnel.");
+            return;
+        }
+        if (action == 7) getPreferences(MODE_PRIVATE).edit().putString("server_password", password).apply();
+        runServerAction(action, password, port);
     }
 
     private TextView actionButton(String label, int background, int foreground) {
-        TextView view = text(label, 10, foreground, true);
+        TextView view = text(label, 12, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setBackground(round(background, 13));
+        view.setMaxLines(2);
+        view.setPadding(dp(16), dp(10), dp(16), dp(10));
+        view.setMinHeight(dp(48));
+        view.setBackground(round(background, 16));
         return view;
     }
 
     private TextView text(String value, float size, int color, boolean bold) {
         TextView view = new TextView(this);
         view.setText(value);
-        view.setTextSize(size);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
         view.setTextColor(color);
         if (bold) {
             view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -292,6 +732,113 @@ public final class MainActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static final class FlowLayout extends ViewGroup {
+        private final int columnGap;
+        private final int rowGap;
+
+        FlowLayout(Context context, int columnGap, int rowGap) {
+            super(context);
+            this.columnGap = columnGap;
+            this.rowGap = rowGap;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            int availableWidth = widthMode == MeasureSpec.UNSPECIFIED
+                    ? Integer.MAX_VALUE
+                    : Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+            int rowWidth = 0;
+            int rowHeight = 0;
+            int maxRowWidth = 0;
+            int totalHeight = getPaddingTop() + getPaddingBottom();
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                MarginLayoutParams params = (MarginLayoutParams) child.getLayoutParams();
+                int childWidthSpec = getChildMeasureSpec(widthMeasureSpec,
+                        getPaddingLeft() + getPaddingRight() + params.leftMargin + params.rightMargin,
+                        params.width);
+                int childHeightSpec = getChildMeasureSpec(heightMeasureSpec,
+                        getPaddingTop() + getPaddingBottom() + params.topMargin + params.bottomMargin,
+                        params.height);
+                child.measure(childWidthSpec, childHeightSpec);
+                int childWidth = child.getMeasuredWidth() + params.leftMargin + params.rightMargin;
+                int childHeight = child.getMeasuredHeight() + params.topMargin + params.bottomMargin;
+                int nextWidth = rowWidth == 0 ? childWidth : rowWidth + columnGap + childWidth;
+                if (rowWidth > 0 && nextWidth > availableWidth) {
+                    maxRowWidth = Math.max(maxRowWidth, rowWidth);
+                    totalHeight += rowHeight + rowGap;
+                    rowWidth = childWidth;
+                    rowHeight = childHeight;
+                } else {
+                    rowWidth = nextWidth;
+                    rowHeight = Math.max(rowHeight, childHeight);
+                }
+            }
+            maxRowWidth = Math.max(maxRowWidth, rowWidth);
+            totalHeight += rowHeight;
+            int measuredWidth = resolveSize(maxRowWidth + getPaddingLeft() + getPaddingRight(), widthMeasureSpec);
+            int measuredHeight = resolveSize(totalHeight, heightMeasureSpec);
+            setMeasuredDimension(measuredWidth, measuredHeight);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            int availableWidth = right - left - getPaddingLeft() - getPaddingRight();
+            int rowWidth = 0;
+            int rowHeight = 0;
+            int y = getPaddingTop();
+            int rowStart = rtl ? right - left - getPaddingRight() : getPaddingLeft();
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                MarginLayoutParams params = (MarginLayoutParams) child.getLayoutParams();
+                int childWidth = child.getMeasuredWidth() + params.leftMargin + params.rightMargin;
+                int childHeight = child.getMeasuredHeight() + params.topMargin + params.bottomMargin;
+                int nextWidth = rowWidth == 0 ? childWidth : rowWidth + columnGap + childWidth;
+                if (rowWidth > 0 && nextWidth > availableWidth) {
+                    y += rowHeight + rowGap;
+                    rowWidth = 0;
+                    rowHeight = 0;
+                }
+                int gap = rowWidth == 0 ? 0 : columnGap;
+                if (rtl) {
+                    int childRight = rowStart - rowWidth - gap - params.rightMargin;
+                    child.layout(childRight - child.getMeasuredWidth(), y + params.topMargin,
+                            childRight, y + params.topMargin + child.getMeasuredHeight());
+                } else {
+                    int childLeft = rowStart + rowWidth + gap + params.leftMargin;
+                    child.layout(childLeft, y + params.topMargin,
+                            childLeft + child.getMeasuredWidth(), y + params.topMargin + child.getMeasuredHeight());
+                }
+                rowWidth += gap + childWidth;
+                rowHeight = Math.max(rowHeight, childHeight);
+            }
+        }
+
+        @Override
+        protected LayoutParams generateDefaultLayoutParams() {
+            return new MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        }
+
+        @Override
+        public LayoutParams generateLayoutParams(AttributeSet attrs) {
+            return new MarginLayoutParams(getContext(), attrs);
+        }
+
+        @Override
+        protected LayoutParams generateLayoutParams(LayoutParams params) {
+            return new MarginLayoutParams(params);
+        }
+
+        @Override
+        protected boolean checkLayoutParams(LayoutParams params) {
+            return params instanceof MarginLayoutParams;
+        }
     }
 
     private void createSession() {
@@ -349,7 +896,8 @@ public final class MainActivity extends Activity {
         appendMessage("YOU", prompt, true);
         busy = true;
         promptInput.setEnabled(false);
-        sendButton.setText("WAIT");
+        sendButton.setText("…");
+        sendButton.setContentDescription("Waiting for response");
         sendButton.setAlpha(0.65f);
         status.setText("THINKING…");
         long activeSession = sessionId;
@@ -371,7 +919,8 @@ public final class MainActivity extends Activity {
                 appendMessage("DCODE", finalResponse, false);
                 busy = false;
                 promptInput.setEnabled(true);
-                sendButton.setText("SEND");
+                sendButton.setText("↑");
+                sendButton.setContentDescription("Send message");
                 sendButton.setAlpha(1f);
                 status.setText("READY · PRIVATE WORKSPACE");
                 boolean shouldSpeak = speakNextResponse;
@@ -389,11 +938,8 @@ public final class MainActivity extends Activity {
 
     private void startVoiceConversation() {
         if (!LocalVoiceChat.isOfflineRecognitionAvailable(this)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Offline voice is unavailable")
-                    .setMessage("Dcode will not fall back to an online speech service. On-device recognition requires Android 12+ and a local recognizer installed on this device. You can still use text chat.")
-                    .setPositiveButton("OK", null)
-                    .show();
+            voiceStatus = text("Offline recognition is unavailable on this device. Dcode will not fall back to an online recognizer; text chat is still available.", 14, COLOR_MUTED, false);
+            navigateToPage("voice");
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -406,33 +952,12 @@ public final class MainActivity extends Activity {
     private void openVoicePanel() {
         if (voiceModeActive) return;
         voiceModeActive = true;
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(8), dp(22), dp(8));
-        TextView privacy = text("Only the text you speak is sent to your configured AI endpoint. Speech recognition is on-device; no online recognizer fallback is used. The microphone starts only when you tap Listen.", 13, COLOR_MUTED, false);
-        privacy.setPadding(0, 0, 0, dp(12));
         voiceStatus = text("Preparing offline voice…", 13, COLOR_TEXT, false);
-        voiceStatus.setPadding(0, 0, 0, dp(12));
-        Button listen = new Button(this);
-        listen.setText("Listen once");
-        listen.setOnClickListener(v -> {
-            if (localVoiceChat != null) localVoiceChat.listenOnce();
-        });
-        panel.addView(privacy);
-        panel.addView(voiceStatus);
-        panel.addView(listen, new LinearLayout.LayoutParams(-1, dp(48)));
-
-        voiceDialog = new AlertDialog.Builder(this)
-                .setTitle("Local voice chat")
-                .setView(panel)
-                .setNegativeButton("End voice chat", null)
-                .create();
-        voiceDialog.setOnDismissListener(dialog -> finishVoiceConversation());
-        voiceDialog.show();
+        navigateToPage("voice");
         localVoiceChat = new LocalVoiceChat(this, new LocalVoiceChat.Listener() {
             @Override public void onStatus(String message) {
                 runOnUiThread(() -> {
-                    if (voiceStatus != null && voiceDialog != null && voiceDialog.isShowing()) voiceStatus.setText(message);
+                    if (voiceStatus != null && voiceModeActive) voiceStatus.setText(message);
                 });
             }
             @Override public void onTranscript(String transcript) {
@@ -475,6 +1000,7 @@ public final class MainActivity extends Activity {
         if (emptyState != null && emptyState.getParent() == messages) {
             messages.removeView(emptyState);
         }
+        messages.setGravity(Gravity.TOP);
         TextView label = text(speaker, 10, user ? COLOR_ACCENT : COLOR_MUTED, true);
         label.setPadding(dp(3), dp(10), dp(3), dp(5));
         TextView body = text(content, 14, COLOR_TEXT, false);
@@ -496,36 +1022,58 @@ public final class MainActivity extends Activity {
 
     private void resetConversation() {
         messages.removeAllViews();
+        messages.setGravity(Gravity.BOTTOM);
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void showSidebar() {
-        String[] items = {"Resume session", "Choose project folder…", "Sync changes to selected folder…", "Import ZIP…", "Export ZIP…", "Server & tunnel", "Check for updates…", "Settings"};
-        new AlertDialog.Builder(this).setTitle("Dcode").setItems(items, (d, which) -> {
-            if (which == 0) showSessions();
-            else if (which == 1) chooseProjectTree();
-            else if (which == 2) syncBack();
-            else if (which == 3) chooseProjectZip();
-            else if (which == 4) chooseExportLocation();
-            else if (which == 5) showServer();
-            else if (which == 6) checkUpdate();
-            else showSettings();
-        }).show();
+        navigateToPage("more");
     }
 
     private void showSessions() {
+        navigateToPage("sessions");
+        LinearLayout list = pageContent;
         worker.execute(() -> {
             final String json;
-            try { json = DcodeBridge.nativeListSessions(workspace.getAbsolutePath()); }
-            catch (Throwable t) { runOnUiThread(() -> toast("Could not load sessions: " + t.getMessage())); return; }
+            try {
+                json = DcodeBridge.nativeListSessions(workspace.getAbsolutePath());
+            } catch (Throwable t) {
+                runOnUiThread(() -> {
+                    if (pageContent == list && "sessions".equals(currentPage)) {
+                        list.removeAllViews();
+                        addPageNote(list, "Could not load sessions: " + t.getMessage());
+                    }
+                });
+                return;
+            }
             runOnUiThread(() -> {
+                if (pageContent != list || !"sessions".equals(currentPage)) return;
+                list.removeAllViews();
+                addPageButton(list, "Start a new session", () -> {
+                    createSession();
+                    resetConversation();
+                    renderPage("chat");
+                });
                 try {
                     JSONArray rows = new JSONObject(json).optJSONArray("sessions");
-                    if (rows == null || rows.length() == 0) { new AlertDialog.Builder(this).setTitle("Sessions").setMessage("No saved sessions found.").setPositiveButton("New session",(d,w)->createSession()).setNegativeButton("Close",null).show(); return; }
-                    String[] labels = new String[rows.length()]; final String[] ids = new String[rows.length()];
-                    for (int i=0;i<rows.length();i++) { JSONObject row=rows.getJSONObject(i); ids[i]=row.optString("id"); String prompt=row.optString("prompt"); if(prompt.length()>72)prompt=prompt.substring(0,69)+"…"; labels[i]=row.optString("model","model")+" · "+(prompt.isEmpty()?"Saved session":prompt)+" · "+row.optInt("message_count")+" messages"; }
-                    new AlertDialog.Builder(this).setTitle("Resume a session").setItems(labels,(d,w)->resumeSession(ids[w])).setNegativeButton("Close",null).show();
-                } catch (Exception e) { toast("Could not parse session list."); }
+                    if (rows == null || rows.length() == 0) {
+                        addPageNote(list, "No saved sessions found yet.");
+                        return;
+                    }
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.getJSONObject(i);
+                        String id = row.optString("id");
+                        String prompt = row.optString("prompt");
+                        if (prompt.length() > 72) prompt = prompt.substring(0, 69) + "…";
+                        String label = row.optString("model", "model") + " · "
+                                + (prompt.isEmpty() ? "Saved session" : prompt)
+                                + " · " + row.optInt("message_count") + " messages";
+                        final String savedId = id;
+                        addPageButton(list, label, () -> resumeSession(savedId));
+                    }
+                } catch (Exception e) {
+                    addPageNote(list, "Could not parse the saved session list.");
+                }
             });
         });
     }
@@ -533,57 +1081,27 @@ public final class MainActivity extends Activity {
     private void resumeSession(String savedId) {
         if (savedId == null || savedId.isEmpty()) { toast("Session ID is missing."); return; }
         worker.execute(() -> { final String result; try { result=DcodeBridge.nativeResumeSession(sessionId,savedId); } catch(Throwable e) { runOnUiThread(()->toast("Resume failed: "+e.getMessage())); return; }
-            runOnUiThread(() -> { status.setText("SESSION RESUMED · CONTINUE BELOW"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
+            runOnUiThread(() -> { status.setText("SESSION RESUMED · CONTINUE BELOW"); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
         });
     }
 
     private void syncBack() {
         if (projectTree == null) { toast("Choose a project folder first."); return; }
-        new AlertDialog.Builder(this).setTitle("Sync changes to folder?").setMessage("This explicitly writes changed and new files to the selected folder. External conflicts stop the sync; no automatic write-back occurs.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Sync", (d,w) -> worker.execute(() -> {
-                    ProjectWorkspaceManager.OperationResult r = workspaceManager.syncBack(projectTree, workspace, null);
-                    runOnUiThread(() -> toast(r.message + (r.conflicts.isEmpty() ? "" : " Conflicts: " + r.conflicts.size())));
-                })).show();
+        if (!beginProjectOperation("SYNCING TO SELECTED FOLDER…")) return;
+        Uri selectedTree = projectTree;
+        worker.execute(() -> {
+            ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
+            runOnUiThread(() -> {
+                finishProjectOperation(result.message);
+                if (projectPageStatus != null && "project".equals(currentPage)) {
+                    projectPageStatus.setText(result.message + (result.conflicts.isEmpty() ? "" : " Conflicts: " + result.conflicts.size()));
+                }
+            });
+        });
     }
 
     private void showServer() {
-        String password = getPreferences(MODE_PRIVATE).getString("server_password", "DK123");
-        EditText pw = formField("Server password", password, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        EditText port = formField("Port", "4096", InputType.TYPE_CLASS_NUMBER);
-        String[] actions = {"Start server", "Stop server", "Status and port", "View logs", "Start public tunnel…", "Stop tunnel", "Create pairing code", "Save server password"};
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), 0, dp(20), 0);
-        box.addView(port);
-        box.addView(pw);
-        new AlertDialog.Builder(this).setTitle("Server & tunnel").setView(box).setItems(actions, (dialog, action) -> {
-            final String selectedPassword = pw.getText().toString();
-            final int requestedPort;
-            if (action == 0) {
-                try {
-                    requestedPort = Integer.parseInt(port.getText().toString());
-                    if (requestedPort < 0 || requestedPort > 65535) throw new NumberFormatException();
-                } catch (NumberFormatException error) {
-                    toast("Port must be between 0 and 65535.");
-                    return;
-                }
-                if (selectedPassword.isEmpty()) {
-                    toast("Server password cannot be empty.");
-                    return;
-                }
-                getPreferences(MODE_PRIVATE).edit().putString("server_password", selectedPassword).apply();
-                runServerAction(action, selectedPassword, requestedPort);
-            } else if (action == 4) {
-                boolean weakPassword = "DK123".equals(selectedPassword) || selectedPassword.length() < 12;
-                String warning = "A Quick Tunnel exposes this authenticated server to the public internet until you stop it. It never starts automatically.";
-                if (weakPassword) warning += "\n\nThe current password is short/default; change it before exposing sensitive project files.";
-                new AlertDialog.Builder(this).setTitle("Start tunnel only when needed?")
-                        .setMessage(warning).setNegativeButton("Cancel", null)
-                        .setPositiveButton("Start tunnel", (d, w) -> runServerAction(action, selectedPassword, 0)).show();
-            } else {
-                runServerAction(action, selectedPassword, 0);
-            }
-        }).setNegativeButton("Close", null).show();
+        navigateToPage("server");
     }
 
     private void runServerAction(int action, String password, int port) {
@@ -658,7 +1176,11 @@ public final class MainActivity extends Activity {
             if (action == 1) title = "Server stopped";
             if (action == 5) title = "Tunnel stopped";
         }
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();
+        if (serverResult != null && "server".equals(currentPage)) {
+            serverResult.setText(title + "\n\n" + message);
+        } else {
+            toast(title + ": " + message);
+        }
     }
 
     private void accessibilityMenu() {
@@ -687,13 +1209,20 @@ public final class MainActivity extends Activity {
     }
 
     private void checkUpdate() {
+        if (updateOperationActive) return;
+        updateOperationActive = true;
+        showUpdateProgress("Checking for updates", "Looking for the latest compatible release…", true);
         worker.execute(() -> {
             try {
                 PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
                 int installedCode = Build.VERSION.SDK_INT >= 28 ? (int) info.getLongVersionCode() : info.versionCode;
                 JSONObject data = new JSONObject(DcodeBridge.nativeCheckUpdate(installedCode, Build.VERSION.SDK_INT));
                 if (!data.optBoolean("available")) {
-                    runOnUiThread(() -> toast(data.optString("error", "Dcode is up to date.")));
+                    runOnUiThread(() -> {
+                        dismissUpdateProgress();
+                        updateOperationActive = false;
+                        toast(data.optString("error", "Dcode is up to date."));
+                    });
                     return;
                 }
                 JSONObject manifest = data.optJSONObject("manifest");
@@ -707,99 +1236,224 @@ public final class MainActivity extends Activity {
                 String detail = "Version: " + version + "\nSHA-256: " + manifest.optString("sha256", "unknown")
                         + "\nSize: " + sizeLabel
                         + "\n\nDownload and install this update? Android will ask you to confirm installation.";
-                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Update available").setMessage(detail)
-                        .setNegativeButton("Not now", null)
-                        .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)).show());
+                runOnUiThread(() -> {
+                    dismissUpdateProgress();
+                    updateOperationActive = false;
+                    new AlertDialog.Builder(this).setTitle("Update available").setMessage(detail)
+                            .setNegativeButton("Not now", null)
+                            .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)).show();
+                });
             } catch (Throwable error) {
-                runOnUiThread(() -> toast("Update check failed: " + error.getMessage()));
+                runOnUiThread(() -> {
+                    dismissUpdateProgress();
+                    updateOperationActive = false;
+                    toast("Update check failed: " + error.getMessage());
+                });
             }
         });
     }
     private void downloadUpdate(String manifest) {
-        worker.execute(() -> { try { JSONObject r=new JSONObject(DcodeBridge.nativeDownloadUpdate(manifest,getCacheDir().getAbsolutePath())); if(!r.optBoolean("ok"))throw new Exception(r.optString("error","download failed")); String path=r.optString("path"); if(path.isEmpty())throw new Exception("No downloaded APK path was returned."); getPreferences(MODE_PRIVATE).edit().putString(UPDATE_MANIFEST,manifest).putString(UPDATE_PATH,path).apply(); runOnUiThread(()->continueInstallIfAllowed()); } catch(Throwable e){runOnUiThread(()->toast("Download failed: "+e.getMessage()));} });
+        if (updateOperationActive) return;
+        updateOperationActive = true;
+        final JSONObject update;
+        try {
+            update = new JSONObject(manifest);
+        } catch (Exception error) {
+            updateOperationActive = false;
+            toast("Could not read the update manifest.");
+            return;
+        }
+        showUpdateProgress("Downloading update", "Connecting to the trusted release host…", false);
+        startUpdateProgressPolling(update);
+        worker.execute(() -> {
+            try {
+                JSONObject result = new JSONObject(DcodeBridge.nativeDownloadUpdate(manifest, getCacheDir().getAbsolutePath()));
+                if (!result.optBoolean("ok")) throw new Exception(result.optString("error", "download failed"));
+                String path = result.optString("path");
+                if (path.isEmpty()) throw new Exception("No downloaded APK path was returned.");
+                getPreferences(MODE_PRIVATE).edit().putString(UPDATE_MANIFEST, manifest).putString(UPDATE_PATH, path).apply();
+                runOnUiThread(() -> {
+                    if (updateProgressBar != null) {
+                        updateProgressBar.setIndeterminate(false);
+                        updateProgressBar.setProgress(updateProgressBar.getMax());
+                    }
+                    if (updateProgressSubtitle != null) updateProgressSubtitle.setText("Size and SHA-256 verified · opening Android installer…");
+                    updateProgressHandler.postDelayed(() -> {
+                        dismissUpdateProgress();
+                        continueInstallIfAllowed();
+                    }, 650);
+                });
+            } catch (Throwable error) {
+                runOnUiThread(() -> {
+                    dismissUpdateProgress();
+                    updateOperationActive = false;
+                    toast("Update download or verification failed: " + error.getMessage());
+                });
+            }
+        });
     }
     private void continueInstallIfAllowed() {
-        String path=getPreferences(MODE_PRIVATE).getString(UPDATE_PATH,""); if(path.isEmpty())return;
-        if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())),REQUEST_INSTALL_PERMISSION);return;}
-        worker.execute(()->installCachedApk(path));
+        String path = getPreferences(MODE_PRIVATE).getString(UPDATE_PATH, "");
+        if (path.isEmpty()) {
+            updateOperationActive = false;
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            updateOperationActive = false;
+            dismissUpdateProgress();
+            startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())), REQUEST_INSTALL_PERMISSION);
+            return;
+        }
+        showUpdateProgress("Preparing installer", "Passing the verified APK to Android…", true);
+        worker.execute(() -> installCachedApk(path));
+    }
+
+    private void showUpdateProgress(String title, String subtitle, boolean indeterminate) {
+        dismissUpdateProgress();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(22), dp(20), dp(22), dp(18));
+        card.setBackground(round(COLOR_SURFACE_2, 24));
+
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView badge = text("D", 20, COLOR_BG, true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(round(COLOR_ACCENT, 24));
+        heading.addView(badge, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.setPadding(dp(12), 0, 0, 0);
+        labels.addView(text("DCODE UPDATE", 10, COLOR_ACCENT, true));
+        labels.addView(text("Secure in-app progress", 13, COLOR_MUTED, false));
+        heading.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        updateProgressDots = text("●  ●  ●", 12, COLOR_ACCENT, true);
+        heading.addView(updateProgressDots, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView titleView = text(title, 19, COLOR_TEXT, true);
+        titleView.setPadding(0, dp(18), 0, dp(6));
+        card.addView(titleView, new LinearLayout.LayoutParams(-1, -2));
+        updateProgressSubtitle = text(subtitle, 13, COLOR_MUTED, false);
+        updateProgressSubtitle.setMinHeight(dp(36));
+        card.addView(updateProgressSubtitle, new LinearLayout.LayoutParams(-1, -2));
+
+        updateProgressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        updateProgressBar.setIndeterminate(indeterminate);
+        updateProgressBar.setMax(1000);
+        if (!indeterminate) updateProgressBar.setProgress(0);
+        updateProgressBar.setProgressTintList(android.content.res.ColorStateList.valueOf(COLOR_ACCENT));
+        updateProgressBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(COLOR_ACCENT));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(6));
+        progressParams.topMargin = dp(14);
+        card.addView(updateProgressBar, progressParams);
+
+        TextView footer = text("Android will show its own confirmation before installation.", 11, COLOR_MUTED, false);
+        footer.setPadding(0, dp(14), 0, 0);
+        card.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
+        updateProgressDialog = new AlertDialog.Builder(this).setView(card).create();
+        updateProgressDialog.setCancelable(false);
+        updateProgressDialog.setCanceledOnTouchOutside(false);
+        updateProgressDialog.setOnDismissListener(dialog -> {
+            if (updateDotsAnimator != null) updateDotsAnimator.cancel();
+            updateDotsAnimator = null;
+            updateProgressDialog = null;
+            updateProgressBar = null;
+            updateProgressSubtitle = null;
+            updateProgressDots = null;
+        });
+        updateProgressDialog.show();
+        if (updateProgressDialog.getWindow() != null) {
+            updateProgressDialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+        updateDotsAnimator = ObjectAnimator.ofFloat(updateProgressDots, View.ALPHA, 0.25f, 1f);
+        updateDotsAnimator.setDuration(700);
+        updateDotsAnimator.setRepeatMode(ObjectAnimator.REVERSE);
+        updateDotsAnimator.setRepeatCount(ObjectAnimator.INFINITE);
+        updateDotsAnimator.start();
+    }
+
+    private void startUpdateProgressPolling(JSONObject manifest) {
+        if (updateProgressPoller != null) updateProgressHandler.removeCallbacks(updateProgressPoller);
+        final long expectedBytes = manifest.optLong("size_bytes", -1);
+        final int versionCode = manifest.optInt("version_code", -1);
+        final File partial = new File(getCacheDir(), "dcode-beta-" + versionCode + ".apk.part");
+        updateProgressPoller = new Runnable() {
+            @Override public void run() {
+                if (updateProgressDialog == null || updateProgressBar == null || updateProgressSubtitle == null) return;
+                long downloaded = partial.isFile() ? partial.length() : 0;
+                if (expectedBytes > 0 && downloaded >= expectedBytes) {
+                    updateProgressBar.setIndeterminate(true);
+                    updateProgressSubtitle.setText("Download complete · checking exact size and SHA-256…");
+                } else if (expectedBytes > 0 && downloaded > 0) {
+                    updateProgressBar.setIndeterminate(false);
+                    int progress = (int) Math.min(990L, downloaded * 1000L / expectedBytes);
+                    updateProgressBar.setProgress(progress);
+                    int percent = (int) Math.min(99L, downloaded * 100L / expectedBytes);
+                    updateProgressSubtitle.setText("Downloading APK · " + percent + "%");
+                } else {
+                    updateProgressBar.setIndeterminate(true);
+                    updateProgressSubtitle.setText("Connecting to the trusted release host…");
+                }
+                updateProgressHandler.postDelayed(this, 180);
+            }
+        };
+        updateProgressHandler.post(updateProgressPoller);
+    }
+
+    private void dismissUpdateProgress() {
+        if (updateProgressPoller != null) updateProgressHandler.removeCallbacks(updateProgressPoller);
+        updateProgressPoller = null;
+        if (updateProgressDialog != null && updateProgressDialog.isShowing()) updateProgressDialog.dismiss();
     }
     private void installCachedApk(String path) {
         PackageInstaller installer=getPackageManager().getPackageInstaller(); int id=-1;
-        try { File apk=new File(path); if(!apk.isFile())throw new Exception("Downloaded APK is missing."); PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL); params.setAppPackageName("com.dikaofcx.dcode"); id=installer.createSession(params); try(PackageInstaller.Session session=installer.openSession(id); InputStream in=new FileInputStream(apk); OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);session.fsync(out); Intent callback=new Intent(this,UpdateInstallReceiver.class).setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS); PendingIntent pi=PendingIntent.getBroadcast(this,0,callback,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_MUTABLE); session.commit(pi.getIntentSender());} } catch(Throwable e){if(id>=0)try{installer.abandonSession(id);}catch(Throwable ignored){} runOnUiThread(()->toast("Install preparation failed: "+e.getMessage()));}
+        try { File apk=new File(path); if(!apk.isFile())throw new Exception("Downloaded APK is missing."); PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL); params.setAppPackageName("com.dikaofcx.dcode"); id=installer.createSession(params); try(PackageInstaller.Session session=installer.openSession(id); InputStream in=new FileInputStream(apk); OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1)out.write(b,0,n);session.fsync(out); Intent callback=new Intent(this,UpdateInstallReceiver.class).setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS); PendingIntent pi=PendingIntent.getBroadcast(this,0,callback,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_MUTABLE); session.commit(pi.getIntentSender());} runOnUiThread(()->{dismissUpdateProgress();updateOperationActive=false;}); } catch(Throwable e){if(id>=0)try{installer.abandonSession(id);}catch(Throwable ignored){} runOnUiThread(()->{dismissUpdateProgress();updateOperationActive=false;toast("Install preparation failed: "+e.getMessage());});}
     }
 
     private void showSettings() {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(22), dp(8), dp(22), dp(4));
-        EditText model = formField("Model", getPreferences(MODE_PRIVATE).getString("model", "gpt-4o-mini"), InputType.TYPE_CLASS_TEXT);
-        EditText baseUrl = formField("OpenAI-compatible HTTPS API base URL", getPreferences(MODE_PRIVATE).getString("base_url", "https://api.openai.com/v1"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        EditText protocol = formField("Protocol: openai, anthropic, or google", getPreferences(MODE_PRIVATE).getString("protocol", "openai"), InputType.TYPE_CLASS_TEXT);
-        EditText visionModel = formField("Optional vision adapter model (same provider settings)", getPreferences(MODE_PRIVATE).getString("vision_model", ""), InputType.TYPE_CLASS_TEXT);
-        EditText apiKey = formField("API key (kept encrypted on this device)", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        apiKey.setHint(SecretStore.read(this).isEmpty() ? "Paste API key" : "Saved securely · blank keeps current key");
-        CheckBox clearKey = new CheckBox(this);
-        clearKey.setText("Remove the saved API key");
-        clearKey.setTextColor(COLOR_MUTED);
-        clearKey.setTextSize(13);
-        form.addView(model);
-        form.addView(baseUrl);
-        form.addView(apiKey);
-        form.addView(clearKey);
-        form.addView(protocol);
-        form.addView(visionModel);
-        TextView access = actionButton("ACCESSIBILITY ACTIONS", COLOR_SURFACE_2, COLOR_TEXT);
-        access.setPadding(dp(12), dp(12), dp(12), dp(12)); access.setOnClickListener(v -> accessibilityMenu()); form.addView(access);
-        TextView note = text("Server password is stored in app preferences (default DK123). Accessibility actions require per-action approval.\n\nImages up to 4 MB can be analyzed by a vision-capable primary model, or by the optional vision adapter model using the same endpoint, protocol, and API key. Selected content is sent only when you submit a prompt.", 12, COLOR_MUTED, false);
-        note.setPadding(0, dp(7), 0, 0);
-        form.addView(note);
+        navigateToPage("settings");
+    }
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Provider settings")
-                .setView(form)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", null)
-                .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String nextModel = model.getText().toString().trim();
-            String nextBase = baseUrl.getText().toString().trim();
-            String nextProtocol = protocol.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-            String nextVisionModel = visionModel.getText().toString().trim();
-            if (nextModel.isEmpty() || nextBase.isEmpty()) {
-                Toast.makeText(this, "Model and endpoint are required.", Toast.LENGTH_SHORT).show();
-                return;
+    private void saveSettings(EditText model, EditText baseUrl, EditText protocol, EditText visionModel,
+                              EditText apiKey, CheckBox clearKey) {
+        String nextModel = model.getText().toString().trim();
+        String nextBase = baseUrl.getText().toString().trim();
+        String nextProtocol = protocol.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+        String nextVisionModel = visionModel.getText().toString().trim();
+        if (nextModel.isEmpty() || nextBase.isEmpty()) {
+            toast("Model and endpoint are required.");
+            return;
+        }
+        if (!nextProtocol.equals("openai") && !nextProtocol.equals("anthropic") && !nextProtocol.equals("google")) {
+            toast("Protocol must be openai, anthropic, or google.");
+            return;
+        }
+        Uri endpoint = Uri.parse(nextBase);
+        if (!"https".equalsIgnoreCase(endpoint.getScheme()) || endpoint.getHost() == null) {
+            toast("Endpoint must be a valid HTTPS URL.");
+            return;
+        }
+        try {
+            if (clearKey.isChecked()) {
+                SecretStore.clear(this);
+            } else if (!apiKey.getText().toString().isEmpty()) {
+                SecretStore.save(this, apiKey.getText().toString());
             }
-            if (!nextProtocol.equals("openai") && !nextProtocol.equals("anthropic") && !nextProtocol.equals("google")) {
-                Toast.makeText(this, "Protocol must be openai, anthropic, or google.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            Uri endpoint = Uri.parse(nextBase);
-            String scheme = endpoint.getScheme();
-            if (endpoint.getHost() == null
-                    || !"https".equalsIgnoreCase(scheme)) {
-                Toast.makeText(this, "Endpoint must be a valid HTTPS URL.", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            getPreferences(MODE_PRIVATE).edit()
-                    .putString("model", nextModel)
-                    .putString("base_url", nextBase)
-                    .putString("protocol", nextProtocol)
-                    .putString("vision_model", nextVisionModel)
-                    .apply();
-            try {
-                if (clearKey.isChecked()) {
-                    SecretStore.clear(this);
-                } else if (!apiKey.getText().toString().isEmpty()) {
-                    SecretStore.save(this, apiKey.getText().toString());
-                }
-            } catch (Exception error) {
-                Toast.makeText(this, "Could not save the API key: " + error.getMessage(), Toast.LENGTH_LONG).show();
-                return;
-            }
-            dialog.dismiss();
-            createSession();
-        }));
-        dialog.show();
+        } catch (Exception error) {
+            toast("Could not save the API key: " + error.getMessage());
+            return;
+        }
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("model", nextModel)
+                .putString("base_url", nextBase)
+                .putString("protocol", nextProtocol)
+                .putString("vision_model", nextVisionModel)
+                .apply();
+        createSession();
+        toast("Provider settings saved.");
     }
 
     private EditText formField(String label, String initial, int inputType) {
@@ -812,6 +1466,12 @@ public final class MainActivity extends Activity {
         field.setTextSize(14);
         field.setInputType(inputType);
         field.setPadding(dp(8), dp(12), dp(8), dp(12));
+        field.setMinHeight(dp(52));
+        field.setBackground(round(COLOR_SURFACE, 14));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(5);
+        params.bottomMargin = dp(5);
+        field.setLayoutParams(params);
         return field;
     }
 
@@ -825,23 +1485,62 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, REQUEST_TREE);
     }
 
+    private void activatePendingProjectTree() {
+        if (pendingProjectTree == null) return;
+        if (!beginProjectOperation("IMPORTING FOLDER INTO WORKING COPY…")) return;
+        final Uri selected = pendingProjectTree;
+        final int selectedFlags = pendingProjectTreeFlags;
+        final Uri previousTree = projectTree;
+        worker.execute(() -> {
+            boolean hadPermission = workspaceManager.hasReadWriteTreePermission(selected);
+            ProjectWorkspaceManager.OperationResult result;
+            try {
+                workspaceManager.persistTreePermission(selected, selectedFlags);
+                result = workspaceManager.importTree(selected, workspace, null);
+            } catch (Exception error) {
+                result = ProjectWorkspaceManager.OperationResult.fail("Folder access failed: " + error.getMessage());
+            }
+            if (!result.success && !hadPermission) workspaceManager.releaseTreePermission(selected);
+            if (result.success) {
+                String nextName = "Folder · " + folderDisplayName(selected);
+                getPreferences(MODE_PRIVATE).edit()
+                        .putString(PREF_PROJECT_TREE_URI, selected.toString())
+                        .putString(PREF_PROJECT_TREE_NAME, nextName)
+                        .apply();
+                if (previousTree != null && !previousTree.equals(selected)) workspaceManager.releaseTreePermission(previousTree);
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    projectTree = selected;
+                    pendingProjectTree = null;
+                    pendingProjectTreeFlags = 0;
+                    pendingProjectZip = null;
+                    projectRestoreMessage = "";
+                    projectName = nextName;
+                    projectLabel.setText(projectName);
+                    projectLabel.setContentDescription("Open project page. " + projectName);
+                    resetConversation();
+                    renderPage("project");
+                    createSession();
+                    finishProjectOperation("Folder imported to the active Rust working copy. Changes return to the selected folder only when you choose Sync.");
+                });
+            } else {
+                final String message = result.message;
+                runOnUiThread(() -> {
+                    finishProjectOperation("Folder import failed: " + message + " The previous project remains active.");
+                    if (projectPageStatus != null && "project".equals(currentPage)) {
+                        projectPageStatus.setText("Import failed; previous project remains active. You can retry or cancel.");
+                    }
+                });
+            }
+        });
+    }
+
     private void showAttachmentOptions() {
         if (busy || projectOperation) {
             toast("Wait for the current task to finish first.");
             return;
         }
-        String[] choices = {"Photo or image · PNG/JPEG/GIF/WebP, max 4 MB", "Text document · TXT/Markdown/CSV/JSON, max 48 KB", "Video analysis · not available yet"};
-        new AlertDialog.Builder(this).setTitle("Add to prompt").setItems(choices, (dialog, which) -> {
-            if (which == 0) {
-                chooseImageAttachment();
-            } else if (which == 1) {
-                chooseTextAttachment();
-            } else {
-                new AlertDialog.Builder(this).setTitle("Video analysis is not available")
-                        .setMessage("Dcode Android does not yet have a verified video-analysis route. You can attach supported still images instead; Dcode will not pretend it can interpret a video.")
-                        .setPositiveButton("OK", null).show();
-            }
-        }).setNegativeButton("Cancel", null).show();
+        navigateToPage("attachments");
     }
 
     private void chooseImageAttachment() {
@@ -1045,7 +1744,16 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_INSTALL_PERMISSION) { if (Build.VERSION.SDK_INT >= 26 && getPackageManager().canRequestPackageInstalls()) continueInstallIfAllowed(); else toast("Allow installs from this source to continue; the APK is retained."); return; }
+        if (requestCode == REQUEST_INSTALL_PERMISSION) {
+            if (Build.VERSION.SDK_INT >= 26 && getPackageManager().canRequestPackageInstalls()) {
+                continueInstallIfAllowed();
+            } else {
+                updateOperationActive = false;
+                dismissUpdateProgress();
+                toast("Allow installs from this source to continue; the verified APK is retained.");
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) { return; }
         Uri uri = data.getData();
         if (requestCode == REQUEST_ATTACHMENT_IMAGE) {
@@ -1053,38 +1761,15 @@ public final class MainActivity extends Activity {
         } else if (requestCode == REQUEST_ATTACHMENT_TEXT) {
             attachTextDocument(uri);
         } else if (requestCode == REQUEST_TREE) {
-            projectTree = uri;
-            int flags = data.getFlags();
-            if (!beginProjectOperation("IMPORTING FOLDER…")) {
-                projectTree = null;
-                return;
-            }
-            worker.execute(() -> {
-                try { workspaceManager.persistTreePermission(uri, flags);
-                    ProjectWorkspaceManager.OperationResult r = workspaceManager.importTree(uri, workspace, null);
-                    runOnUiThread(() -> {
-                        if (r.success) {
-                            projectName = "Folder · " + uri.getLastPathSegment();
-                            projectLabel.setText(projectName);
-                            createSession();
-                            resetConversation();
-                        }
-                        finishProjectOperation(r.message);
-                    });
-                } catch (Exception e) {
-                    runOnUiThread(() -> {
-                        projectTree = null;
-                        finishProjectOperation("Folder access failed: " + e.getMessage());
-                    });
-                }
-            });
+            pendingProjectTree = uri;
+            pendingProjectTreeFlags = data.getFlags();
+            pendingProjectZip = null;
+            renderPage("project");
         } else if (requestCode == REQUEST_IMPORT) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Replace the current project?")
-                    .setMessage("The selected ZIP will replace the files in this app's private workspace. You can export your current project first.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Replace project", (dialog, which) -> importProject(uri))
-                    .show();
+            pendingProjectZip = uri;
+            pendingProjectTree = null;
+            pendingProjectTreeFlags = 0;
+            renderPage("project");
         } else if (requestCode == REQUEST_EXPORT) {
             exportProject(uri);
         }
@@ -1092,10 +1777,11 @@ public final class MainActivity extends Activity {
 
     private void importProject(Uri uri) {
         if (!beginProjectOperation("IMPORTING ZIP…")) return;
-        worker.execute(() -> importProjectWorker(uri));
+        Uri previousTree = projectTree;
+        worker.execute(() -> importProjectWorker(uri, previousTree));
     }
 
-    private void importProjectWorker(Uri uri) {
+    private void importProjectWorker(Uri uri, Uri previousTree) {
         File staging = new File(getFilesDir(), "workspace-importing");
         File rollback = new File(getFilesDir(), "workspace-import-rollback");
         deleteRecursively(staging);
@@ -1157,13 +1843,20 @@ public final class MainActivity extends Activity {
                 throw new IllegalStateException("Could not activate the imported project; the previous workspace was restored.");
             }
             deleteRecursively(rollback);
+            if (previousTree != null) {
+                getPreferences(MODE_PRIVATE).edit().remove(PREF_PROJECT_TREE_URI).remove(PREF_PROJECT_TREE_NAME).apply();
+                workspaceManager.releaseTreePermission(previousTree);
+            }
             final String importedName = "Imported project · " + Math.max(1, entries - 1) + " entries";
             runOnUiThread(() -> {
                 if (isFinishing()) return;
                 projectName = importedName;
                 projectTree = null;
+                pendingProjectZip = null;
                 projectLabel.setText(projectName);
+                projectLabel.setContentDescription("Open project page. " + projectName);
                 resetConversation();
+                renderPage("project");
                 createSession();
                 finishProjectOperation("Project imported into app storage.");
             });

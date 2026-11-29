@@ -83,12 +83,42 @@ public final class ProjectWorkspaceManager {
     public void persistTreePermission(Uri treeUri, int resultFlags) throws IOException {
         if (treeUri == null) throw new IOException("No tree URI was provided.");
         int flags = resultFlags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        if ((flags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) throw new IOException("Tree lacks read permission.");
+        int required = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if ((flags & required) != required) throw new IOException("Tree must grant both read and write permission.");
         try {
-            resolver.takePersistableUriPermission(treeUri, flags);
+            resolver.takePersistableUriPermission(treeUri, required);
         } catch (SecurityException e) {
-            throw new IOException("Could not persist tree permission.", e);
+            throw new IOException("Could not persist read/write tree permission.", e);
         }
+    }
+
+    /** True only when the exact tree URI still has both persisted capabilities. */
+    public boolean hasReadWriteTreePermission(Uri treeUri) {
+        if (treeUri == null) return false;
+        for (android.content.UriPermission permission : resolver.getPersistedUriPermissions()) {
+            if (treeUri.equals(permission.getUri())
+                    && permission.isReadPermission() && permission.isWritePermission()) return true;
+        }
+        return false;
+    }
+
+    /** Release a no-longer-active tree grant and its private conflict baseline. */
+    public void releaseTreePermission(Uri treeUri) {
+        if (treeUri == null) return;
+        int flags = 0;
+        for (android.content.UriPermission permission : resolver.getPersistedUriPermissions()) {
+            if (treeUri.equals(permission.getUri())) {
+                if (permission.isReadPermission()) flags |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                if (permission.isWritePermission()) flags |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                break;
+            }
+        }
+        if (flags != 0) {
+            try { resolver.releasePersistableUriPermission(treeUri, flags); }
+            catch (SecurityException ignored) { }
+        }
+        File baseline = baselineFile(treeUri);
+        if (baseline.exists()) baseline.delete();
     }
 
     /**

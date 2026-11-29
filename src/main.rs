@@ -458,6 +458,44 @@ async fn main() -> Result<()> {
             json,
             tag,
         }) => {
+            if dcode_update::uses_android_source_update() {
+                if tag.is_some() {
+                    return Err(anyhow::anyhow!("Termux source updates follow the checkout's configured branch; select a source branch/tag manually before running `dcode update`"));
+                }
+                if *check {
+                    let guidance = "Android/Termux source update mode. No Android or Linux release asset is selected. Run `dcode update` from a clean Dcode source checkout to fast-forward and rebuild.";
+                    if *json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "platform": format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+                                "update_mode": "source_rebuild",
+                                "available": null,
+                                "asset": null,
+                                "message": guidance
+                            })
+                        );
+                    } else {
+                        println!("{guidance}");
+                    }
+                    return Ok(());
+                }
+                let report =
+                    dcode_update::install_from_source_checkout(dcode_update::DEFAULT_REPO)?;
+                if *json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!(
+                        "rebuilt from source: {} -> {}",
+                        report.current, report.installed
+                    );
+                    println!("binary: {}", report.binary);
+                    if let Some(daemon) = report.daemon {
+                        println!("daemon: {daemon}");
+                    }
+                }
+                return Ok(());
+            }
             let status = dcode_update::check(dcode_update::DEFAULT_REPO, tag.as_deref()).await?;
             if *json || *check {
                 if *json {

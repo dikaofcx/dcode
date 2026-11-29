@@ -1,12 +1,14 @@
 # Updating
 
 ```bash
-dcode update --check        # current vs latest, no download
-dcode update --check --json # machine-readable
-dcode update                # install latest published release if newer
+dcode update --check        # release status, or Termux source-update guidance
+dcode update --check --json # machine-readable status / source-update mode
+dcode update                # install a newer published release, or rebuild on Termux
 dcode update --force        # reinstall selected release, even if older
-dcode update --tag v0.2.16   # select a release (add --force if not newer)
+dcode update --tag v0.2.16   # select a release (desktop platforms only)
 ```
+
+## Linux, macOS, and Windows
 
 The updater:
 
@@ -22,25 +24,40 @@ The updater:
 “Latest” means the latest published GitHub Release, not the source on `main`.
 Check [GitHub Releases](https://github.com/dikaofcx/dcode/releases) for the
 latest published version and its assets; `--force` can install an older selected
-release.
-
-The source selects Linux, macOS and Windows x86_64/ARM64 assets when they
-exist. The older `v0.2.18` release contains only Linux x86_64.
-The new non-Linux-x86_64 update paths have not been verified end-to-end;
-in particular, replacement of a running Windows executable may fail. Termux
-uses a source build and has no Android release asset. See
-[`PLATFORMS.md`](PLATFORMS.md) for the current limits.
+release. The source selects Linux, macOS and Windows x86_64/ARM64 assets when
+they exist. The older `v0.2.18` release contains only Linux x86_64. The new
+non-Linux-x86_64 update paths have not been verified end-to-end; in particular,
+replacement of a running Windows executable may fail.
 
 A checksum mismatch prevents installation. The downloaded `dcode --version`
 output must match the release version. A failed download does not replace the
 installed binary; replacement and rollback limitations are described above.
 
-Termux/Android installs are built from source; `dcode update` does not select or
-install an Android release binary. Update the checkout used for your source
-install (`git pull --ff-only`) and rerun `./packaging/install.sh`. On a GitHub
-HTTP error, the CLI reports the status plus any response text and rate-limit
-headers GitHub supplied. These observations may help diagnose a request, but a
-403 alone does not establish its cause.
+## Android / Termux
+
+There is no Android CLI release binary. Termux uses a source update route and
+never selects a Linux GNU asset. `dcode update --check` explains this route; on
+Android, `--check --json` returns `update_mode: "source_rebuild"` and does not
+query GitHub for release assets. `--tag` is not supported for source updates:
+the updater follows the source checkout's configured branch and upstream, which
+may differ from the latest published release.
+
+Running `dcode update` fast-forwards the source checkout with `git pull
+--ff-only`, then runs the supported `./packaging/install.sh` installer. Before
+pulling, it requires the Dcode repository root, the expected GitHub `origin`, a
+clean working tree (including untracked files), and a configured upstream. If
+the checkout has moved since the CLI was built, set `DCODE_SOURCE_DIR` to its
+path. The installer builds and installs `dcode` and `dcode-daemon` in the
+Termux prefix. It does not install an Android or Linux release binary.
+
+The first CLI that adds this source-update behavior cannot update itself; from
+the Dcode source checkout, run `git pull --ff-only` and then
+`./packaging/install.sh` once. Future updates can then use `dcode update`. A
+failed pull or build reports the error and does not claim that a new version was
+installed. This path is covered by unit tests but has not been verified on a
+physical Termux device.
+
+## Install location and permissions
 
 The updater replaces the current executable in its existing install location;
 that location must be writable by the current user. It does not request or use
