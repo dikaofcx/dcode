@@ -156,12 +156,13 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The standalone universal debug APK `0.4.0-beta.9` (version code 12) is available at
-[`artifacts/android/dcode-0.4.0-beta.9-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.9-universal-debug.apk)
+The standalone universal debug APK `0.4.0-beta.10` (version code 13) is available at
+[`artifacts/android/dcode-0.4.0-beta.10-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.10-universal-debug.apk)
 for review only; it is not a production build or GitHub Release asset. It
 compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
-`armeabi-v7a`, `x86_64`, and `x86`. Call is an icon-only handset beside the
-attachment control in the composer, separate from Send. The app is separate
+`armeabi-v7a`, `x86_64`, and `x86`. Call is an icon-only handset immediately
+beside the note-and-pencil control at the upper-right of the Chat header, not in
+the composer and separate from Send. The app is separate
 from the Termux CLI. A SAF-selected folder is imported into a private Rust working copy; changes are
 written back only through explicit sync, and ZIP import/export is also available.
 It supports HTTPS model endpoints, does not bundle Git, language servers,

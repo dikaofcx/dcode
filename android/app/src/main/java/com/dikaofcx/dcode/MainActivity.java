@@ -368,6 +368,18 @@ public final class MainActivity extends Activity {
             renderPage("chat");
         });
         header.addView(newChat, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
+        FrameLayout voiceCallButton = new FrameLayout(this);
+        voiceCallButton.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_MD));
+        voiceCallButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
+        voiceCallButton.setFocusable(true);
+        LineIconView callIcon = new LineIconView(this, "call");
+        callIcon.setTint(COLOR_TEXT);
+        voiceCallButton.addView(callIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        voiceCallButton.setOnClickListener(v -> startVoiceConversation());
+        LinearLayout.LayoutParams callActionParams = new LinearLayout.LayoutParams(
+                dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET));
+        callActionParams.setMarginStart(dp(UiTokens.SPACE_4));
+        header.addView(voiceCallButton, callActionParams);
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
         status = text("Ready · private workspace", 12, COLOR_ACCENT, true);
@@ -428,15 +440,6 @@ public final class MainActivity extends Activity {
         attachButton.addView(attachIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         attachButton.setOnClickListener(v -> showAttachmentOptions());
         composer.addView(attachButton, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
-        FrameLayout voiceCallButton = new FrameLayout(this);
-        voiceCallButton.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
-        voiceCallButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
-        voiceCallButton.setFocusable(true);
-        LineIconView callIcon = new LineIconView(this, "call");
-        callIcon.setTint(COLOR_TEXT);
-        voiceCallButton.addView(callIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
-        voiceCallButton.setOnClickListener(v -> startVoiceConversation());
-        composer.addView(voiceCallButton, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
         composer.addView(promptInput, new LinearLayout.LayoutParams(0, -2, 1));
 
         sendButton = text("↑", 18, COLOR_ACCENT_ON, true);
