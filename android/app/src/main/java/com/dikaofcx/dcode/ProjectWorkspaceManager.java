@@ -33,7 +33,7 @@ import java.util.Set;
  */
 public final class ProjectWorkspaceManager {
     public static final int MAX_ENTRIES = 10_000;
-    public static final long MAX_BYTES = 256L * 1024L * 1024L;
+    private static final long STORAGE_RECHECK_INTERVAL = 1024L * 1024L;
 
     private static final String[] CHILD_COLUMNS = {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -122,8 +122,9 @@ public final class ProjectWorkspaceManager {
     }
 
     /**
-     * Recursively import into a sibling staging directory. The destination is replaced only
-     * after a complete, bounded import; its previous contents are restored if activation fails.
+     * Recursively stream files into a sibling staging directory. There is no fixed byte ceiling;
+     * free app storage is checked while copying. The destination is replaced only after a complete
+     * import, and its previous contents are restored if activation fails.
      * The selected tree's SHA-256 baseline is privately stored after successful activation.
      */
     public OperationResult importTree(Uri treeUri, File destination, ProgressListener listener) {
@@ -132,11 +133,13 @@ public final class ProjectWorkspaceManager {
         if (parent == null || !parent.isDirectory()) return OperationResult.fail("Destination parent must already exist.");
         File stage = new File(parent, destination.getName() + ".stage-" + System.nanoTime());
         File backup = new File(parent, destination.getName() + ".backup-" + System.nanoTime());
-        Scan scan = new Scan(listener);
+        Scan scan = new Scan(listener, parent);
         try {
+            scan.checkStorage(1, "selected folder");
             if (!stage.mkdir()) throw new IOException("Could not create staging directory.");
             Uri root = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
             importDirectory(treeUri, root, stage, "", scan);
+            scan.checkCancelled("finalizing import");
             if (destination.exists() && !destination.renameTo(backup)) throw new IOException("Could not stage the existing workspace.");
             if (!stage.renameTo(destination)) {
                 if (backup.exists()) backup.renameTo(destination);
@@ -195,7 +198,7 @@ public final class ProjectWorkspaceManager {
                 try (InputStream in = new BufferedInputStream(new FileInputStream(source));
                      OutputStream out = new BufferedOutputStream(resolver.openOutputStream(target, "wt"))) {
                     if (out == null) throw new IOException("Provider did not open output for " + path);
-                    copyBounded(in, out, MAX_BYTES);
+                    copyStream(in, out);
                 }
             }
             // Refresh baseline only after successful completion; omitted local paths remain untouched externally.
@@ -221,6 +224,7 @@ public final class ProjectWorkspaceManager {
                 importDirectory(tree, child.uri, out, path, scan);
             } else {
                 File out = new File(target, child.name);
+                scan.checkStorage(1, path);
                 MessageDigest digest = sha256();
                 try (InputStream in = new BufferedInputStream(resolver.openInputStream(child.uri));
                      OutputStream stream = new BufferedOutputStream(new FileOutputStream(out))) {
@@ -377,22 +381,59 @@ public final class ProjectWorkspaceManager {
     private static MessageDigest sha256() throws Exception { return MessageDigest.getInstance("SHA-256"); }
     private static String sha256Hex(String s) { try { return hex(sha256().digest(s.getBytes(StandardCharsets.UTF_8))); } catch (Exception e) { throw new IllegalStateException(e); } }
     private static String hex(byte[] bytes) { StringBuilder b = new StringBuilder(); for (byte v : bytes) b.append(String.format(java.util.Locale.ROOT, "%02x", v & 0xff)); return b.toString(); }
-    private static void copyBounded(InputStream in, OutputStream out, long max) throws IOException { byte[] b = new byte[32768]; long total = 0; int n; while ((n = in.read(b)) != -1) { total += n; if (total > max) throw new IOException("File exceeds size limit."); out.write(b, 0, n); } }
+    private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] b = new byte[32768];
+        int n;
+        while ((n = in.read(b)) != -1) out.write(b, 0, n);
+    }
     private static void checkCancelled(ProgressListener l, int e, long b, String p) throws IOException { if (l != null && l.onProgress(e, b, p)) throw new IOException("Operation cancelled."); }
     private static void deleteRecursively(File f) { if (f == null || !f.exists()) return; File[] children = f.listFiles(); if (children != null) for (File c : children) deleteRecursively(c); f.delete(); }
-    private static String safeMessage(Exception e) { String m = e.getMessage(); return m == null ? "Storage operation failed." : m; }
+    private static String safeMessage(Exception e) {
+        String message = e.getMessage();
+        if (message == null) return "Storage operation failed.";
+        String lower = message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("no space left") || lower.contains("enospc")) {
+            return "Not enough free device storage to complete the operation. Free storage and retry.";
+        }
+        return message;
+    }
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        String[] units = {"KiB", "MiB", "GiB", "TiB"};
+        double value = bytes;
+        int unit = -1;
+        do { value /= 1024.0; unit++; } while (value >= 1024.0 && unit < units.length - 1);
+        return String.format(java.util.Locale.ROOT, "%.1f %s", value, units[unit]);
+    }
 
     private static final class Child { final String name, mime; final Uri uri; Child(String n, String m, Uri u) { name=n; mime=m; uri=u; } }
     private static final class Counter { int value; }
     private static final class Scan {
         int entries; long bytes; final Map<String, String> hashes = new HashMap<>();
-        final Set<String> paths = new HashSet<>(); final ProgressListener listener;
-        Scan(ProgressListener l) { listener=l; }
+        final Set<String> paths = new HashSet<>(); final ProgressListener listener; final File storageRoot;
+        long nextStorageCheckBytes;
+        Scan(ProgressListener l) { this(l, null); }
+        Scan(ProgressListener l, File root) { listener=l; storageRoot=root; }
+        void checkStorage(long needed, String p) throws IOException {
+            if (storageRoot == null) return;
+            long available = storageRoot.getUsableSpace();
+            if (available < needed) {
+                throw new IOException("Not enough free device storage to import " + p + " (" + formatBytes(available) + " available). Free storage and retry.");
+            }
+            long interval = Math.min(STORAGE_RECHECK_INTERVAL, Math.max(32L * 1024L, available / 4L));
+            nextStorageCheckBytes = bytes > Long.MAX_VALUE - interval ? Long.MAX_VALUE : bytes + interval;
+        }
+        void checkCancelled(String p) throws IOException { ProjectWorkspaceManager.checkCancelled(listener, entries, bytes, p); }
         void entry(String p) throws IOException {
             if (!paths.add(p)) throw new IOException("Duplicate relative path in tree: " + p);
             if (++entries > MAX_ENTRIES) throw new IOException("Tree exceeds 10,000 entries.");
-            checkCancelled(listener, entries, bytes, p);
+            ProjectWorkspaceManager.checkCancelled(listener, entries, bytes, p);
         }
-        void addBytes(long n, String p) throws IOException { bytes += n; if (bytes > MAX_BYTES) throw new IOException("Tree exceeds 256 MiB uncompressed."); checkCancelled(listener, entries, bytes, p); }
+        void addBytes(long n, String p) throws IOException {
+            if (n < 0 || bytes > Long.MAX_VALUE - n) throw new IOException("Project size exceeds the supported storage range.");
+            if (storageRoot != null && bytes + n >= nextStorageCheckBytes) checkStorage(n, p);
+            bytes += n;
+            ProjectWorkspaceManager.checkCancelled(listener, entries, bytes, p);
+        }
     }
 }

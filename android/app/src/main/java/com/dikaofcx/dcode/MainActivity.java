@@ -1,11 +1,14 @@
 package com.dikaofcx.dcode;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.Manifest;
 import android.app.PendingIntent;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageInfo;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -13,6 +16,8 @@ import android.app.AlertDialog;
 import android.animation.ObjectAnimator;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -22,6 +27,15 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
+import android.text.TextPaint;
+import android.text.method.LinkMovementMethod;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ClickableSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -38,6 +52,8 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -52,6 +68,9 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -90,6 +109,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private FrameLayout pageHost;
     private LinearLayout bottomNavigation;
+    private Object backCallback;
     private LinearLayout pageContent;
     private TextView[] navigationItems;
     private LinearLayout messages;
@@ -100,11 +120,19 @@ public final class MainActivity extends Activity {
     private EditText promptInput;
     private TextView sendButton;
     private TextView voiceButton;
+    private LinearLayout callActionRow;
+    private TextView voiceStateLabel;
+    private TextView voiceMuteButton;
+    private TextView voiceRetryButton;
     private File workspace;
     private long sessionId;
     private String projectName = "On-device project";
     private boolean busy;
     private boolean projectOperation;
+    private AlertDialog folderImportProgressDialog;
+    private TextView folderImportProgressText;
+    private TextView folderImportCancelButton;
+    private ProgressBar folderImportProgressBar;
     private Uri projectTree;
     private Uri pendingProjectTree;
     private int pendingProjectTreeFlags;
@@ -131,14 +159,18 @@ public final class MainActivity extends Activity {
     private TextView voiceStatus;
     private boolean voiceModeActive;
     private boolean speakNextResponse;
+    private boolean voiceMuted;
+    private boolean voiceOfflineUnavailable;
+    private boolean voiceStartPending;
+    private int voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         workspaceManager = new ProjectWorkspaceManager(this);
         Window window = getWindow();
-        window.setStatusBarColor(COLOR_BG);
-        window.setNavigationBarColor(COLOR_BG);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 29) {
             window.setNavigationBarContrastEnforced(false);
         }
@@ -153,16 +185,37 @@ public final class MainActivity extends Activity {
         restoreProjectTree();
         buildUi();
         createSession();
+        if (Build.VERSION.SDK_INT >= 33) {
+            android.window.OnBackInvokedCallback callback = this::handleSystemBack;
+            backCallback = callback;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+        }
     }
 
+    @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            handleSystemBack();
+            return;
+        }
+        if (handlePageBack()) return;
+        super.onBackPressed();
+    }
+
+    private void handleSystemBack() {
+        if (handlePageBack()) return;
+        finish();
+    }
+
+    private boolean handlePageBack() {
         if (!"chat".equals(currentPage)) {
             if ("voice".equals(currentPage)) finishVoiceConversation();
             navigateBack();
-            return;
+            return true;
         }
-        super.onBackPressed();
+        return false;
     }
 
     private void restoreProjectTree() {
@@ -219,7 +272,7 @@ public final class MainActivity extends Activity {
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView menu = text("☰", 22, COLOR_TEXT, false);
         menu.setGravity(Gravity.CENTER);
-        menu.setBackground(round(COLOR_SURFACE_2, 26));
+        menu.setBackground(glassSurface(26));
         menu.setContentDescription("Open Dcode menu");
         menu.setOnClickListener(v -> showSidebar());
         header.addView(menu, new LinearLayout.LayoutParams(dp(46), dp(46)));
@@ -238,7 +291,7 @@ public final class MainActivity extends Activity {
         header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
         TextView newChat = text("+", 27, COLOR_TEXT, false);
         newChat.setGravity(Gravity.CENTER);
-        newChat.setBackground(round(COLOR_SURFACE_2, 26));
+        newChat.setBackground(glassSurface(26));
         newChat.setContentDescription("Start a new chat");
         newChat.setOnClickListener(v -> {
             createSession();
@@ -270,7 +323,7 @@ public final class MainActivity extends Activity {
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.CENTER_VERTICAL);
         composer.setPadding(dp(6), dp(4), dp(6), dp(4));
-        composer.setBackground(round(COLOR_SURFACE_2, 28));
+        composer.setBackground(glassSurface(28));
         promptInput = new EditText(this);
         promptInput.setTextColor(COLOR_TEXT);
         promptInput.setHintTextColor(COLOR_MUTED);
@@ -301,19 +354,6 @@ public final class MainActivity extends Activity {
         composer.addView(attachButton, new LinearLayout.LayoutParams(dp(46), dp(48)));
         composer.addView(promptInput, new LinearLayout.LayoutParams(0, -2, 1));
 
-        voiceButton = text("", 16, COLOR_TEXT, false);
-        voiceButton.setGravity(Gravity.CENTER);
-        voiceButton.setBackgroundColor(Color.TRANSPARENT);
-        android.graphics.drawable.Drawable microphone = getDrawable(R.drawable.ic_mic);
-        if (microphone != null) {
-            microphone = microphone.mutate();
-            microphone.setTint(COLOR_TEXT);
-            voiceButton.setCompoundDrawables(null, microphone, null, null);
-        }
-        voiceButton.setContentDescription("Start local voice conversation");
-        voiceButton.setOnClickListener(v -> startVoiceConversation());
-        composer.addView(voiceButton, new LinearLayout.LayoutParams(dp(46), dp(48)));
-
         sendButton = text("↑", 25, COLOR_BG, true);
         sendButton.setGravity(Gravity.CENTER);
         sendButton.setBackground(round(COLOR_ACCENT, 26));
@@ -323,6 +363,16 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams composerParams = new LinearLayout.LayoutParams(-1, -2);
         composerParams.topMargin = dp(8);
         root.addView(composer, composerParams);
+
+        callActionRow = new LinearLayout(this);
+        callActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        callActionRow.setPadding(0, dp(6), 0, 0);
+        voiceButton = actionButton("☎  Call Dcode · offline speech", COLOR_SURFACE_2, COLOR_TEXT);
+        voiceButton.setGravity(Gravity.CENTER);
+        voiceButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
+        voiceButton.setOnClickListener(v -> startVoiceConversation());
+        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-1, dp(46)));
+        root.addView(callActionRow, new LinearLayout.LayoutParams(-1, -2));
 
         appShell = new LinearLayout(this);
         appShell.setOrientation(LinearLayout.VERTICAL);
@@ -360,6 +410,9 @@ public final class MainActivity extends Activity {
             }
             if (privacyNote != null && Build.VERSION.SDK_INT >= 30) {
                 privacyNote.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+            }
+            if (callActionRow != null && Build.VERSION.SDK_INT >= 30) {
+                callActionRow.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
             }
             return insets;
         });
@@ -406,22 +459,29 @@ public final class MainActivity extends Activity {
 
     private LinearLayout createBottomNavigation() {
         LinearLayout bar = new LinearLayout(this);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(4), dp(8), dp(4));
-        bar.setBackgroundColor(COLOR_SURFACE);
+        bar.setGravity(Gravity.CENTER);
+        bar.setPadding(dp(18), dp(5), dp(18), dp(8));
+        bar.setBackgroundColor(Color.TRANSPARENT);
+        LinearLayout dock = new LinearLayout(this);
+        dock.setGravity(Gravity.CENTER_VERTICAL);
+        dock.setPadding(dp(6), dp(5), dp(6), dp(5));
+        dock.setBackground(glassSurface(28));
+        dock.setElevation(dp(5));
+        bar.addView(dock, new LinearLayout.LayoutParams(-1, -2));
         String[] labels = {"Chat", "Project", "More"};
         String[] routes = {"chat", "project", "more"};
+        String[] icons = {"⌂", "▤", "•••"};
         navigationItems = new TextView[labels.length];
         for (int i = 0; i < labels.length; i++) {
             final String route = routes[i];
-            TextView item = text(labels[i], 12, COLOR_MUTED, true);
+            TextView item = text(icons[i] + "\n" + labels[i], 10, COLOR_MUTED, true);
             item.setGravity(Gravity.CENTER);
-            item.setMinHeight(dp(48));
-            item.setPadding(dp(8), dp(8), dp(8), dp(8));
+            item.setMinHeight(dp(54));
+            item.setPadding(dp(4), dp(4), dp(4), dp(4));
             item.setContentDescription("Open " + labels[i] + " page");
             item.setOnClickListener(v -> navigateToPage(route));
             navigationItems[i] = item;
-            bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+            dock.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
         }
         return bar;
     }
@@ -432,7 +492,9 @@ public final class MainActivity extends Activity {
                 ? 0 : "project".equals(currentPage) ? 1 : 2;
         for (int i = 0; i < navigationItems.length; i++) {
             navigationItems[i].setTextColor(i == selected ? COLOR_ACCENT : COLOR_MUTED);
-            navigationItems[i].setBackground(round(i == selected ? COLOR_SURFACE_2 : COLOR_SURFACE, 16));
+            navigationItems[i].setBackground(i == selected
+                    ? round(Color.argb(44, 182, 243, 106), 18)
+                    : round(Color.TRANSPARENT, 18));
         }
     }
 
@@ -453,6 +515,7 @@ public final class MainActivity extends Activity {
 
     private void renderPage(String page) {
         if (pageHost == null) return;
+        if (!"voice".equals(page) && "voice".equals(currentPage)) finishVoiceConversation();
         View screen;
         switch (page) {
             case "project": screen = buildProjectPage(); break;
@@ -468,6 +531,9 @@ public final class MainActivity extends Activity {
         pageHost.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         currentPage = page;
         updateNavigationSelection();
+        if (bottomNavigation != null) {
+            bottomNavigation.setVisibility("voice".equals(page) ? View.GONE : View.VISIBLE);
+        }
     }
 
     private LinearLayout createPageShell(String title) {
@@ -513,7 +579,7 @@ public final class MainActivity extends Activity {
     private TextView addPageNote(LinearLayout content, String message) {
         TextView note = text(message, 13, COLOR_MUTED, false);
         note.setPadding(dp(16), dp(14), dp(16), dp(14));
-        note.setBackground(round(COLOR_SURFACE, 18));
+        note.setBackground(glassSurface(18));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(14);
         content.addView(note, params);
@@ -530,19 +596,22 @@ public final class MainActivity extends Activity {
         content.addView(name, new LinearLayout.LayoutParams(-1, -2));
         boolean linked = projectTree != null;
         String rootDescription = "Rust engine working directory:\n" + workspace.getAbsolutePath()
-                + "\n\nThe engine edits this app-private working copy. A selected Android folder is imported here, then explicit sync writes changed/new files back through Android's document provider.";
+                + (linked
+                ? "\n\nActive folder: " + folderDisplayName(projectTree) + ". Its contents are imported here; Rust edits this private working copy. `pwd` is expected to show this app-private path. Tap Sync to write changed/new files back through Android's document provider."
+                : "\n\nThe engine edits this app-private working copy. Choose a folder, then tap Import & use this folder to copy its contents here. Rust's `pwd` will still show this private path; explicit sync writes changed/new files back through Android's document provider.");
         addPageNote(content, rootDescription);
         if (!projectRestoreMessage.isEmpty()) addPageNote(content, projectRestoreMessage);
         projectPageStatus = text(pendingProjectTree != null || pendingProjectZip != null
-                ? "Selection pending. Confirm below to make it active."
-                : linked ? "Folder connected · this working copy is the active Rust project." : "No external folder connected · this app workspace is active.",
+                ? "Folder selected, not active yet. Tap “Import & use this folder” below to make its contents the active project."
+                : linked ? "Active project: " + folderDisplayName(projectTree) + " · imported local copy."
+                : "No external folder connected · this app workspace is active.",
                 12, COLOR_ACCENT, true);
         projectPageStatus.setPadding(dp(2), dp(6), dp(2), dp(12));
         content.addView(projectPageStatus, new LinearLayout.LayoutParams(-1, -2));
 
         if (pendingProjectTree != null) {
             String pendingName = folderDisplayName(pendingProjectTree);
-            addPageNote(content, "Selected folder: " + pendingName + "\nImporting it replaces the active working copy. Unsynced edits in the current copy may be lost.");
+            addPageNote(content, "Selected folder: " + pendingName + "\nIt is not active until you tap “Import & use this folder.” Import replaces Dcode's current working copy; sync or export unsynced edits you want to keep first.");
             addPageButton(content, "Import & use this folder", this::activatePendingProjectTree);
             addPageButton(content, "Cancel folder selection", () -> {
                 pendingProjectTree = null;
@@ -597,23 +666,81 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout buildVoicePage() {
-        LinearLayout page = createPageShell("Local voice");
+        LinearLayout page = createPageShell("Voice call");
         LinearLayout content = pageContent;
-        addPageNote(content, "Speech recognition stays on-device. Only the recognized text is sent to your configured model, and the microphone starts only when you tap Listen.");
-        if (voiceStatus == null) voiceStatus = text("Ready when you are.", 14, COLOR_TEXT, false);
-        voiceStatus.setPadding(dp(2), dp(8), dp(2), dp(14));
-        content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
-        if (LocalVoiceChat.isOfflineRecognitionAvailable(this)) {
-            addPageButton(content, "Listen once", () -> {
-                if (localVoiceChat != null) localVoiceChat.listenOnce();
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        TextView avatar = text("D", 48, COLOR_ACCENT, true);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(round(COLOR_SURFACE_2, 64));
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(116), dp(116));
+        avatarParams.topMargin = dp(20);
+        avatarParams.bottomMargin = dp(16);
+        content.addView(avatar, avatarParams);
+
+        TextView agent = text("Dcode", 22, COLOR_TEXT, true);
+        agent.setGravity(Gravity.CENTER);
+        content.addView(agent, new LinearLayout.LayoutParams(-1, -2));
+        TextView subtitle = text("Voice conversation", 13, COLOR_MUTED, false);
+        subtitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-1, -2);
+        subtitleParams.topMargin = dp(4);
+        content.addView(subtitle, subtitleParams);
+
+        if (voiceOfflineUnavailable) {
+            voiceStateLabel = text("Offline speech unavailable", 17, COLOR_TEXT, true);
+            voiceStateLabel.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
+            stateParams.topMargin = dp(22);
+            content.addView(voiceStateLabel, stateParams);
+            voiceStatus = text("This device does not provide Android on-device speech recognition. No online speech service was used. You can continue by typing in chat.", 14, COLOR_MUTED, false);
+            voiceStatus.setGravity(Gravity.CENTER);
+            voiceStatus.setPadding(dp(8), dp(10), dp(8), dp(16));
+            content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+            addPageButton(content, "Return to text chat", () -> {
+                voiceOfflineUnavailable = false;
+                renderPage("chat");
             });
-        } else {
-            addPageNote(content, "On-device recognition is unavailable on this device. Dcode will not fall back to an online recognizer.");
+            return page;
         }
-        addPageButton(content, "End voice chat", () -> {
+
+        voiceStateLabel = text(voiceModeActive ? "Connecting…" : "Call ended", 18, COLOR_ACCENT, true);
+        voiceStateLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
+        stateParams.topMargin = dp(22);
+        content.addView(voiceStateLabel, stateParams);
+        voiceStatus = text(voiceModeActive
+                ? "On-device speech only · microphone activates during listening turns."
+                : "The microphone is off. Start a new call from the chat composer.", 14, COLOR_MUTED, false);
+        voiceStatus.setGravity(Gravity.CENTER);
+        voiceStatus.setPadding(dp(8), dp(10), dp(8), dp(16));
+        content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        if (!voiceModeActive) {
+            addPageButton(content, "Return to text chat", () -> renderPage("chat"));
+            return page;
+        }
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER);
+        voiceMuteButton = actionButton(voiceMuted ? "Unmute mic" : "Mute mic", COLOR_SURFACE_2, COLOR_TEXT);
+        voiceMuteButton.setContentDescription(voiceMuted ? "Unmute microphone" : "Mute microphone");
+        voiceMuteButton.setOnClickListener(v -> toggleVoiceMute());
+        LinearLayout.LayoutParams muteParams = new LinearLayout.LayoutParams(0, dp(54), 1);
+        muteParams.rightMargin = dp(8);
+        controls.addView(voiceMuteButton, muteParams);
+        TextView end = actionButton("End call", Color.rgb(218, 77, 83), Color.WHITE);
+        end.setContentDescription("End voice call and turn off the microphone");
+        end.setOnClickListener(v -> {
             finishVoiceConversation();
             renderPage("chat");
         });
+        controls.addView(end, new LinearLayout.LayoutParams(0, dp(54), 1));
+        content.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+        voiceRetryButton = addPageButton(content, "Listen again", this::startVoiceListening);
+        voiceRetryButton.setVisibility(View.GONE);
+        addPageNote(content, "Speech input and voice output use installed on-device Android services only. No cloud speech fallback is used. Only the recognized text is sent to your configured model endpoint.");
         return page;
     }
 
@@ -708,7 +835,7 @@ public final class MainActivity extends Activity {
         view.setMaxLines(2);
         view.setPadding(dp(16), dp(10), dp(16), dp(10));
         view.setMinHeight(dp(48));
-        view.setBackground(round(background, 16));
+        view.setBackground(background == COLOR_SURFACE_2 ? glassSurface(16) : round(background, 16));
         return view;
     }
 
@@ -727,6 +854,14 @@ public final class MainActivity extends Activity {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(color);
         shape.setCornerRadius(dp(radiusDp));
+        return shape;
+    }
+
+    private GradientDrawable glassSurface(int radiusDp) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(Color.argb(194, 29, 35, 43));
+        shape.setCornerRadius(dp(radiusDp));
+        shape.setStroke(dp(1), Color.argb(54, 236, 239, 232));
         return shape;
     }
 
@@ -851,7 +986,7 @@ public final class MainActivity extends Activity {
             String apiKey = SecretStore.read(this);
             sessionId = DcodeBridge.nativeCreateSession(
                     workspace.getAbsolutePath(), model, baseUrl, apiKey, protocol, visionModel, this);
-            status.setText("READY · PRIVATE WORKSPACE");
+            status.setText(readyStatusText());
         } catch (Throwable error) {
             sessionId = 0;
             status.setText("ENGINE UNAVAILABLE");
@@ -922,10 +1057,11 @@ public final class MainActivity extends Activity {
                 sendButton.setText("↑");
                 sendButton.setContentDescription("Send message");
                 sendButton.setAlpha(1f);
-                status.setText("READY · PRIVATE WORKSPACE");
+                status.setText(readyStatusText());
                 boolean shouldSpeak = speakNextResponse;
                 speakNextResponse = false;
                 if (shouldSpeak && voiceModeActive && localVoiceChat != null) {
+                    setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking", "Model reply received; preparing offline speech output…");
                     localVoiceChat.speak(finalResponse);
                 } else if (!voiceModeActive) {
                     promptInput.requestFocus();
@@ -937,12 +1073,18 @@ public final class MainActivity extends Activity {
     }
 
     private void startVoiceConversation() {
-        if (!LocalVoiceChat.isOfflineRecognitionAvailable(this)) {
-            voiceStatus = text("Offline recognition is unavailable on this device. Dcode will not fall back to an online recognizer; text chat is still available.", 14, COLOR_MUTED, false);
+        if (voiceModeActive) return;
+        if (busy || projectOperation) {
+            toast("Wait for the current Dcode operation before starting a voice call.");
+            return;
+        }
+        voiceOfflineUnavailable = !LocalVoiceChat.isOfflineRecognitionAvailable(this);
+        if (voiceOfflineUnavailable) {
             navigateToPage("voice");
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voiceStartPending = true;
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
             return;
         }
@@ -951,36 +1093,122 @@ public final class MainActivity extends Activity {
 
     private void openVoicePanel() {
         if (voiceModeActive) return;
+        if (!LocalVoiceChat.isOfflineRecognitionAvailable(this)) {
+            voiceOfflineUnavailable = true;
+            navigateToPage("voice");
+            return;
+        }
+        voiceOfflineUnavailable = false;
         voiceModeActive = true;
-        voiceStatus = text("Preparing offline voice…", 13, COLOR_TEXT, false);
+        voiceMuted = false;
+        voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
+        DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_START);
         navigateToPage("voice");
         localVoiceChat = new LocalVoiceChat(this, new LocalVoiceChat.Listener() {
             @Override public void onStatus(String message) {
-                runOnUiThread(() -> {
-                    if (voiceStatus != null && voiceModeActive) voiceStatus.setText(message);
-                });
+                runOnUiThread(() -> handleLocalVoiceStatus(message));
             }
             @Override public void onTranscript(String transcript) {
                 runOnUiThread(() -> {
                     if (!voiceModeActive || isFinishing()) return;
-                    if (voiceStatus != null) voiceStatus.setText("Heard: " + transcript + "\nSending text to the configured model…");
+                    setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking", "Speech recognized on-device. Sending only its text to the configured model…");
                     promptInput.setText(transcript);
                     speakNextResponse = true;
                     sendPrompt();
                 });
             }
+            @Override public void onSpeechCompleted() {
+                runOnUiThread(() -> {
+                    if (voiceModeActive && !voiceMuted && !busy) startVoiceListening();
+                });
+            }
         });
         localVoiceChat.prepare();
+        startVoiceListening();
+    }
+
+    private void startVoiceListening() {
+        if (!voiceModeActive || voiceMuted || busy || localVoiceChat == null) return;
+        setVoiceStage(DcodeBridge.VOICE_EVENT_LISTEN, "Listening", "On-device recognition is active. The microphone turns off when this listening turn ends.");
+        localVoiceChat.listenOnce();
+    }
+
+    private void setVoiceStage(int event, String title, String detail) {
+        if (!voiceModeActive) return;
+        voiceCurrentEvent = event;
+        DcodeBridge.nativeVoiceCallTransition(event);
+        if (voiceStateLabel != null) voiceStateLabel.setText(title);
+        if (voiceStatus != null) voiceStatus.setText(detail);
+        if (voiceRetryButton != null) {
+            voiceRetryButton.setVisibility("Listening paused".equals(title) && !voiceMuted ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void handleLocalVoiceStatus(String message) {
+        if (!voiceModeActive || message == null) return;
+        if (message.startsWith("Listening now") || message.startsWith("Starting on-device recognizer")) {
+            if (!voiceMuted) setVoiceStage(DcodeBridge.VOICE_EVENT_LISTEN, "Listening", "On-device recognition is active. The microphone turns off when this listening turn ends.");
+            return;
+        }
+        if (message.startsWith("Finishing on-device transcription")) {
+            setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking", "Transcribing on this device. The microphone is off.");
+            return;
+        }
+        if (message.startsWith("Speaking with")) {
+            setVoiceStage(DcodeBridge.VOICE_EVENT_SPEAK, "Speaking", "Offline voice output is playing. The microphone is off.");
+            return;
+        }
+        if (message.startsWith("Offline recognition paused")
+                || message.startsWith("No speech was recognized")
+                || message.startsWith("Could not start the on-device recognizer")) {
+            if (voiceMuted) return;
+            setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Listening paused", message);
+            return;
+        }
+        if (voiceStatus != null) voiceStatus.setText(message);
+    }
+
+    private void toggleVoiceMute() {
+        if (!voiceModeActive) return;
+        voiceMuted = !voiceMuted;
+        if (voiceMuteButton != null) {
+            voiceMuteButton.setText(voiceMuted ? "Unmute mic" : "Mute mic");
+            voiceMuteButton.setContentDescription(voiceMuted ? "Unmute microphone" : "Mute microphone");
+        }
+        if (voiceMuted) {
+            DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_MUTE);
+            if (localVoiceChat != null) localVoiceChat.stopListening();
+            if (voiceCurrentEvent == DcodeBridge.VOICE_EVENT_LISTEN || voiceCurrentEvent == DcodeBridge.VOICE_EVENT_READY
+                    || voiceCurrentEvent == DcodeBridge.VOICE_EVENT_START) {
+                voiceCurrentEvent = DcodeBridge.VOICE_EVENT_READY;
+                if (voiceStateLabel != null) voiceStateLabel.setText("Microphone muted");
+            }
+            if (voiceStatus != null) voiceStatus.setText("Microphone is off. Tap Unmute mic to resume on-device listening.");
+            if (voiceRetryButton != null) voiceRetryButton.setVisibility(View.GONE);
+        } else {
+            DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_UNMUTE);
+            if (busy || (localVoiceChat != null && localVoiceChat.isSpeaking())) {
+                if (voiceStatus != null) voiceStatus.setText("Microphone unmuted; it stays off while Dcode finishes this reply.");
+            } else {
+                startVoiceListening();
+            }
+        }
     }
 
     private void finishVoiceConversation() {
+        if (voiceModeActive) DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_END);
         voiceModeActive = false;
+        voiceMuted = false;
+        voiceStartPending = false;
         speakNextResponse = false;
         if (localVoiceChat != null) {
             localVoiceChat.close();
             localVoiceChat = null;
         }
         voiceStatus = null;
+        voiceStateLabel = null;
+        voiceMuteButton = null;
+        voiceRetryButton = null;
         voiceDialog = null;
     }
 
@@ -988,7 +1216,9 @@ public final class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_RECORD_AUDIO) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            boolean shouldStart = voiceStartPending;
+            voiceStartPending = false;
+            if (shouldStart && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 openVoicePanel();
             } else {
                 toast("Microphone permission was not granted. Dcode did not start listening.");
@@ -1001,20 +1231,354 @@ public final class MainActivity extends Activity {
             messages.removeView(emptyState);
         }
         messages.setGravity(Gravity.TOP);
+        LinearLayout message = new LinearLayout(this);
+        message.setOrientation(LinearLayout.VERTICAL);
         TextView label = text(speaker, 10, user ? COLOR_ACCENT : COLOR_MUTED, true);
-        label.setPadding(dp(3), dp(10), dp(3), dp(5));
-        TextView body = text(content, 14, COLOR_TEXT, false);
-        body.setTextIsSelectable(true);
-        body.setPadding(dp(14), dp(12), dp(14), dp(12));
-        body.setBackground(round(user ? COLOR_SURFACE_2 : COLOR_SURFACE, 16));
-        LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(-1, -2);
-        messages.addView(label);
-        messages.addView(body, bodyParams);
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label, new LinearLayout.LayoutParams(0, dp(28), 1));
+        TextView copy = text("Copy", 11, COLOR_MUTED, true);
+        copy.setGravity(Gravity.CENTER);
+        copy.setPadding(dp(10), dp(4), dp(4), dp(4));
+        copy.setContentDescription("Copy this message");
+        copy.setOnClickListener(v -> copyTextToClipboard("message", content));
+        header.addView(copy, new LinearLayout.LayoutParams(-2, dp(28)));
+        message.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.VERTICAL);
+        bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
+        bubble.setBackground(glassSurface(18));
+        String displayContent = user ? stripImageMentions(content) : content;
+        ArrayList<File> attachedImages = user ? findImageAttachments(content) : new ArrayList<>();
+        if (displayContent.isEmpty() && !attachedImages.isEmpty()) displayContent = "Shared an image";
+        if (!displayContent.isEmpty()) renderMarkdown(bubble, displayContent, user);
+        for (File image : attachedImages) addImageAttachmentPreview(bubble, image);
+        if (bubble.getChildCount() == 0) addMarkdownText(bubble, "…", 14, COLOR_TEXT, false);
+        message.addView(bubble, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams messageParams = new LinearLayout.LayoutParams(-1, -2);
+        messageParams.bottomMargin = dp(10);
+        messages.addView(message, messageParams);
         messages.post(() -> {
             if (messages.getParent() instanceof ScrollView) {
                 ((ScrollView) messages.getParent()).fullScroll(View.FOCUS_DOWN);
             }
         });
+    }
+
+    private void copyTextToClipboard(String label, String value) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return;
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
+        toast("Copied to clipboard.");
+    }
+
+    private String stripImageMentions(String content) {
+        return content.replaceAll("(?<!\\S)@attachments/[A-Za-z0-9._-]+", " ").trim();
+    }
+
+    private ArrayList<File> findImageAttachments(String content) {
+        ArrayList<File> result = new ArrayList<>();
+        File directory = new File(workspace, "attachments");
+        String canonicalDirectory;
+        try {
+            canonicalDirectory = directory.getCanonicalPath();
+        } catch (Exception ignored) {
+            return result;
+        }
+        for (String token : content.split("\\s+")) {
+            int marker = token.indexOf("@attachments/");
+            if (marker < 0) continue;
+            String tail = token.substring(marker + "@attachments/".length());
+            int length = 0;
+            while (length < tail.length()) {
+                char c = tail.charAt(length);
+                if (!(Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == '.')) break;
+                length++;
+            }
+            if (length == 0) continue;
+            String name = tail.substring(0, length);
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
+            if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                    || lower.endsWith(".gif") || lower.endsWith(".webp"))) continue;
+            try {
+                File image = new File(directory, name).getCanonicalFile();
+                if (image.isFile() && image.length() > 0 && image.length() <= MAX_IMAGE_ATTACHMENT_BYTES
+                        && image.getParentFile() != null && canonicalDirectory.equals(image.getParentFile().getCanonicalPath())
+                        && !result.contains(image)) {
+                    result.add(image);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return result;
+    }
+
+    private void addImageAttachmentPreview(LinearLayout container, File file) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(8), dp(7), dp(8), dp(8));
+        card.setBackground(glassSurface(14));
+        TextView caption = text("IMAGE · " + file.getName(), 10, COLOR_MUTED, true);
+        caption.setMaxLines(1);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        caption.setPadding(dp(2), 0, dp(2), dp(6));
+        card.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+        Bitmap bitmap = decodeAttachmentPreview(file);
+        if (bitmap != null) {
+            ImageView image = new ImageView(this);
+            image.setImageBitmap(bitmap);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setAdjustViewBounds(true);
+            image.setMaxHeight(dp(260));
+            image.setBackground(round(COLOR_BG, 12));
+            image.setClipToOutline(true);
+            card.addView(image, new LinearLayout.LayoutParams(-1, dp(230)));
+        } else {
+            TextView unavailable = text("Preview unavailable on this device; the supported image file remains attached.", 12, COLOR_MUTED, false);
+            card.addView(unavailable, new LinearLayout.LayoutParams(-1, -2));
+        }
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(8);
+        container.addView(card, params);
+    }
+
+    private Bitmap decodeAttachmentPreview(File file) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 1;
+        while (Math.max(bounds.outWidth / options.inSampleSize, bounds.outHeight / options.inSampleSize) > 1400
+                && options.inSampleSize < 32) {
+            options.inSampleSize *= 2;
+        }
+        options.inPreferredConfig = Bitmap.Config.RGB_565;
+        try {
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+        } catch (OutOfMemoryError ignored) {
+            return null;
+        }
+    }
+
+    private void renderMarkdown(LinearLayout container, String markdown, boolean user) {
+        String[] lines = markdown.split("\\n", -1);
+        StringBuilder paragraph = new StringBuilder();
+        StringBuilder code = new StringBuilder();
+        boolean inCode = false;
+        String language = "";
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("```")) {
+                if (inCode) {
+                    addCodeBlock(container, code.toString(), language);
+                    code.setLength(0);
+                    language = "";
+                    inCode = false;
+                } else {
+                    flushMarkdownParagraph(container, paragraph, user);
+                    inCode = true;
+                    language = trimmed.substring(3).trim();
+                }
+                continue;
+            }
+            if (inCode) {
+                if (code.length() > 0) code.append('\n');
+                code.append(line);
+                continue;
+            }
+            if (trimmed.isEmpty()) {
+                flushMarkdownParagraph(container, paragraph, user);
+                continue;
+            }
+            if (trimmed.matches("[-*_]{3,}")) {
+                flushMarkdownParagraph(container, paragraph, user);
+                View divider = new View(this);
+                divider.setBackgroundColor(Color.argb(68, 236, 239, 232));
+                LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(-1, dp(1));
+                dividerParams.topMargin = dp(5);
+                dividerParams.bottomMargin = dp(9);
+                container.addView(divider, dividerParams);
+                continue;
+            }
+            int headingLevel = 0;
+            while (headingLevel < trimmed.length() && trimmed.charAt(headingLevel) == '#') headingLevel++;
+            if (headingLevel > 0 && headingLevel <= 6 && headingLevel < trimmed.length() && trimmed.charAt(headingLevel) == ' ') {
+                flushMarkdownParagraph(container, paragraph, user);
+                addMarkdownText(container, trimmed.substring(headingLevel + 1), headingLevel <= 2 ? 17 : 15, COLOR_TEXT, true);
+                continue;
+            }
+            if (trimmed.startsWith(">")) {
+                flushMarkdownParagraph(container, paragraph, user);
+                addMarkdownText(container, "┃ " + trimmed.substring(1).trim(), 13, COLOR_MUTED, false);
+                continue;
+            }
+            if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ")) {
+                flushMarkdownParagraph(container, paragraph, user);
+                addMarkdownText(container, "•  " + trimmed.substring(2), 14, COLOR_TEXT, false);
+                continue;
+            }
+            if (trimmed.matches("^\\d+\\.\\s+.*")) {
+                flushMarkdownParagraph(container, paragraph, user);
+                addMarkdownText(container, trimmed, 14, COLOR_TEXT, false);
+                continue;
+            }
+            if (paragraph.length() > 0) paragraph.append('\n');
+            paragraph.append(line);
+        }
+        if (inCode) addCodeBlock(container, code.toString(), language);
+        flushMarkdownParagraph(container, paragraph, user);
+    }
+
+    private void flushMarkdownParagraph(LinearLayout container, StringBuilder paragraph, boolean user) {
+        if (paragraph.length() == 0) return;
+        addMarkdownText(container, paragraph.toString(), 14, COLOR_TEXT, false);
+        paragraph.setLength(0);
+    }
+
+    private void addMarkdownText(LinearLayout container, String value, float size, int color, boolean bold) {
+        TextView body = text("", size, color, bold);
+        body.setText(formatInlineMarkdown(value));
+        body.setTextIsSelectable(true);
+        body.setMovementMethod(LinkMovementMethod.getInstance());
+        body.setLinkTextColor(COLOR_ACCENT);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(5);
+        container.addView(body, params);
+    }
+
+    private SpannableStringBuilder formatInlineMarkdown(String value) {
+        SpannableStringBuilder formatted = new SpannableStringBuilder(value);
+        applySafeMarkdownLinks(formatted);
+        applyDelimitedMarkup(formatted, Pattern.compile("`([^`]+)`"), 0);
+        applyDelimitedMarkup(formatted, Pattern.compile("\\*\\*(.+?)\\*\\*"), 1);
+        applyDelimitedMarkup(formatted, Pattern.compile("__(.+?)__"), 1);
+        applyDelimitedMarkup(formatted, Pattern.compile("\\*([^*]+)\\*"), 2);
+        applyDelimitedMarkup(formatted, Pattern.compile("_([^_]+)_"), 2);
+        return formatted;
+    }
+
+    private void applySafeMarkdownLinks(SpannableStringBuilder formatted) {
+        Pattern links = Pattern.compile("\\[([^\\]]+)\\]\\(([^\\s)]+)\\)");
+        int cursor = 0;
+        while (cursor < formatted.length()) {
+            Matcher matcher = links.matcher(formatted);
+            if (!matcher.find(cursor)) break;
+            String label = matcher.group(1);
+            String url = matcher.group(2);
+            if (!isSafeExternalUrl(url)) {
+                cursor = matcher.end();
+                continue;
+            }
+            int start = matcher.start();
+            formatted.replace(start, matcher.end(), label);
+            int end = start + label.length();
+            formatted.setSpan(new SafeMarkdownLinkSpan(url), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            cursor = end;
+        }
+    }
+
+    private void applyDelimitedMarkup(SpannableStringBuilder formatted, Pattern pattern, int style) {
+        int cursor = 0;
+        while (cursor < formatted.length()) {
+            Matcher matcher = pattern.matcher(formatted);
+            if (!matcher.find(cursor)) break;
+            int start = matcher.start();
+            String value = matcher.group(1);
+            formatted.replace(start, matcher.end(), value);
+            int end = start + value.length();
+            if (end > start) {
+                if (style == 0) {
+                    formatted.setSpan(new TypefaceSpan("monospace"), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    formatted.setSpan(new BackgroundColorSpan(Color.argb(90, 182, 243, 106)), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else {
+                    formatted.setSpan(new StyleSpan(style == 1 ? Typeface.BOLD : Typeface.ITALIC), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+            cursor = end;
+        }
+    }
+
+    private void addCodeBlock(LinearLayout container, String source, String language) {
+        String code = prettyPrintCode(source, language);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable background = round(Color.argb(226, 11, 14, 18), 15);
+        background.setStroke(dp(1), Color.argb(54, 236, 239, 232));
+        card.setBackground(background);
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView languageLabel = text(language.isEmpty() ? "CODE" : language.toUpperCase(java.util.Locale.ROOT), 10, COLOR_ACCENT, true);
+        heading.addView(languageLabel, new LinearLayout.LayoutParams(0, dp(28), 1));
+        TextView copy = text("Copy", 11, COLOR_TEXT, true);
+        copy.setGravity(Gravity.CENTER);
+        copy.setPadding(dp(8), dp(4), dp(4), dp(4));
+        copy.setOnClickListener(v -> copyTextToClipboard("code", code));
+        copy.setContentDescription("Copy code block");
+        heading.addView(copy, new LinearLayout.LayoutParams(-2, dp(28)));
+        card.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        HorizontalScrollView horizontal = new HorizontalScrollView(this);
+        horizontal.setHorizontalScrollBarEnabled(true);
+        horizontal.setFillViewport(false);
+        TextView snippet = text(code, 13, COLOR_TEXT, false);
+        snippet.setTypeface(Typeface.MONOSPACE);
+        snippet.setTextIsSelectable(true);
+        snippet.setHorizontallyScrolling(true);
+        snippet.setPadding(dp(2), dp(5), dp(8), dp(8));
+        horizontal.addView(snippet, new FrameLayout.LayoutParams(-2, -2));
+        card.addView(horizontal, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(4);
+        params.bottomMargin = dp(8);
+        container.addView(card, params);
+    }
+
+    private String prettyPrintCode(String code, String language) {
+        if (!"json".equalsIgnoreCase(language)) return code;
+        try {
+            String trimmed = code.trim();
+            if (trimmed.startsWith("[")) return new JSONArray(trimmed).toString(2);
+            if (trimmed.startsWith("{")) return new JSONObject(trimmed).toString(2);
+        } catch (Exception ignored) {
+        }
+        return code;
+    }
+
+    private boolean isSafeExternalUrl(String value) {
+        try {
+            Uri uri = Uri.parse(value);
+            String scheme = uri.getScheme();
+            return ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null && uri.getUserInfo() == null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private final class SafeMarkdownLinkSpan extends ClickableSpan {
+        private final String url;
+
+        SafeMarkdownLinkSpan(String url) {
+            this.url = url;
+        }
+
+        @Override public void updateDrawState(TextPaint paint) {
+            super.updateDrawState(paint);
+            paint.setColor(COLOR_ACCENT);
+            paint.setUnderlineText(true);
+        }
+
+        @Override public void onClick(View widget) {
+            if (!isSafeExternalUrl(url)) return;
+            try {
+                startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Open link"));
+            } catch (Exception ignored) {
+                toast("No app is available to open this link.");
+            }
+        }
     }
 
 
@@ -1488,6 +2052,8 @@ public final class MainActivity extends Activity {
     private void activatePendingProjectTree() {
         if (pendingProjectTree == null) return;
         if (!beginProjectOperation("IMPORTING FOLDER INTO WORKING COPY…")) return;
+        final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+        showFolderImportProgressDialog(cancelRequested);
         final Uri selected = pendingProjectTree;
         final int selectedFlags = pendingProjectTreeFlags;
         final Uri previousTree = projectTree;
@@ -1496,7 +2062,18 @@ public final class MainActivity extends Activity {
             ProjectWorkspaceManager.OperationResult result;
             try {
                 workspaceManager.persistTreePermission(selected, selectedFlags);
-                result = workspaceManager.importTree(selected, workspace, null);
+                result = workspaceManager.importTree(selected, workspace, new ProjectWorkspaceManager.ProgressListener() {
+                    private long lastUpdateAt;
+                    @Override public boolean onProgress(int entries, long bytes, String relativePath) {
+                        if (cancelRequested.get()) return true;
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (lastUpdateAt == 0 || now - lastUpdateAt >= 250L) {
+                            lastUpdateAt = now;
+                            runOnUiThread(() -> updateFolderImportProgress(entries, bytes, relativePath));
+                        }
+                        return cancelRequested.get();
+                    }
+                });
             } catch (Exception error) {
                 result = ProjectWorkspaceManager.OperationResult.fail("Folder access failed: " + error.getMessage());
             }
@@ -1526,13 +2103,80 @@ public final class MainActivity extends Activity {
             } else {
                 final String message = result.message;
                 runOnUiThread(() -> {
-                    finishProjectOperation("Folder import failed: " + message + " The previous project remains active.");
+                    boolean cancelled = "Operation cancelled.".equals(message);
+                    finishProjectOperation(cancelled
+                            ? "Folder import cancelled; the previous project remains active."
+                            : "Folder import failed: " + message + " The previous project remains active.");
                     if (projectPageStatus != null && "project".equals(currentPage)) {
-                        projectPageStatus.setText("Import failed; previous project remains active. You can retry or cancel.");
+                        projectPageStatus.setText(cancelled
+                                ? "Import cancelled; previous project remains active. You can retry or cancel."
+                                : "Import failed; previous project remains active. You can retry or cancel.");
                     }
                 });
             }
         });
+    }
+    private void showFolderImportProgressDialog(AtomicBoolean cancelRequested) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(22), dp(20), dp(22), dp(18));
+        card.setBackground(round(COLOR_SURFACE, 22));
+        TextView title = text("Importing folder", 19, COLOR_TEXT, true);
+        card.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        TextView explanation = text("Large files are copied one at a time. Available device storage is checked as the import runs; the current project stays active until it finishes.", 13, COLOR_MUTED, false);
+        LinearLayout.LayoutParams explanationParams = new LinearLayout.LayoutParams(-1, -2);
+        explanationParams.topMargin = dp(8);
+        card.addView(explanation, explanationParams);
+        folderImportProgressText = text("Preparing selected folder…", 12, COLOR_TEXT, false);
+        folderImportProgressText.setMaxLines(3);
+        folderImportProgressText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams progressTextParams = new LinearLayout.LayoutParams(-1, -2);
+        progressTextParams.topMargin = dp(14);
+        card.addView(folderImportProgressText, progressTextParams);
+        folderImportProgressBar = new ProgressBar(this);
+        folderImportProgressBar.setIndeterminate(true);
+        folderImportProgressBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(COLOR_ACCENT));
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(-1, dp(5));
+        barParams.topMargin = dp(12);
+        card.addView(folderImportProgressBar, barParams);
+        folderImportCancelButton = actionButton("Cancel import", COLOR_SURFACE_2, COLOR_TEXT);
+        folderImportCancelButton.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(-1, dp(48));
+        cancelParams.topMargin = dp(16);
+        card.addView(folderImportCancelButton, cancelParams);
+        folderImportCancelButton.setOnClickListener(v -> {
+            cancelRequested.set(true);
+            folderImportCancelButton.setEnabled(false);
+            folderImportCancelButton.setText("Cancelling…");
+            if (folderImportProgressText != null) folderImportProgressText.setText("Cancelling after the current copy chunk…");
+        });
+        folderImportProgressDialog = new AlertDialog.Builder(this).setView(card).create();
+        folderImportProgressDialog.setCancelable(false);
+        folderImportProgressDialog.setCanceledOnTouchOutside(false);
+        folderImportProgressDialog.show();
+        if (folderImportProgressDialog.getWindow() != null) {
+            folderImportProgressDialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+    }
+    private void updateFolderImportProgress(int entries, long bytes, String relativePath) {
+        if (folderImportProgressDialog == null || !folderImportProgressDialog.isShowing() || folderImportProgressText == null) return;
+        String path = relativePath == null || relativePath.isEmpty() ? "Preparing selected folder…" : relativePath;
+        folderImportProgressText.setText("Copied " + formatByteCount(bytes) + " · " + entries + " entries\n" + path);
+    }
+    private void dismissFolderImportProgressDialog() {
+        if (folderImportProgressDialog != null && folderImportProgressDialog.isShowing()) folderImportProgressDialog.dismiss();
+        folderImportProgressDialog = null;
+        folderImportProgressText = null;
+        folderImportCancelButton = null;
+        folderImportProgressBar = null;
+    }
+    private String formatByteCount(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        String[] units = {"KiB", "MiB", "GiB", "TiB"};
+        double value = bytes;
+        int unit = -1;
+        do { value /= 1024.0; unit++; } while (value >= 1024.0 && unit < units.length - 1);
+        return String.format(java.util.Locale.ROOT, "%.1f %s", value, units[unit]);
     }
 
     private void showAttachmentOptions() {
@@ -1571,11 +2215,15 @@ public final class MainActivity extends Activity {
     }
 
     private void finishProjectOperation(String message) {
+        dismissFolderImportProgressDialog();
         projectOperation = false;
         promptInput.setEnabled(true);
         sendButton.setEnabled(true);
-        status.setText("READY · PRIVATE WORKSPACE");
+        status.setText(readyStatusText());
         toast(message);
+    }
+    private String readyStatusText() {
+        return projectTree == null ? "READY · PRIVATE WORKSPACE" : "READY · ACTIVE FOLDER · LOCAL COPY";
     }
 
     private boolean beginAttachmentProcessing() {
@@ -1991,6 +2639,11 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
         finishVoiceConversation();
         closeSession();
         worker.shutdownNow();

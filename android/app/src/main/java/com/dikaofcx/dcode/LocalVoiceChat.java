@@ -9,20 +9,21 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * Explicit, one-utterance voice helper. It never uses the network SpeechRecognizer:
- * recognition is enabled only through Android's on-device recognizer on API 31+.
- * TTS is selected only when Android reports a voice that does not require network.
+ * Explicit on-device speech bridge. Recognition is created only after an explicit call action,
+ * and only through Android's on-device recognizer. TTS uses only an installed offline voice.
  */
 public final class LocalVoiceChat implements AutoCloseable {
     public interface Listener {
         void onStatus(String status);
         void onTranscript(String text);
+        void onSpeechCompleted();
     }
 
     private final Activity activity;
@@ -31,6 +32,8 @@ public final class LocalVoiceChat implements AutoCloseable {
     private TextToSpeech tts;
     private Voice offlineVoice;
     private boolean ttsReady;
+    private boolean speaking;
+    private boolean closed;
     private String pendingSpeech;
 
     public LocalVoiceChat(Activity activity, Listener listener) {
@@ -43,15 +46,41 @@ public final class LocalVoiceChat implements AutoCloseable {
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
     }
 
-    /** Initializes only the local TTS capability; it does not access the microphone. */
+    /** Initializes only local TTS capability; it does not access the microphone. */
     public void prepare() {
-        if (tts != null) return;
+        if (tts != null || closed) return;
         tts = new TextToSpeech(activity, status -> {
-            if (status != TextToSpeech.SUCCESS || tts == null) {
-                listener.onStatus("Local speech output is unavailable; replies will stay on screen.");
+            if (closed || tts == null) return;
+            if (status != TextToSpeech.SUCCESS) {
+                ttsReady = true;
+                listener.onStatus("Offline speech output could not be initialized. Replies will stay on screen.");
+                completePendingWithoutAudio();
                 return;
             }
+
             ttsReady = true;
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) {
+                    if (closed) return;
+                    speaking = true;
+                    listener.onStatus("Speaking with the installed offline voice. Microphone is off.");
+                }
+
+                @Override public void onDone(String utteranceId) {
+                    finishSpeechTurn();
+                }
+
+                @Override public void onError(String utteranceId) {
+                    if (closed) return;
+                    listener.onStatus("Offline speech output failed. The reply remains available as text.");
+                    finishSpeechTurn();
+                }
+
+                @Override public void onStop(String utteranceId, boolean interrupted) {
+                    finishSpeechTurn();
+                }
+            });
+
             Set<Voice> voices = tts.getVoices();
             if (voices != null) {
                 String preferredLanguage = Locale.getDefault().getLanguage();
@@ -72,9 +101,10 @@ public final class LocalVoiceChat implements AutoCloseable {
                     }
                 }
             }
+
             if (offlineVoice != null) {
                 tts.setVoice(offlineVoice);
-                listener.onStatus("Offline voice ready. Tap the phone button to speak; the microphone is otherwise off.");
+                listener.onStatus("Offline voice output is ready.");
                 if (pendingSpeech != null) {
                     String text = pendingSpeech;
                     pendingSpeech = null;
@@ -82,12 +112,14 @@ public final class LocalVoiceChat implements AutoCloseable {
                 }
             } else {
                 listener.onStatus("No offline voice is installed. Replies will stay on screen; no network voice is used.");
+                completePendingWithoutAudio();
             }
         });
     }
 
     /** Starts one explicit recognition turn using the device-local recognizer. */
     public void listenOnce() {
+        if (closed) return;
         if (Build.VERSION.SDK_INT < 31) {
             listener.onStatus("On-device speech recognition requires Android 12 or later.");
             return;
@@ -96,22 +128,25 @@ public final class LocalVoiceChat implements AutoCloseable {
             listener.onStatus("On-device speech recognition is unavailable on this device.");
             return;
         }
+
         stopRecognizer();
         try {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
-                    listener.onStatus("Listening now · on-device · tap End to stop.");
+                    if (!closed) listener.onStatus("Listening now · on-device · tap Mute to pause.");
                 }
                 @Override public void onBeginningOfSpeech() { }
                 @Override public void onRmsChanged(float rmsdB) { }
                 @Override public void onBufferReceived(byte[] buffer) { }
                 @Override public void onEndOfSpeech() {
-                    listener.onStatus("Transcribing on this device…");
+                    if (!closed) listener.onStatus("Finishing on-device transcription… Microphone is off.");
                 }
                 @Override public void onError(int error) {
                     releaseRecognizer(false);
-                    listener.onStatus("Offline recognition failed (code " + error + "). Tap to try again; no online fallback was used.");
+                    if (!closed) {
+                        listener.onStatus("Offline recognition paused (code " + error + "). Tap Listen again to retry; no online fallback was used.");
+                    }
                 }
                 @Override public void onResults(Bundle results) {
                     String text = "";
@@ -120,7 +155,8 @@ public final class LocalVoiceChat implements AutoCloseable {
                         if (choices != null && !choices.isEmpty()) text = choices.get(0);
                     }
                     releaseRecognizer(false);
-                    if (text.trim().isEmpty()) listener.onStatus("No speech was recognized. Tap to try again.");
+                    if (closed) return;
+                    if (text.trim().isEmpty()) listener.onStatus("No speech was recognized. Tap Listen again to retry.");
                     else listener.onTranscript(text.trim());
                 }
                 @Override public void onPartialResults(Bundle partialResults) { }
@@ -140,23 +176,45 @@ public final class LocalVoiceChat implements AutoCloseable {
     }
 
     public void speak(String text) {
-        if (text == null || text.trim().isEmpty()) return;
+        if (closed || text == null || text.trim().isEmpty()) return;
         if (!ttsReady) {
             pendingSpeech = text;
             listener.onStatus("Preparing offline voice…");
             return;
         }
         if (offlineVoice == null || tts == null) {
-            listener.onStatus("No offline voice is installed. Reply is available as text only.");
+            listener.onStatus("No offline voice is installed. Reply is available as text only; no network voice is used.");
+            listener.onSpeechCompleted();
             return;
         }
+
         String spoken = text.length() > 2400 ? text.substring(0, 2390) + "…" : text;
-        tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "dcode-reply");
-        listener.onStatus("Speaking with the installed offline voice. Microphone is off.");
+        int result = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "dcode-reply");
+        if (result == TextToSpeech.ERROR) {
+            listener.onStatus("Offline speech output failed. The reply remains available as text.");
+            listener.onSpeechCompleted();
+        }
     }
 
+    public boolean isSpeaking() {
+        return speaking;
+    }
+
+    /** Stops and releases the current microphone turn without ending the call. */
     public void stopListening() {
         stopRecognizer();
+    }
+
+    private void finishSpeechTurn() {
+        if (closed) return;
+        speaking = false;
+        listener.onSpeechCompleted();
+    }
+
+    private void completePendingWithoutAudio() {
+        if (pendingSpeech == null) return;
+        pendingSpeech = null;
+        if (!closed) listener.onSpeechCompleted();
     }
 
     private void stopRecognizer() {
@@ -173,6 +231,8 @@ public final class LocalVoiceChat implements AutoCloseable {
 
     @Override
     public void close() {
+        if (closed) return;
+        closed = true;
         stopRecognizer();
         if (tts != null) {
             try { tts.stop(); } catch (Throwable ignored) { }
@@ -181,6 +241,7 @@ public final class LocalVoiceChat implements AutoCloseable {
         }
         pendingSpeech = null;
         ttsReady = false;
+        speaking = false;
         offlineVoice = null;
     }
 }

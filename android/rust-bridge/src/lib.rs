@@ -12,9 +12,11 @@ use tokio::runtime::Runtime;
 mod server;
 mod server_auth;
 mod updater;
+mod voice_call;
 
 static NEXT_SESSION_ID: AtomicI64 = AtomicI64::new(1);
 static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<Mutex<NativeSession>>>>> = OnceLock::new();
+static VOICE_CALL: OnceLock<Mutex<voice_call::VoiceCallController>> = OnceLock::new();
 
 struct NativeSession {
     runtime: Runtime,
@@ -212,6 +214,19 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCloseSession(
 ) {
     if let Ok(mut sessions) = sessions().lock() {
         sessions.remove(&session_id);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeVoiceCallTransition(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    event: jint,
+) -> jint {
+    let state = VOICE_CALL.get_or_init(|| Mutex::new(voice_call::VoiceCallController::default()));
+    match state.lock() {
+        Ok(mut call) => call.transition(event),
+        Err(_) => voice_call::PHASE_ENDED,
     }
 }
 

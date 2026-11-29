@@ -46,14 +46,24 @@ GitHub Release asset.
 The beta APK is [`dcode-0.4.0-beta.4-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.4-universal-debug.apk), version code 7. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It is debug-signed, not production-signed or a GitHub Release asset. A static UI illustration is available as [`dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png); it is not a device screenshot.
 
 The app keeps its active workspace in private app storage. A folder selected
-through Android's Storage Access Framework is imported into that working copy;
-its read/write grant is restored after restart when Android retains permission.
-Edits are sent back only through an explicit sync, which checks for outside edits
-and stops on conflicts. Project ZIP import/export is also supported. Settings
-expose `openai`, `anthropic`, and `google` protocol choices with an HTTPS API
-endpoint; an optional vision model can process image attachments. On-device
-speech recognition is available only when the device provides Android's
-recognizer (API 31+). The app does not bundle
+through Android's Storage Access Framework is streamed file by file into a
+staging copy; folder imports have no fixed byte ceiling and are constrained by
+available storage, provider behavior, and 10,000 entries. Imports show progress,
+can be cancelled, and keep the previous workspace active unless the full import
+succeeds. Its read/write grant is restored after restart when Android retains
+permission. Edits are sent back only through an explicit sync, which checks for
+outside edits and stops on conflicts. Project ZIP import/export remains
+available; ZIP imports are capped at 256 MiB unpacked. Settings expose `openai`,
+`anthropic`, and `google` protocol choices with an HTTPS API endpoint; an
+optional vision model can process image attachments.
+
+A separate **Call Dcode** action starts voice independently from Send. The
+microphone is used only after Call and permission; recognition uses Android's
+on-device service when supported (API 31+), and speech output uses installed
+non-network voices. There is no cloud-voice fallback; when local speech is
+unavailable, replies remain text while model requests still use the configured
+endpoint. Chat renders Markdown and copyable code, opens HTTP(S) links only when
+tapped, and previews PNG, JPEG, GIF, and WebP attachments up to 4 MiB. The app does not bundle
 Git, language servers, compilers, test runners, MCP servers, or a general Linux
 environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a

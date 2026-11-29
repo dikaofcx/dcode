@@ -1,6 +1,15 @@
 package com.dikaofcx.dcode;
 
 public final class DcodeBridge {
+    public static final int VOICE_EVENT_START = 1;
+    public static final int VOICE_EVENT_LISTEN = 2;
+    public static final int VOICE_EVENT_THINK = 3;
+    public static final int VOICE_EVENT_SPEAK = 4;
+    public static final int VOICE_EVENT_MUTE = 5;
+    public static final int VOICE_EVENT_UNMUTE = 6;
+    public static final int VOICE_EVENT_END = 7;
+    public static final int VOICE_EVENT_READY = 8;
+
     static {
         System.loadLibrary("dcode_android");
     }
@@ -19,6 +28,8 @@ public final class DcodeBridge {
     public static native String nativePrompt(long sessionId, String prompt);
 
     public static native void nativeCloseSession(long sessionId);
+
+    public static native int nativeVoiceCallTransition(int event);
 
     public static native String nativeResumeSession(long sessionId, String savedSessionId);
 
