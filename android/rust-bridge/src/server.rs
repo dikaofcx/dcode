@@ -288,20 +288,29 @@ pub fn set_server_password(password: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn ensure_tunnel_password(auth: &ServerAuth) -> Result<()> {
+    if !auth.permits_public_tunnel() {
+        return Err(anyhow!("Change the default/short password before starting a public tunnel"));
+    }
+    Ok(())
+}
+
 pub fn start_tunnel() -> Result<String> {
-    let port = {
+    let (port, auth) = {
         let state = manager()
             .lock()
             .map_err(|_| anyhow!("server state lock poisoned"))?;
         if state.tunnel.is_some() {
             return Err(anyhow!("Quick Tunnel is already running"));
         }
-        state
+        let server = state
             .server
             .as_ref()
-            .map(|server| server.port)
-            .ok_or_else(|| anyhow!("start the Dcode server before starting a tunnel"))?
+            .ok_or_else(|| anyhow!("start the Dcode server before starting a tunnel"))?;
+        (server.port, server.auth.clone())
     };
+
+    ensure_tunnel_password(&auth)?;
 
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(1);
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
@@ -711,6 +720,16 @@ fn unix_seconds(time: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_policy_checks_the_active_server_password_after_save() {
+        let auth = ServerAuth::new(None);
+        assert!(ensure_tunnel_password(&auth).is_err());
+        auth.set_password(Some("owner-change-placeholder"));
+        assert!(ensure_tunnel_password(&auth).is_ok());
+        auth.set_password(Some("short-test"));
+        assert!(ensure_tunnel_password(&auth).is_err());
+    }
 
     #[test]
     fn log_redaction_removes_auth_and_query_values() {

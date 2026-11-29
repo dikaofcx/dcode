@@ -54,6 +54,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.database.Cursor;
@@ -139,6 +140,7 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "dcode-settings";
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService updaterWorker = Executors.newSingleThreadExecutor();
     private LinearLayout appShell;
     private LinearLayout root;
     private FrameLayout pageHost;
@@ -148,6 +150,7 @@ public final class MainActivity extends Activity {
     private TextView[] navigationItems;
     private LinearLayout[] navigationContainers;
     private LineIconView[] navigationIcons;
+    private int selectedDockIndex = -1;
     private LinearLayout messages;
     private LinearLayout emptyState;
     private TextView status;
@@ -155,6 +158,9 @@ public final class MainActivity extends Activity {
     private TextView privacyNote;
     private EditText promptInput;
     private TextView sendButton;
+    private AnimatedDotsView sendProgressDots;
+    private LinearLayout attachmentPreviewTray;
+    private final ArrayList<File> pendingImageAttachments = new ArrayList<>();
     private TextView voiceStateLabel;
     private TextView voiceCallTimer;
     private TextView voiceMuteButton;
@@ -162,6 +168,7 @@ public final class MainActivity extends Activity {
     private VoiceWaveformView voiceWaveform;
     private AnimatedOrbView voiceOrb;
     private View thinkingIndicator;
+    private TextView thinkingStatusLabel;
     private File workspace;
     private long sessionId;
     private String projectName = "On-device project";
@@ -189,6 +196,8 @@ public final class MainActivity extends Activity {
     private final Handler voiceRetryHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceTimerHandler = new Handler(Looper.getMainLooper());
     private Runnable updateProgressPoller;
+    private Runnable updateCheckTimeout;
+    private long updateCheckGeneration;
     private Runnable voiceRetryRunnable;
     private Runnable voiceTimerRunnable;
     private Dialog attachmentSheet;
@@ -340,7 +349,6 @@ public final class MainActivity extends Activity {
         projectOperation = true;
         promptInput.setEnabled(false);
         sendButton.setEnabled(false);
-        status.setText("CHECKING SELECTED PROJECT…");
         worker.execute(() -> {
             ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
             runOnUiThread(() -> {
@@ -349,7 +357,6 @@ public final class MainActivity extends Activity {
                 projectOperation = false;
                 promptInput.setEnabled(true);
                 sendButton.setEnabled(true);
-                status.setText(readyStatusText());
                 if (projectPageStatus != null && "project".equals(currentPage)) {
                     projectPageStatus.setText(projectPageStatusText());
                 }
@@ -418,10 +425,11 @@ public final class MainActivity extends Activity {
         header.addView(voiceCallButton, callActionParams);
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
-        status = text("Ready · private workspace", 12, COLOR_ACCENT, true);
+        status = text("", 12, COLOR_ACCENT, true);
         status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
         status.setPadding(dp(4), dp(6), dp(4), dp(4));
+        status.setVisibility(View.GONE);
         root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout chatArea = new FrameLayout(this);
@@ -439,6 +447,16 @@ public final class MainActivity extends Activity {
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
         chatArea.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
         root.addView(chatArea, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        HorizontalScrollView attachmentScroll = new HorizontalScrollView(this);
+        attachmentScroll.setHorizontalScrollBarEnabled(false);
+        attachmentPreviewTray = new LinearLayout(this);
+        attachmentPreviewTray.setOrientation(LinearLayout.HORIZONTAL);
+        attachmentPreviewTray.setPadding(0, dp(4), 0, dp(4));
+        attachmentScroll.addView(attachmentPreviewTray,
+                new HorizontalScrollView.LayoutParams(-2, -2));
+        attachmentScroll.setVisibility(View.GONE);
+        root.addView(attachmentScroll, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout composer = new LinearLayout(this);
         composer.setOrientation(LinearLayout.HORIZONTAL);
@@ -485,10 +503,18 @@ public final class MainActivity extends Activity {
         sendButton.setMinHeight(dp(UiTokens.TOUCH_TARGET));
         sendButton.setContentDescription("Send message");
         sendButton.setOnClickListener(v -> sendPrompt());
-        composer.addView(sendButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        FrameLayout sendButtonFrame = new FrameLayout(this);
+        sendButtonFrame.addView(sendButton, new FrameLayout.LayoutParams(-1, -1));
+        sendProgressDots = new AnimatedDotsView(this);
+        sendProgressDots.setDotColor(COLOR_ACCENT_ON);
+        sendProgressDots.setVisibility(View.GONE);
+        sendButtonFrame.addView(sendProgressDots,
+                new FrameLayout.LayoutParams(dp(42), dp(22), Gravity.CENTER));
+        composer.addView(sendButtonFrame, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout.LayoutParams composerParams = new LinearLayout.LayoutParams(-1, -2);
         composerParams.topMargin = dp(8);
         root.addView(composer, composerParams);
+        renderAttachmentTray();
 
         appShell = new LinearLayout(this);
         appShell.setOrientation(LinearLayout.VERTICAL);
@@ -641,6 +667,8 @@ public final class MainActivity extends Activity {
         if (navigationItems == null || navigationContainers == null || navigationIcons == null) return;
         int selected = ("chat".equals(currentPage) || "attachments".equals(currentPage) || "voice".equals(currentPage))
                 ? 0 : "project".equals(currentPage) ? 1 : 2;
+        int previousSelected = selectedDockIndex;
+        boolean switchingTabs = previousSelected >= 0 && previousSelected != selected;
         for (int i = 0; i < navigationItems.length; i++) {
             boolean active = i == selected;
             navigationItems[i].setTextColor(active ? COLOR_ACCENT : COLOR_MUTED);
@@ -651,7 +679,11 @@ public final class MainActivity extends Activity {
                     active ? COLOR_ACCENT_CONTAINER : Color.TRANSPARENT,
                     withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
             navigationIcons[i].setTint(active ? COLOR_ACCENT : COLOR_MUTED);
+            if (switchingTabs && active) {
+                animateUnscaledTransition(navigationContainers[i], 280, 0.55f, dp(4), 0.92f);
+            }
         }
+        selectedDockIndex = selected;
     }
 
     private void navigateToPage(String page) {
@@ -812,7 +844,6 @@ public final class MainActivity extends Activity {
         addPageButton(content, "Provider settings", this::showSettings);
         addPageButton(content, "Saved sessions", this::showSessions);
         addPageButton(content, "Server & tunnel", this::showServer);
-        addPageButton(content, "Attachments", () -> navigateToPage("attachments"));
         addPageButton(content, "Accessibility actions", this::accessibilityMenu);
         addPageButton(content, "Check for updates", this::checkUpdate);
         return page;
@@ -1033,9 +1064,6 @@ public final class MainActivity extends Activity {
                 return;
             }
             getPreferences(MODE_PRIVATE).edit().putString("server_password", password).apply();
-        } else if (action == 4 && ("DK123".equals(password) || password.length() < 12)) {
-            toast("Change the default/short password before starting a public tunnel.");
-            return;
         }
         if (action == 7) getPreferences(MODE_PRIVATE).edit().putString("server_password", password).apply();
         runServerAction(action, password, port);
@@ -1408,10 +1436,10 @@ public final class MainActivity extends Activity {
             String apiKey = SecretStore.read(this);
             sessionId = DcodeBridge.nativeCreateSession(
                     workspace.getAbsolutePath(), model, baseUrl, apiKey, protocol, visionModel, this);
-            status.setText(readyStatusText());
+            setStatusMessage("");
         } catch (Throwable error) {
             sessionId = 0;
-            status.setText("ENGINE UNAVAILABLE");
+            setStatusMessage("ENGINE UNAVAILABLE");
             Toast.makeText(this, "Could not start dcode: " + error.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
@@ -1433,8 +1461,9 @@ public final class MainActivity extends Activity {
             else if (projectOperation) toast("Wait for the current file operation to finish.");
             return;
         }
-        String prompt = promptInput.getText().toString().trim();
-        if (prompt.isEmpty()) {
+        String prompt = AttachmentPrompt.forDisplay(promptInput.getText().toString().trim());
+        ArrayList<File> attachedImages = new ArrayList<>(pendingImageAttachments);
+        if (prompt.isEmpty() && attachedImages.isEmpty()) {
             speakNextResponse = false;
             return;
         }
@@ -1449,20 +1478,27 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Add an API key in Settings to start.", Toast.LENGTH_SHORT).show();
             return;
         }
+        ArrayList<String> imageNames = new ArrayList<>();
+        for (File image : attachedImages) {
+            if (image.isFile()) imageNames.add(image.getName());
+        }
+        String enginePrompt = AttachmentPrompt.withImageMarkers(prompt, imageNames);
+        if (enginePrompt.trim().isEmpty()) return;
         promptInput.setText("");
-        appendMessage("YOU", prompt, true);
+        pendingImageAttachments.clear();
+        renderAttachmentTray();
+        appendMessage("YOU", prompt, true, attachedImages);
         showThinkingIndicator();
         busy = true;
         promptInput.setEnabled(false);
-        sendButton.setContentDescription("Waiting for response");
-        sendButton.setAlpha(0.65f);
+        setComposerProcessing(true);
         long activeSession = sessionId;
         long submittedVoiceCall = voiceCallGeneration;
         Uri selectedProjectTree = projectTree;
         worker.execute(() -> {
             String response;
             try {
-                response = DcodeBridge.nativePrompt(activeSession, prompt);
+                response = DcodeBridge.nativePrompt(activeSession, enginePrompt, this);
                 if (response == null || response.trim().isEmpty()) {
                     response = "No response returned.";
                 }
@@ -1471,9 +1507,6 @@ public final class MainActivity extends Activity {
             }
             ProjectWorkspaceManager.OperationResult syncResult = null;
             if (selectedProjectTree != null) {
-                runOnUiThread(() -> {
-                    if (!isFinishing()) status.setText("SAVING TO SELECTED PROJECT…");
-                });
                 syncResult = workspaceManager.syncBack(selectedProjectTree, workspace, null);
             }
             ProjectWorkspaceManager.OperationResult finalSyncResult = syncResult;
@@ -1493,10 +1526,8 @@ public final class MainActivity extends Activity {
                 }
                 busy = false;
                 promptInput.setEnabled(true);
-                sendButton.setText("↑");
-                sendButton.setContentDescription("Send message");
-                sendButton.setAlpha(1f);
-                status.setText(readyStatusText());
+                setComposerProcessing(false);
+                setStatusMessage("");
                 boolean shouldSpeak = speakNextResponse;
                 speakNextResponse = false;
                 boolean sameVoiceCall = voiceModeActive && voiceCallGeneration == submittedVoiceCall;
@@ -1787,7 +1818,7 @@ public final class MainActivity extends Activity {
         messages.setGravity(Gravity.TOP);
         LinearLayout entry = new LinearLayout(this);
         entry.setOrientation(LinearLayout.VERTICAL);
-        entry.setContentDescription("Dcode is preparing a response");
+        entry.setContentDescription("Dcode request status: Starting the request…");
         entry.setFocusable(true);
         entry.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         TextView label = text("DCODE", 10, COLOR_MUTED, true);
@@ -1801,11 +1832,12 @@ public final class MainActivity extends Activity {
         AnimatedOrbView orb = new AnimatedOrbView(this);
         orb.setState(DcodeBridge.VOICE_EVENT_THINK, 0f);
         bubble.addView(orb, new LinearLayout.LayoutParams(dp(54), dp(54)));
-        TextView working = text("Working on your reply…", 14, COLOR_TEXT, false);
-        working.setGravity(Gravity.CENTER_VERTICAL);
+        thinkingStatusLabel = text("Starting the request…", 14, COLOR_TEXT, false);
+        thinkingStatusLabel.setGravity(Gravity.CENTER_VERTICAL);
+        thinkingStatusLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams workingParams = new LinearLayout.LayoutParams(-2, -2);
         workingParams.leftMargin = dp(10);
-        bubble.addView(working, workingParams);
+        bubble.addView(thinkingStatusLabel, workingParams);
         entry.addView(bubble, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(10);
@@ -1819,7 +1851,20 @@ public final class MainActivity extends Activity {
         if (thinkingIndicator == null) return;
         View indicator = thinkingIndicator;
         thinkingIndicator = null;
+        thinkingStatusLabel = null;
         if (messages != null && indicator.getParent() == messages) messages.removeView(indicator);
+    }
+
+    private void setComposerProcessing(boolean processing) {
+        if (sendButton == null) return;
+        sendButton.setText(processing ? "" : "↑");
+        sendButton.setContentDescription(processing
+                ? "Dcode response in progress" : "Send message");
+        sendButton.setEnabled(!processing);
+        sendButton.setAlpha(processing ? 0.88f : 1f);
+        if (sendProgressDots != null) {
+            sendProgressDots.setVisibility(processing ? View.VISIBLE : View.GONE);
+        }
     }
 
     private final class AnimatedDotsView extends View {
@@ -1829,6 +1874,13 @@ public final class MainActivity extends Activity {
             super(context);
             dotsPaint.setColor(COLOR_ACCENT);
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            setClickable(false);
+            setFocusable(false);
+        }
+
+        void setDotColor(int color) {
+            dotsPaint.setColor(color);
+            invalidate();
         }
 
         @Override
@@ -2023,6 +2075,16 @@ public final class MainActivity extends Activity {
     }
 
     private void appendMessage(String speaker, String content, boolean user) {
+        appendMessage(speaker, content, user, null);
+    }
+
+    private void appendMessage(String speaker, String content, boolean user, ArrayList<File> userImages) {
+        ArrayList<File> attachedImages = user
+                ? (userImages == null ? findImageAttachments(content) : new ArrayList<>(userImages))
+                : new ArrayList<>();
+        String displayContent = user ? stripImageMentions(content) : content;
+        String copyContent = user ? displayContent : content;
+        if (user && copyContent.isEmpty() && !attachedImages.isEmpty()) copyContent = "Shared an image";
         if (emptyState != null && emptyState.getParent() == messages) {
             messages.removeView(emptyState);
         }
@@ -2038,7 +2100,8 @@ public final class MainActivity extends Activity {
         copy.setGravity(Gravity.CENTER);
         copy.setPadding(dp(10), dp(4), dp(4), dp(4));
         copy.setContentDescription("Copy this message");
-        copy.setOnClickListener(v -> copyTextToClipboard("message", content));
+        String safeCopyContent = copyContent;
+        copy.setOnClickListener(v -> copyTextToClipboard("message", safeCopyContent));
         header.addView(copy, new LinearLayout.LayoutParams(-2, dp(28)));
         message.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2046,12 +2109,9 @@ public final class MainActivity extends Activity {
         bubble.setOrientation(LinearLayout.VERTICAL);
         bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
         bubble.setBackground(round(user ? COLOR_SURFACE_2 : COLOR_SURFACE, UiTokens.RADIUS_MD));
-        String displayContent = user ? stripImageMentions(content) : content;
-        ArrayList<File> attachedImages = user ? findImageAttachments(content) : new ArrayList<>();
         if (displayContent.isEmpty() && !attachedImages.isEmpty()) displayContent = "Shared an image";
         if (!displayContent.isEmpty()) renderMarkdown(bubble, displayContent, user);
         for (File image : attachedImages) {
-            if (displayContent.contains("](@attachments/" + image.getName() + ")")) continue;
             addImageAttachmentPreview(bubble, image);
         }
         if (bubble.getChildCount() == 0) addMarkdownText(bubble, "…", 14, COLOR_TEXT, false);
@@ -2071,7 +2131,7 @@ public final class MainActivity extends Activity {
     }
 
     private String stripImageMentions(String content) {
-        return content.replaceAll("(?<!\\S)@attachments/[A-Za-z0-9._-]+", " ").trim();
+        return AttachmentPrompt.forDisplay(content);
     }
 
     private ArrayList<File> findImageAttachments(String content) {
@@ -2116,7 +2176,7 @@ public final class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(0, dp(UiTokens.SPACE_4), 0, 0);
         card.setBackgroundColor(Color.TRANSPARENT);
-        TextView caption = text("Image · " + file.getName(), 12, COLOR_MUTED, false);
+        TextView caption = text("Image attachment", 12, COLOR_MUTED, false);
         caption.setMaxLines(1);
         caption.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         caption.setPadding(dp(2), 0, dp(2), dp(6));
@@ -2124,14 +2184,11 @@ public final class MainActivity extends Activity {
         Bitmap bitmap = decodeAttachmentPreview(file);
         if (bitmap != null) {
             ImageView image = new ImageView(this);
-            image.setImageBitmap(bitmap);
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            image.setAdjustViewBounds(true);
-            image.setContentDescription("Attached image: " + file.getName());
-            image.setMaxHeight(dp(260));
+            configureResponsiveImage(image, bitmap, dp(260));
+            image.setContentDescription("Image attachment preview");
             image.setBackground(round(COLOR_BG, UiTokens.RADIUS_XL));
             image.setClipToOutline(true);
-            card.addView(image, new LinearLayout.LayoutParams(-1, dp(230)));
+            card.addView(image, new LinearLayout.LayoutParams(-1, -2));
         } else {
             TextView unavailable = text("Preview unavailable on this device; the supported image file remains attached.", 12, COLOR_MUTED, false);
             card.addView(unavailable, new LinearLayout.LayoutParams(-1, -2));
@@ -2139,6 +2196,24 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = dp(8);
         container.addView(card, params);
+    }
+
+    private void configureResponsiveImage(ImageView image, Bitmap bitmap, int maxHeightPx) {
+        image.setImageBitmap(bitmap);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setAdjustViewBounds(true);
+        image.setMaxHeight(maxHeightPx);
+        image.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            int targetHeight = AttachmentPrompt.aspectHeightForWidth(
+                    width, bitmap.getWidth(), bitmap.getHeight(), maxHeightPx);
+            if (targetHeight <= 0 || bottom - top == targetHeight) return;
+            ViewGroup.LayoutParams layout = image.getLayoutParams();
+            if (layout != null && layout.height != targetHeight) {
+                layout.height = targetHeight;
+                image.setLayoutParams(layout);
+            }
+        });
     }
 
     private Bitmap decodeAttachmentPreview(File file) {
@@ -2474,7 +2549,7 @@ public final class MainActivity extends Activity {
     private void resumeSession(String savedId) {
         if (savedId == null || savedId.isEmpty()) { toast("Session ID is missing."); return; }
         worker.execute(() -> { final String result; try { result=DcodeBridge.nativeResumeSession(sessionId,savedId); } catch(Throwable e) { runOnUiThread(()->toast("Resume failed: "+e.getMessage())); return; }
-            runOnUiThread(() -> { status.setText("SESSION RESUMED · CONTINUE BELOW"); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
+            runOnUiThread(() -> { setStatusMessage(""); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
         });
     }
 
@@ -2673,46 +2748,110 @@ public final class MainActivity extends Activity {
     private void checkUpdate() {
         if (updateOperationActive) return;
         updateOperationActive = true;
-        showUpdateProgress("Checking for updates", "Looking for the latest compatible release…", true);
-        worker.execute(() -> {
+        long checkToken = ++updateCheckGeneration;
+        showUpdateCheckLoading();
+        updateCheckTimeout = () -> {
+            if (!updateOperationActive || checkToken != updateCheckGeneration) return;
+            updateCheckTimeout = null;
+            updateCheckGeneration++;
+            dismissUpdateProgress();
+            updateOperationActive = false;
+            showUpdateCheckError("The check took too long. Check your connection and try again.");
+        };
+        updateProgressHandler.postDelayed(updateCheckTimeout, 40_000);
+        updaterWorker.execute(() -> {
             try {
                 PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
                 int installedCode = Build.VERSION.SDK_INT >= 28 ? (int) info.getLongVersionCode() : info.versionCode;
                 JSONObject data = new JSONObject(DcodeBridge.nativeCheckUpdate(installedCode, Build.VERSION.SDK_INT));
-                if (!data.optBoolean("available")) {
-                    runOnUiThread(() -> {
-                        dismissUpdateProgress();
-                        updateOperationActive = false;
-                        toast(data.optString("error", "Dcode is up to date."));
-                    });
-                    return;
-                }
-                JSONObject manifest = data.optJSONObject("manifest");
-                if (manifest == null) manifest = new JSONObject();
-                final String manifestJson = manifest.toString();
-                long sizeBytes = manifest.optLong("size_bytes", -1);
-                String sizeLabel = sizeBytes > 0
-                        ? String.format(java.util.Locale.US, "%.2f MiB", sizeBytes / (1024.0 * 1024.0))
-                        : "unknown";
-                String version = manifest.optString("version_name", manifest.optString("version", "unknown"));
-                String detail = "Version: " + version + "\nSHA-256: " + manifest.optString("sha256", "unknown")
-                        + "\nSize: " + sizeLabel
-                        + "\n\nDownload and install this update? Android will ask you to confirm installation.";
                 runOnUiThread(() -> {
+                    if (checkToken != updateCheckGeneration) return;
+                    clearUpdateCheckTimeout();
                     dismissUpdateProgress();
                     updateOperationActive = false;
-                    showAnimatedDialog(new AlertDialog.Builder(this).setTitle("Update available").setMessage(detail)
-                            .setNegativeButton("Not now", null)
-                            .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)));
+                    String state = data.optString("status", "error");
+                    if ("update_available".equals(state)) {
+                        JSONObject manifest = data.optJSONObject("manifest");
+                        if (manifest == null) {
+                            showUpdateCheckError("The release manifest did not include update details. Retry the check.");
+                            return;
+                        }
+                        String version = manifest.optString("version_name", "new beta");
+                        long sizeBytes = manifest.optLong("size_bytes", -1);
+                        String sizeLabel = sizeBytes > 0
+                                ? String.format(java.util.Locale.US, "%.2f MiB", sizeBytes / (1024.0 * 1024.0))
+                                : "size unavailable";
+                        String detail = "Version " + version + " is available (" + sizeLabel + ").\n\n"
+                                + "Download and verify the APK? Android will ask before installation.";
+                        String manifestJson = manifest.toString();
+                        showAnimatedDialog(new AlertDialog.Builder(this).setTitle("Update available")
+                                .setMessage(detail)
+                                .setNegativeButton("Not now", null)
+                                .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)));
+                    } else if ("up_to_date".equals(state)) {
+                        showAnimatedDialog(new AlertDialog.Builder(this)
+                                .setTitle("Dcode is up to date")
+                                .setMessage("You have version " + info.versionName
+                                        + ". No newer compatible beta is available.")
+                                .setPositiveButton("OK", null));
+                    } else if ("incompatible".equals(state)) {
+                        showAnimatedDialog(new AlertDialog.Builder(this)
+                                .setTitle("No compatible update")
+                                .setMessage("A newer beta is available, but it requires a newer Android version.")
+                                .setPositiveButton("OK", null));
+                    } else {
+                        showUpdateCheckError(data.optString("error", "Could not verify the release manifest."));
+                    }
                 });
             } catch (Throwable error) {
                 runOnUiThread(() -> {
+                    if (checkToken != updateCheckGeneration) return;
+                    clearUpdateCheckTimeout();
                     dismissUpdateProgress();
                     updateOperationActive = false;
-                    toast("Update check failed: " + error.getMessage());
+                    showUpdateCheckError(error.getMessage() == null
+                            ? "Could not complete the update check. Check your connection and retry."
+                            : error.getMessage());
                 });
             }
         });
+    }
+
+    private void showUpdateCheckLoading() {
+        dismissUpdateProgress();
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), dp(10), dp(8), dp(10));
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        row.addView(spinner, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        TextView message = text("Contacting the release manifest…\nThis usually finishes within 30 seconds.",
+                14, COLOR_TEXT, false);
+        message.setPadding(dp(14), 0, 0, 0);
+        row.addView(message, new LinearLayout.LayoutParams(0, -2, 1));
+        updateProgressDialog = new AlertDialog.Builder(this)
+                .setTitle("Checking for updates")
+                .setView(row)
+                .create();
+        updateProgressDialog.setCancelable(false);
+        updateProgressDialog.setCanceledOnTouchOutside(false);
+        updateProgressDialog.setOnDismissListener(dialog -> updateProgressDialog = null);
+        updateProgressDialog.show();
+    }
+
+    private void clearUpdateCheckTimeout() {
+        if (updateCheckTimeout != null) updateProgressHandler.removeCallbacks(updateCheckTimeout);
+        updateCheckTimeout = null;
+    }
+
+    private void showUpdateCheckError(String detail) {
+        String message = "Couldn't verify the latest beta. Check your connection and try again.";
+        if (detail != null && !detail.trim().isEmpty()) message += "\n\nDetails: " + detail.trim();
+        showAnimatedDialog(new AlertDialog.Builder(this)
+                .setTitle("Update check failed")
+                .setMessage(message)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Retry", (dialog, which) -> checkUpdate()));
     }
     private void downloadUpdate(String manifest) {
         if (updateOperationActive) return;
@@ -2834,11 +2973,14 @@ public final class MainActivity extends Activity {
         if (updateProgressPoller != null) updateProgressHandler.removeCallbacks(updateProgressPoller);
         final long expectedBytes = manifest.optLong("size_bytes", -1);
         final int versionCode = manifest.optInt("version_code", -1);
-        final File partial = new File(getCacheDir(), "dcode-beta-" + versionCode + ".apk.part");
+        final int processId = android.os.Process.myPid();
+        final long downloadStartedAtMillis = System.currentTimeMillis();
         updateProgressPoller = new Runnable() {
             @Override public void run() {
                 if (updateProgressDialog == null || updateProgressBar == null || updateProgressSubtitle == null) return;
-                long downloaded = partial.isFile() ? partial.length() : 0;
+                File partial = UpdateProgressFile.findCurrentPartial(
+                        getCacheDir(), versionCode, processId, downloadStartedAtMillis);
+                long downloaded = partial == null ? 0 : partial.length();
                 if (expectedBytes > 0 && downloaded >= expectedBytes) {
                     updateProgressBar.setIndeterminate(true);
                     updateProgressSubtitle.setText("Download complete · checking exact size and SHA-256…");
@@ -3243,7 +3385,7 @@ public final class MainActivity extends Activity {
         projectOperation = true;
         promptInput.setEnabled(false);
         sendButton.setEnabled(false);
-        status.setText(label);
+        setStatusMessage(label);
         return true;
     }
 
@@ -3252,14 +3394,37 @@ public final class MainActivity extends Activity {
         projectOperation = false;
         promptInput.setEnabled(true);
         sendButton.setEnabled(true);
-        status.setText(readyStatusText());
+        setStatusMessage("");
         toast(message);
     }
-    private String readyStatusText() {
-        if (projectTree == null) return "READY · PRIVATE WORKSPACE";
-        return projectSyncIssue.isEmpty()
-                ? "READY · AUTO-SYNC → " + folderDisplayName(projectTree)
-                : "SYNC PAUSED · " + folderDisplayName(projectTree);
+    private void setStatusMessage(String message) {
+        if (status == null) return;
+        String value = message == null ? "" : message.trim();
+        status.setText(value);
+        status.setVisibility(value.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    public void onAgentStatus(String code) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyAgentStatus(code);
+        } else {
+            runOnUiThread(() -> applyAgentStatus(code));
+        }
+    }
+
+    private void applyAgentStatus(String code) {
+        if (!busy || thinkingStatusLabel == null) return;
+        String label;
+        if ("reading_files".equals(code)) label = "Reading project files…";
+        else if ("running_command".equals(code)) label = "Running a command…";
+        else if ("updating_files".equals(code)) label = "Updating project files…";
+        else if ("using_tool".equals(code)) label = "Using a project tool…";
+        else if ("approval_required".equals(code)) label = "Waiting for approval…";
+        else if ("responding".equals(code)) label = "Writing a response…";
+        else if ("next_step".equals(code)) label = "Working through the next task step…";
+        else return;
+        thinkingStatusLabel.setText(label);
+        if (thinkingIndicator != null) thinkingIndicator.setContentDescription("Dcode status: " + label);
     }
 
     private String projectPageStatusText() {
@@ -3296,6 +3461,44 @@ public final class MainActivity extends Activity {
 
     private void finishAttachmentProcessing(String message) {
         finishProjectOperation(message);
+    }
+
+    private void renderAttachmentTray() {
+        if (attachmentPreviewTray == null) return;
+        attachmentPreviewTray.removeAllViews();
+        ViewParent parent = attachmentPreviewTray.getParent();
+        if (parent instanceof View) ((View) parent).setVisibility(
+                pendingImageAttachments.isEmpty() ? View.GONE : View.VISIBLE);
+        for (File file : pendingImageAttachments) {
+            FrameLayout card = new FrameLayout(this);
+            card.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_MD));
+            card.setClipToOutline(true);
+            card.setContentDescription("Selected image attachment");
+            ImageView preview = new ImageView(this);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            Bitmap bitmap = decodeAttachmentPreview(file);
+            if (bitmap != null) {
+                preview.setImageBitmap(bitmap);
+            } else {
+                preview.setContentDescription("Selected image preview unavailable");
+            }
+            card.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+            TextView remove = text("×", 18, COLOR_TEXT, true);
+            remove.setGravity(Gravity.CENTER);
+            remove.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 36), UiTokens.RADIUS_CAPSULE));
+            remove.setContentDescription("Remove selected image");
+            remove.setFocusable(true);
+            remove.setOnClickListener(v -> {
+                pendingImageAttachments.remove(file);
+                renderAttachmentTray();
+            });
+            FrameLayout.LayoutParams removeParams = new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP | Gravity.END);
+            removeParams.setMargins(0, dp(2), dp(2), 0);
+            card.addView(remove, removeParams);
+            LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(dp(104), dp(76));
+            cardParams.setMarginEnd(dp(8));
+            attachmentPreviewTray.addView(card, cardParams);
+        }
     }
 
     private String displayName(Uri uri) {
@@ -3372,12 +3575,11 @@ public final class MainActivity extends Activity {
                     bytes = copyBounded(input, output, MAX_IMAGE_ATTACHMENT_BYTES);
                 }
                 if (bytes == 0) throw new IllegalArgumentException("The selected image is empty.");
-                String mention = "@attachments/" + storedName;
+                File attachedFile = destination;
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
-                    String current = promptInput.getText().toString().trim();
-                    promptInput.setText(current.isEmpty() ? mention + " " : current + " " + mention);
-                    promptInput.setSelection(promptInput.length());
+                    pendingImageAttachments.add(attachedFile);
+                    renderAttachmentTray();
                     finishAttachmentProcessing("Image attached. Review the prompt; it is sent only when you tap Send.");
                 });
             } catch (Exception error) {

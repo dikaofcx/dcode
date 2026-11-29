@@ -26,7 +26,7 @@ public final class DcodeBridge {
             String visionModel,
             MainActivity activity);
 
-    public static native String nativePrompt(long sessionId, String prompt);
+    public static native String nativePrompt(long sessionId, String prompt, MainActivity activity);
 
     public static native void nativeCloseSession(long sessionId);
 

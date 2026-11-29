@@ -116,13 +116,80 @@ test ! -e "$root/target" && test ! -e "$tmp/preflight-prefix"
 preflight ''
 test -x "$tmp/preflight-prefix/bin/dcode"
 
-for termux_var in TERMUX_VERSION TERMUX__PREFIX; do
-    if env -u TERMUX_VERSION -u TERMUX__PREFIX "$termux_var=mock" \
-        sh "$repo_root/docs/install.sh" > "$tmp/release-termux.log" 2> "$tmp/release-termux.err"; then
-        echo 'Expected release installer to refuse Termux' >&2
-        exit 1
-    fi
-    grep -F 'Termux needs an Android-compatible build' "$tmp/release-termux.err" >/dev/null
-    test ! -s "$tmp/release-termux.log"
-done
-printf 'installer destination, Termux preflight, release guard, and Cargo job-limit mock tests passed\n'
+bootstrap_bin="$tmp/bootstrap-bin"
+mkdir -p "$bootstrap_bin"
+cp "$tmp/termux-modern/bin/cargo" "$tmp/termux-modern/bin/rustc" \
+    "$tmp/termux-modern/bin/dpkg-query" "$bootstrap_bin/"
+cat > "$bootstrap_bin/git" <<'MOCK_GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == clone ]]; then
+    printf 'clone %s\n' "$*" >> "$BOOTSTRAP_GIT_LOG"
+    target="${@: -1}"
+    mkdir -p "$target/.git" "$target/packaging"
+    cp "$TEST_REPO_ROOT/packaging/install.sh" "$target/packaging/install.sh"
+    printf '[package]\nname = "mock-dcode"\n' > "$target/Cargo.toml"
+elif [[ "$1" == -C && "$3" == rev-parse && "$4" == --show-toplevel ]]; then
+    cd "$2"
+    pwd -P
+elif [[ "$1" == -C && "$3" == remote && "$4" == get-url && "$5" == origin ]]; then
+    printf 'https://github.com/dikaofcx/dcode.git\n'
+else
+    echo "unexpected mock git command: $*" >&2
+    exit 1
+fi
+MOCK_GIT
+cat > "$bootstrap_bin/curl" <<'MOCK_CURL'
+#!/usr/bin/env bash
+printf 'curl must not be used by the Termux installer\n' >> "$RELEASE_FETCH_MARKER"
+exit 88
+MOCK_CURL
+chmod +x "$bootstrap_bin/git" "$bootstrap_bin/curl"
+
+bootstrap_source="$tmp/clean-termux-source"
+bootstrap_prefix="$tmp/clean-termux-prefix"
+bootstrap_git_log="$tmp/bootstrap-git.log"
+release_fetch_marker="$tmp/release-fetch-called"
+run_bootstrap() {
+    local name="$1"
+    env HOME="$tmp/bootstrap-home" PATH="$bootstrap_bin:$PATH" \
+        TERMUX_VERSION= TERMUX__PREFIX="$bootstrap_prefix" PREFIX="$bootstrap_prefix" \
+        DCODE_SOURCE_DIR="$bootstrap_source" DCODE_BUILD_JOBS=2 \
+        TEST_REPO_ROOT="$repo_root" BOOTSTRAP_GIT_LOG="$bootstrap_git_log" \
+        RELEASE_FETCH_MARKER="$release_fetch_marker" \
+        sh "$repo_root/docs/install.sh" > "$tmp/$name.log" 2> "$tmp/$name.err"
+}
+
+run_bootstrap clean-termux
+test -x "$bootstrap_prefix/bin/dcode"
+test -x "$bootstrap_prefix/bin/dcode-daemon"
+test -x "$bootstrap_source/packaging/install.sh"
+grep -F 'cloning the Android-compatible Rust source' "$tmp/clean-termux.log" >/dev/null
+grep -F 'installed dcode and dcode-daemon to '"$bootstrap_prefix"'/bin' "$tmp/clean-termux.log" >/dev/null
+printf '%s\n' build --locked --release --workspace --jobs 2 > "$tmp/expected-bootstrap-args"
+cmp "$tmp/expected-bootstrap-args" "$bootstrap_source/cargo-args.log"
+test "$(grep -c '^clone ' "$bootstrap_git_log")" -eq 1
+test ! -e "$release_fetch_marker"
+
+printf 'keep this user file\n' > "$bootstrap_source/user-notes.txt"
+run_bootstrap reused-termux
+grep -F 'reusing '"$bootstrap_source"' without pulling, resetting, or cleaning it' "$tmp/reused-termux.log" >/dev/null
+grep -Fx 'keep this user file' "$bootstrap_source/user-notes.txt" >/dev/null
+test "$(grep -c '^clone ' "$bootstrap_git_log")" -eq 1
+test ! -e "$release_fetch_marker"
+
+nonrepo_source="$tmp/preexisting-nonrepo"
+mkdir -p "$nonrepo_source"
+printf 'preserve this data\n' > "$nonrepo_source/user-data.txt"
+if env HOME="$tmp/bootstrap-home" PATH="$bootstrap_bin:$PATH" \
+    TERMUX_VERSION=0.119 TERMUX__PREFIX="$bootstrap_prefix" PREFIX="$bootstrap_prefix" \
+    DCODE_SOURCE_DIR="$nonrepo_source" TEST_REPO_ROOT="$repo_root" \
+    BOOTSTRAP_GIT_LOG="$bootstrap_git_log" RELEASE_FETCH_MARKER="$release_fetch_marker" \
+    sh "$repo_root/docs/install.sh" > "$tmp/nonrepo-termux.log" 2> "$tmp/nonrepo-termux.err"; then
+    echo 'Expected a pre-existing non-checkout path to be rejected without deletion' >&2
+    exit 1
+fi
+grep -F 'nothing was removed' "$tmp/nonrepo-termux.err" >/dev/null
+grep -Fx 'preserve this data' "$nonrepo_source/user-data.txt" >/dev/null
+test ! -e "$release_fetch_marker"
+printf 'installer destination, Termux preflight, source bootstrap/reuse safety, GNU-asset guard, and Cargo job-limit mock tests passed\n'

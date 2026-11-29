@@ -46,6 +46,13 @@ pub struct UpdateManifest {
     pub size_bytes: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateCheck {
+    Available(UpdateManifest),
+    UpToDate,
+    Incompatible,
+}
+
 fn validate_apk_url(value: &str) -> Result<Url> {
     if !value.starts_with(APK_PREFIX) {
         bail!("APK URL is not in the permitted release directory");
@@ -93,19 +100,41 @@ impl UpdateManifest {
     }
 }
 
-/// Fetch and validate the beta manifest. Returns an update only when it is
-/// compatible with the device and newer than the installed version.
-pub fn check_update(installed_version_code: u32, api_level: u32) -> Result<Option<UpdateManifest>> {
+/// Fetch and validate the fixed beta manifest URL. The URL and host are not
+/// caller-controlled in production; the private helper is injectable for tests.
+pub fn check_update(installed_version_code: u32, api_level: u32) -> Result<UpdateCheck> {
+    check_update_at(
+        installed_version_code,
+        api_level,
+        MANIFEST_URL,
+        "raw.githubusercontent.com",
+        "https",
+        REQUEST_TIMEOUT,
+    )
+}
+
+fn check_update_at(
+    installed_version_code: u32,
+    api_level: u32,
+    manifest_url: &str,
+    expected_host: &str,
+    expected_scheme: &str,
+    timeout: Duration,
+) -> Result<UpdateCheck> {
+    let endpoint = Url::parse(manifest_url).context("Invalid update manifest URL")?;
+    if endpoint.host_str() != Some(expected_host) || endpoint.scheme() != expected_scheme {
+        bail!("Manifest URL is not in the trusted release location");
+    }
     let client = Client::builder()
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .build()
         .context("Could not initialize updater network client")?;
     let response = client
-        .get(MANIFEST_URL)
+        .get(endpoint)
         .send()
         .context("Could not fetch update manifest")?;
-    if response.url().host_str() != Some("raw.githubusercontent.com")
-        || response.url().scheme() != "https"
+    if response.url().host_str() != Some(expected_host)
+        || response.url().scheme() != expected_scheme
     {
         bail!("Manifest response redirected outside the trusted host");
     }
@@ -129,10 +158,13 @@ pub fn check_update(installed_version_code: u32, api_level: u32) -> Result<Optio
     let manifest: UpdateManifest =
         serde_json::from_slice(&bytes).context("Invalid update manifest")?;
     manifest.validate()?;
-    if manifest.version_code <= installed_version_code || manifest.min_sdk > api_level {
-        return Ok(None);
+    if manifest.version_code <= installed_version_code {
+        return Ok(UpdateCheck::UpToDate);
     }
-    Ok(Some(manifest))
+    if manifest.min_sdk > api_level {
+        return Ok(UpdateCheck::Incompatible);
+    }
+    Ok(UpdateCheck::Available(manifest))
 }
 
 /// Download a validated release to the caller's cache directory, verify its
@@ -219,6 +251,36 @@ pub fn download_update(manifest: &UpdateManifest, cache_dir: &Path) -> Result<Pa
 mod tests {
     use super::*;
 
+    fn serve_manifest(
+        status: &str,
+        body: Vec<u8>,
+        delay: Duration,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let status = status.to_owned();
+        let worker = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            std::thread::sleep(delay);
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        (format!("http://{address}/latest.json"), worker)
+    }
+
+    fn check_local(url: &str, installed: u32, api: u32, timeout: Duration) -> Result<UpdateCheck> {
+        check_update_at(installed, api, url, "127.0.0.1", "http", timeout)
+    }
+
     fn valid_manifest() -> UpdateManifest {
         UpdateManifest {
             app_id: EXPECTED_APP_ID.to_owned(),
@@ -247,6 +309,41 @@ mod tests {
         let mut manifest = valid_manifest();
         manifest.version_code = 0;
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn fetches_and_classifies_a_valid_manifest_response() {
+        let mut manifest = valid_manifest();
+        manifest.version_name = "0.4.0-beta.test".to_owned();
+        manifest.version_code = 17;
+        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&manifest).unwrap(), Duration::ZERO);
+        assert_eq!(check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::Available(manifest.clone()));
+        worker.join().unwrap();
+
+        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&manifest).unwrap(), Duration::ZERO);
+        assert_eq!(check_local(&url, 17, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::UpToDate);
+        worker.join().unwrap();
+
+        let mut unsupported = manifest;
+        unsupported.min_sdk = 37;
+        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&unsupported).unwrap(), Duration::ZERO);
+        assert_eq!(check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::Incompatible);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn fetch_reports_http_parse_and_timeout_failures() {
+        let (url, worker) = serve_manifest("503 Service Unavailable", b"{}".to_vec(), Duration::ZERO);
+        assert!(check_local(&url, 16, 36, Duration::from_secs(2)).is_err());
+        worker.join().unwrap();
+
+        let (url, worker) = serve_manifest("200 OK", b"not-json".to_vec(), Duration::ZERO);
+        assert!(check_local(&url, 16, 36, Duration::from_secs(2)).is_err());
+        worker.join().unwrap();
+
+        let (url, worker) = serve_manifest("200 OK", b"{}".to_vec(), Duration::from_millis(150));
+        assert!(check_local(&url, 16, 36, Duration::from_millis(30)).is_err());
+        worker.join().unwrap();
     }
 
     #[test]

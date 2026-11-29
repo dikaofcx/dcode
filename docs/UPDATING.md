@@ -42,6 +42,20 @@ query GitHub for release assets. `--tag` is not supported for source updates:
 the updater follows the source checkout's configured branch and upstream, which
 may differ from the latest published release.
 
+For a clean Termux install, the public installer command also bootstraps this
+source checkout and builds the CLI without selecting a Linux GNU binary:
+
+```bash
+curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
+```
+
+By default it keeps the checkout at `~/.local/share/dcode`; set
+`DCODE_SOURCE_DIR` to choose another path. It reuses a valid checkout with the
+expected GitHub origin without pulling, resetting, or cleaning it. If the path
+already contains unrelated files, it stops and preserves them. On a new checkout,
+`DCODE_VERSION` can select a Git branch or tag. Git, Rust, and Cargo must already
+be installed in Termux.
+
 Running `dcode update` fast-forwards the source checkout with `git pull
 --ff-only`, then runs the supported `./packaging/install.sh` installer. Before
 pulling, it requires the Dcode repository root, the expected GitHub `origin`, a
@@ -51,8 +65,8 @@ path. The installer builds and installs `dcode` and `dcode-daemon` in the
 Termux prefix. It does not install an Android or Linux release binary.
 
 The first CLI that adds this source-update behavior cannot update itself. If an
-older installed binary prints `unsupported platform: aarch64-android`, bootstrap
-it once from the existing Dcode checkout:
+older installed binary prints `unsupported platform: aarch64-android` and its
+checkout still exists, bootstrap it from that checkout:
 
 ```bash
 cd /path/to/dcode
@@ -62,7 +76,9 @@ git pull --ff-only
 
 Future updates can then use `dcode update`. A failed pull or build reports the
 error and does not claim that a new version was installed. This path is covered
-by unit tests but has not been verified on a physical Termux device.
+by unit tests but has not been verified on a physical Termux device. The Android
+APK is built from the same Rust SDK/core source but has its own JNI runtime; this
+installer and `dcode update` update the Termux CLI, not the APK.
 
 ## Install location and permissions
 
