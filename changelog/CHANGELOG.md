@@ -7,6 +7,7 @@
 - Refreshed the TUI around a compact five-line D mark with animated activity in the header, chat and composer; `DCODE_REDUCE_MOTION=1` disables status animation, and the total draft/paste input is capped at 1 MiB.
 - Added native Windows source installation and CMD shell selection, plus native Windows build and cross-platform compile checks in CI. Windows, macOS and ARM release downloads and auto-update remain unsupported; see `docs/PLATFORMS.md`.
 - Made requested command sandboxing fail closed when Linux bubblewrap is unavailable or the current platform does not support it; added Termux Rust/compiler versus host-std version preflight to the source installer.
+- Limited Termux source builds to two Cargo jobs by default to reduce peak memory use; `DCODE_BUILD_JOBS` accepts an override from 1 to 64. Installer tests are mocked and do not verify a real Android device build.
 
 ## 0.2.18
 
