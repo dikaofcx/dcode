@@ -8,7 +8,7 @@ jobs:
   transfer:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify and transfer tested commit
+      - name: Verify and transfer non-workflow files
         shell: bash
         env:
           TRANSFER_TOKEN: ${{ github.token }}
@@ -18,6 +18,7 @@ jobs:
           old=6ec02e1b20b146e0ea9e1f4fd77a1c4f5ea24db6
           target=c2ae482d136cb15ac6ccba17d54cd4071add58e6
           tree=ea6852814e3cfc0e07fdcfe5dd10abcb8ccca4c6
+          partial=804418c9b08e5a3222fea32e6ead4102a4458973
           bundle="$RUNNER_TEMP/transfer.bundle"
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-combined-final.bundle" --output "$bundle"
           echo "6da5aaf97fd89152cc26f1386036bafe8c9382201e9528ab1e1940f5c7601562  $bundle" | sha256sum --check -
@@ -34,9 +35,14 @@ jobs:
           test "$(git rev-parse "$target^{tree}")" = "$tree"
           test "$(git rev-parse "$target^1")" = "$old"
           test "$(git rev-parse "$old^1")" = "$base"
-          expected=$(printf '%s\n' .github/workflows/ci.yml .github/workflows/release.yml)
-          actual=$(git diff --name-only "$base" "$target" -- .github/workflows/ | sort)
-          test "$actual" = "$expected" || { echo 'Unexpected workflow paths; refusing transfer' >&2; exit 1; }
+          git read-tree "$target"
+          git reset -q "$old" -- .github/workflows/ci.yml .github/workflows/release.yml
+          test "$(git write-tree)" = "$partial"
+          test -z "$(git diff --cached --name-only "$old" -- .github/workflows/)"
+          git config user.name 'DCode transfer'
+          git config user.email 'dcode-transfer@users.noreply.github.com'
+          commit=$(printf '%s\n' 'Transfer tested Termux and release support' | git commit-tree "$partial" -p "$old")
+          git update-ref refs/heads/safe-transfer "$commit"
           cat > "$RUNNER_TEMP/transfer-askpass" <<'ASKPASS'
           #!/bin/sh
           case "$1" in
@@ -46,4 +52,4 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$RUNNER_TEMP/transfer-askpass"
-          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-version-integrated-verified-20261129
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/safe-transfer:refs/heads/cue-version-integrated-verified-20261129
