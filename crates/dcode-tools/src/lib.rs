@@ -469,8 +469,8 @@ impl ToolRegistry {
         vec![
             tool(
                 "read_file",
-                "Read a UTF-8 text file in the workspace.",
-                p(&[("path", "string")]),
+                "Read a UTF-8 text file in the workspace, with a 20,000-byte output cap; optionally select a 1-based line range.",
+                json!({"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "line_count": {"type": "integer", "minimum": 1, "maximum": 1000}}),
                 &["path"],
             ),
             tool(
@@ -595,8 +595,12 @@ impl ToolRegistry {
             ),
             tool(
                 "git_diff",
-                "Show git diff stat for the workspace.",
-                json!({}),
+                "Show a bounded git diff summary or unified diff; scope is unstaged by default.",
+                json!({
+                    "format": {"type": "string", "enum": ["stat", "unified"]},
+                    "scope": {"type": "string", "enum": ["unstaged", "staged"]},
+                    "max_output": {"type": "integer", "minimum": 12, "maximum": 20000}
+                }),
                 &[],
             ),
             tool(
@@ -879,7 +883,16 @@ impl ToolRegistry {
             )?),
             "read_file" => {
                 let path = self.safe_path(str_arg(args, "path")?)?;
-                Ok(cap(&tokio::fs::read_to_string(&path).await?, 20000))
+                let start_line = optional_bounded_u64(args, "start_line", 1, u64::MAX)?;
+                let line_count = optional_bounded_u64(args, "line_count", 1, 1000)?;
+                let ranged = args.get("start_line").is_some() || args.get("line_count").is_some();
+                read_file_bounded(
+                    &path,
+                    start_line.unwrap_or(1),
+                    line_count.unwrap_or(200),
+                    ranged,
+                )
+                .await
             }
             "read_many" => {
                 let paths = args
@@ -1141,7 +1154,123 @@ impl ToolRegistry {
                 .to_string())
             }
             "git_status" => self.git(&["status", "--short"]).await,
-            "git_diff" => self.git(&["diff", "--stat"]).await,
+            "git_diff" => {
+                let format = optional_string(args, "format", "stat")?;
+                let scope = optional_string(args, "scope", "unstaged")?;
+                if !matches!(format, "stat" | "unified") {
+                    return Err(anyhow!("format must be stat or unified"));
+                }
+                if !matches!(scope, "staged" | "unstaged") {
+                    return Err(anyhow!("scope must be staged or unstaged"));
+                }
+                let max_output =
+                    optional_bounded_u64(args, "max_output", 12, 20000)?.unwrap_or(10000) as usize;
+                let mut command_args = vec![
+                    "diff".to_string(),
+                    "--no-ext-diff".into(),
+                    "--no-textconv".into(),
+                ];
+                if scope == "staged" {
+                    command_args.push("--cached".into());
+                }
+                if format == "stat" {
+                    command_args.push("--stat".into());
+                }
+                let mut command = tokio::process::Command::new("git");
+                command
+                    .args(&command_args)
+                    .current_dir(&self.workspace)
+                    .env("GIT_OPTIONAL_LOCKS", "0")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true);
+                let mut child = command.spawn()?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| anyhow!("git stdout unavailable"))?;
+                let stderr = child
+                    .stderr
+                    .take()
+                    .ok_or_else(|| anyhow!("git stderr unavailable"))?;
+                let (cap_tx, mut cap_rx) = tokio::sync::oneshot::channel();
+                let out_task = tokio::spawn(read_capped_stream(stdout, max_output, Some(cap_tx)));
+                let err_task = tokio::spawn(read_capped_stream(stderr, max_output, None));
+                let mut capped = false;
+                let status = tokio::select! {
+                    result = tokio::time::timeout(Duration::from_secs(30), child.wait()) => {
+                        match result {
+                            Ok(status) => status?,
+                            Err(_) => {
+                                let _ = child.kill().await;
+                                child.wait().await?;
+                                return Err(anyhow!("git {} timed out after 30 seconds", command_args.join(" ")));
+                            }
+                        }
+                    },
+                    result = &mut cap_rx => {
+                        if result.is_ok() {
+                            match child.try_wait()? {
+                                Some(status) => status,
+                                None => {
+                                    child.kill().await?;
+                                    capped = true;
+                                    child.wait().await?
+                                }
+                            }
+                        } else {
+                            match tokio::time::timeout(Duration::from_secs(30), child.wait()).await {
+                                Ok(status) => status?,
+                                Err(_) => {
+                                    let _ = child.kill().await;
+                                    child.wait().await?;
+                                    return Err(anyhow!("git {} timed out after 30 seconds", command_args.join(" ")));
+                                }
+                            }
+                        }
+                    }
+                };
+                let (out, out_truncated) = out_task.await??;
+                let (err, err_truncated) = err_task.await??;
+                let mut text = out;
+                if !err.is_empty() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&err);
+                }
+                let truncated = out_truncated || err_truncated;
+                if !status.success() && !capped {
+                    return Err(anyhow!(
+                        "git {} failed ({}): {}{}",
+                        command_args.join(" "),
+                        status,
+                        text,
+                        if truncated {
+                            " [diagnostic truncated]"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                let mut truncated = truncated;
+                if text.len() > max_output {
+                    truncated = true;
+                }
+                if text.trim().is_empty() {
+                    text = "(clean)".into();
+                }
+                if truncated {
+                    let marker = " [truncated]";
+                    let keep = max_output - marker.len();
+                    while text.len() > keep {
+                        text.pop();
+                    }
+                    text.push_str(marker);
+                }
+                Ok(text)
+            }
             "git_log" => {
                 let n = args
                     .get("n")
@@ -1905,6 +2034,148 @@ fn truncate_chars(value: &str, limit: usize) -> String {
     }
 }
 
+const TOOL_OUTPUT_LIMIT: usize = 20_000;
+fn optional_bounded_u64(args: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    let number = value
+        .as_u64()
+        .ok_or_else(|| anyhow!("{key} must be an unsigned integer"))?;
+    if number < min || number > max {
+        return Err(anyhow!("{key} must be between {min} and {max}"));
+    }
+    Ok(Some(number))
+}
+fn optional_string<'a>(args: &'a Value, key: &str, default: &'a str) -> Result<&'a str> {
+    match args.get(key) {
+        None => Ok(default),
+        Some(v) => v.as_str().ok_or_else(|| anyhow!("{key} must be a string")),
+    }
+}
+async fn read_capped_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+    cap_tx: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<(String, bool)> {
+    let mut bytes = Vec::with_capacity(limit.min(8192));
+    let mut chunk = [0u8; 8192];
+    let mut truncated = false;
+    let mut cap_tx = cap_tx;
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let room = limit.saturating_sub(bytes.len());
+        let take = room.min(n);
+        bytes.extend_from_slice(&chunk[..take]);
+        if take < n {
+            truncated = true;
+            if let Some(tx) = cap_tx.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text.to_owned(),
+        Err(error) if error.error_len().is_some() => {
+            return Err(anyhow!("stream output is not valid UTF-8"));
+        }
+        Err(error) if truncated => {
+            String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into_owned()
+        }
+        Err(_) => return Err(anyhow!("stream output is not valid UTF-8")),
+    };
+    let mut text = text;
+    if text.len() > limit {
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    Ok((text, truncated))
+}
+async fn read_file_bounded(
+    path: &Path,
+    start_line: u64,
+    line_count: u64,
+    ranged: bool,
+) -> Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let first = if ranged { start_line } else { 1 };
+    let last = if ranged {
+        first.saturating_add(line_count).saturating_sub(1)
+    } else {
+        u64::MAX
+    };
+    let mut out = Vec::with_capacity(TOOL_OUTPUT_LIMIT);
+    let mut chunk = [0u8; 8192];
+    let mut line = 1u64;
+    let mut line_start = true;
+    let mut truncated = false;
+    loop {
+        let n = file.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        for &byte in &chunk[..n] {
+            if line >= first && line <= last {
+                if ranged && line_start {
+                    let prefix = format!("{line}: ");
+                    for b in prefix.bytes() {
+                        if out.len() < TOOL_OUTPUT_LIMIT {
+                            out.push(b)
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                    line_start = false;
+                }
+                if out.len() < TOOL_OUTPUT_LIMIT {
+                    out.push(byte);
+                } else {
+                    truncated = true;
+                }
+            }
+            if byte == b'\n' {
+                line = line.saturating_add(1);
+                line_start = true;
+                if ranged && line > last {
+                    break;
+                }
+            }
+        }
+        if (ranged && line > last) || truncated {
+            break;
+        }
+    }
+    if let Err(error) = std::str::from_utf8(&out) {
+        if error.error_len().is_some() {
+            return Err(anyhow!("file is not valid UTF-8"));
+        }
+        if truncated {
+            out.truncate(error.valid_up_to());
+        } else {
+            return Err(anyhow!("file is not valid UTF-8"));
+        }
+    }
+    let mut result = String::from_utf8(out)?;
+    if ranged && result.ends_with('\n') {
+        result.pop();
+    }
+    if truncated {
+        let marker = " [truncated]";
+        let marker = &marker[..marker.len().min(TOOL_OUTPUT_LIMIT)];
+        let keep = TOOL_OUTPUT_LIMIT - marker.len();
+        while result.len() > keep {
+            result.pop();
+        }
+        result.push_str(marker);
+    }
+    Ok(result)
+}
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -1968,6 +2239,238 @@ fn detect_test_command(root: &Path) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    fn init_git_workspace() -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_git_diff_{stamp}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "test@example.invalid"],
+            vec!["config", "user.name", "Test"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&workspace)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        std::fs::write(workspace.join("sample.txt"), "base\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "sample.txt"])
+            .current_dir(&workspace)
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-m", "base"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        workspace
+    }
+
+    #[tokio::test]
+    async fn git_diff_supports_stat_unified_staged_unstaged_cap_and_is_read_only() {
+        let workspace = init_git_workspace();
+        let clean_registry = ToolRegistry::new(workspace.clone(), Config::default());
+        let clean = clean_registry
+            .execute("git_diff", &json!({"max_output":12}))
+            .await
+            .unwrap();
+        assert_eq!(clean, "(clean)");
+        assert!(!clean.contains("truncated"));
+        std::fs::write(workspace.join("sample.txt"), "base\nstaged line\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "sample.txt"])
+            .current_dir(&workspace)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(
+            workspace.join("sample.txt"),
+            "base\nstaged line\nunstaged line\n",
+        )
+        .unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+        let before = std::process::Command::new("git")
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap()
+            .stdout;
+        let default = registry.execute("git_diff", &json!({})).await.unwrap();
+        assert!(default.contains("|"));
+        let unstaged = registry
+            .execute("git_diff", &json!({"format":"unified", "scope":"unstaged"}))
+            .await
+            .unwrap();
+        assert!(unstaged.contains("+unstaged line"));
+        assert!(!unstaged.contains("+staged line"));
+        let staged = registry
+            .execute("git_diff", &json!({"format":"unified", "scope":"staged"}))
+            .await
+            .unwrap();
+        assert!(staged.contains("+staged line"));
+        assert!(!staged.contains("+unstaged line"));
+        let capped = registry
+            .execute("git_diff", &json!({"format":"unified", "max_output":32}))
+            .await
+            .unwrap();
+        assert!(capped.len() <= 32);
+        assert!(registry
+            .execute("git_diff", &json!({"format":"invalid"}))
+            .await
+            .is_err());
+        assert!(registry
+            .execute("git_diff", &json!({"scope":"invalid"}))
+            .await
+            .is_err());
+        for bad in [
+            json!(null),
+            json!("32"),
+            json!(-1),
+            json!(0),
+            json!(11),
+            json!(20001),
+        ] {
+            assert!(registry
+                .execute("git_diff", &json!({"max_output":bad}))
+                .await
+                .is_err());
+        }
+        for bad in [json!(null), json!(1)] {
+            assert!(registry
+                .execute("git_diff", &json!({"format":bad}))
+                .await
+                .is_err());
+        }
+        let after = std::process::Command::new("git")
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap()
+            .stdout;
+        assert_eq!(before, after);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[tokio::test]
+    async fn bounded_readers_handle_utf8_exact_caps_and_truncation() {
+        let dir = std::env::temp_dir().join(format!(
+            "dcode_read_file_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("text.txt");
+        std::fs::write(&file, "x".repeat(TOOL_OUTPUT_LIMIT)).unwrap();
+        let exact = read_file_bounded(&file, 1, 1000, false).await.unwrap();
+        assert_eq!(exact.len(), TOOL_OUTPUT_LIMIT);
+        assert!(!exact.ends_with("[truncated]"));
+        std::fs::write(&file, "x".repeat(TOOL_OUTPUT_LIMIT + 1)).unwrap();
+        let capped = read_file_bounded(&file, 1, 1000, false).await.unwrap();
+        assert!(capped.len() <= TOOL_OUTPUT_LIMIT);
+        assert!(capped.ends_with("[truncated]"));
+        std::fs::write(&file, [b'a', 0xff]).unwrap();
+        assert!(read_file_bounded(&file, 1, 1000, false).await.is_err());
+        std::fs::write(&file, [b'a', 0xe2]).unwrap();
+        assert!(read_file_bounded(&file, 1, 1000, false).await.is_err());
+        let mut partial_at_cap = vec![b'x'; TOOL_OUTPUT_LIMIT];
+        partial_at_cap.extend_from_slice(&[0xe2, 0x82, b'z']);
+        std::fs::write(&file, partial_at_cap).unwrap();
+        let truncated_utf8 = read_file_bounded(&file, 1, 1000, false).await.unwrap();
+        assert!(truncated_utf8.ends_with("[truncated]"));
+        let (stream, was_truncated) = read_capped_stream(&b"abc"[..], 3, None).await.unwrap();
+        assert_eq!(stream, "abc");
+        assert!(!was_truncated);
+        let (stream, was_truncated) = read_capped_stream(&b"abcd"[..], 3, None).await.unwrap();
+        assert_eq!(stream, "abc");
+        assert!(was_truncated);
+        assert!(read_capped_stream(&[0xff][..], 4, None).await.is_err());
+        assert!(read_capped_stream(&[b'a', 0xe2][..], 4, None)
+            .await
+            .is_err());
+        let (stream, was_truncated) = read_capped_stream(&[b'a', 0xe2, 0x82, 0xac][..], 2, None)
+            .await
+            .unwrap();
+        assert_eq!(stream, "a");
+        assert!(was_truncated);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn large_git_diff_returns_bounded_truncated_result() {
+        let workspace = init_git_workspace();
+        std::fs::write(
+            workspace.join("sample.txt"),
+            format!("{}\n", "large diff line".repeat(5000)),
+        )
+        .unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+        for max_output in [12, 13, 32] {
+            let diff = registry
+                .execute(
+                    "git_diff",
+                    &json!({"format":"unified", "max_output":max_output}),
+                )
+                .await
+                .unwrap();
+            assert!(diff.len() <= max_output);
+            assert!(diff.ends_with(" [truncated]"));
+        }
+        // Both streams may end on a valid UTF-8 boundary individually while their
+        // concatenation exceeds the cap; final trimming must remain character-safe.
+        let utf8_workspace = init_git_workspace();
+        std::fs::write(utf8_workspace.join("utf8.txt"), "é".repeat(100)).unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["add", "-N", "utf8.txt"])
+            .current_dir(&utf8_workspace)
+            .status()
+            .unwrap()
+            .success());
+        let utf8_registry = ToolRegistry::new(utf8_workspace.clone(), Config::default());
+        let utf8_diff = utf8_registry
+            .execute("git_diff", &json!({"format":"unified", "max_output":15}))
+            .await
+            .unwrap();
+        assert!(utf8_diff.len() <= 15);
+        assert!(utf8_diff.ends_with(" [truncated]"));
+        assert!(std::str::from_utf8(utf8_diff.as_bytes()).is_ok());
+        assert!(utf8_registry
+            .execute("git_diff", &json!({"max_output":11}))
+            .await
+            .is_err());
+        let _ = std::fs::remove_dir_all(utf8_workspace);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn git_diff_schema_exposes_bounded_options() {
+        let schema = ToolRegistry::schemas()
+            .into_iter()
+            .find(|schema| schema["function"]["name"] == "git_diff")
+            .unwrap();
+        let parameters = &schema["function"]["parameters"];
+        assert_eq!(
+            parameters["properties"]["format"]["enum"],
+            json!(["stat", "unified"])
+        );
+        assert_eq!(
+            parameters["properties"]["scope"]["enum"],
+            json!(["unstaged", "staged"])
+        );
+        assert_eq!(parameters["properties"]["max_output"]["maximum"], 20000);
+        assert_eq!(parameters["properties"]["max_output"]["minimum"], 12);
+    }
+
     #[test]
     fn mcp_aliases_are_provider_safe_and_disambiguated() {
         let first = mcp_tool_alias("Local MCP", "search tickets");
@@ -2026,6 +2529,81 @@ mod tests {
         assert_eq!(parameters["required"], json!(["id"]));
         assert_eq!(parameters["properties"]["tail"]["minimum"], 0);
         assert_eq!(parameters["properties"]["tail"]["maximum"], 50_000);
+    }
+
+    #[test]
+    fn read_file_schema_exposes_bounded_one_based_ranges() {
+        let schema = ToolRegistry::schemas()
+            .into_iter()
+            .find(|schema| schema["function"]["name"] == "read_file")
+            .expect("read_file schema");
+        let parameters = &schema["function"]["parameters"];
+        assert_eq!(parameters["required"], json!(["path"]));
+        assert_eq!(parameters["properties"]["start_line"]["minimum"], 1);
+        assert_eq!(parameters["properties"]["line_count"]["minimum"], 1);
+        assert_eq!(parameters["properties"]["line_count"]["maximum"], 1000);
+    }
+
+    #[tokio::test]
+    async fn read_file_supports_line_ranges_and_rejects_invalid_bounds() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_read_range_{stamp}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("sample.txt"), "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+
+        assert_eq!(
+            registry
+                .execute("read_file", &json!({"path":"sample.txt"}))
+                .await
+                .unwrap(),
+            "alpha\nbeta\ngamma\ndelta\n"
+        );
+        assert_eq!(
+            registry
+                .execute(
+                    "read_file",
+                    &json!({"path":"sample.txt", "start_line":2, "line_count":2})
+                )
+                .await
+                .unwrap(),
+            "2: beta\n3: gamma"
+        );
+        assert_eq!(
+            registry
+                .execute("read_file", &json!({"path":"sample.txt", "start_line":4}))
+                .await
+                .unwrap(),
+            "4: delta"
+        );
+        assert_eq!(
+            registry
+                .execute("read_file", &json!({"path":"sample.txt", "start_line":99}))
+                .await
+                .unwrap(),
+            ""
+        );
+        assert!(registry
+            .execute("read_file", &json!({"path":"sample.txt", "start_line":0}))
+            .await
+            .is_err());
+        assert!(registry
+            .execute(
+                "read_file",
+                &json!({"path":"sample.txt", "line_count":1001})
+            )
+            .await
+            .is_err());
+        for bad in [json!(null), json!("2"), json!(-1), json!(0)] {
+            assert!(registry
+                .execute("read_file", &json!({"path":"sample.txt", "start_line":bad}))
+                .await
+                .is_err());
+        }
+        let _ = std::fs::remove_dir_all(&workspace);
     }
 
     #[tokio::test]
