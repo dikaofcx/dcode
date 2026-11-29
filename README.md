@@ -89,7 +89,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 193 Rust tests, 11 scripted harness cases, CI |
+| Quality | Rust workspace tests, scripted eval harness, cross-platform CI |
 
 ## Install
 
@@ -199,18 +199,43 @@ dcode
 dcode --repl
 ```
 
-Model and provider settings belong to `~/.config/dcode/dcode.json`; workspace
-settings such as MCP and permissions can be kept in `.dcode/config.json`. The
-global config can reference a secret by environment variable instead of storing
-the key itself:
+`dcode init` creates the user config if it is missing, preserves an existing
+`dcode.json`, and migrates a legacy user `config.json` when needed. On Linux and
+macOS, the default is `~/.config/dcode/dcode.json`. The active config directory
+is selected in this order: `DCODE_HOME` (used as the directory itself),
+`$XDG_CONFIG_HOME/dcode`, then `$HOME/.config/dcode`. On Windows, `USERPROFILE`
+is used when `HOME` is not set. The project-level override is `.dcode/config.json`.
+Optional scalar settings there override user defaults; list settings are appended.
+
+This is a valid starter `dcode.json` using the same template as `dcode init`
+([open the file](examples/dcode.json)):
+
+```json
+{
+  "model": "openai/gpt-4o-mini",
+  "default_provider": "openai",
+  "providers": {
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "protocol": "openai",
+      "models": ["gpt-4o-mini"]
+    }
+  }
+}
+```
+
+The API key stays outside the JSON file. Set the environment variable named by
+`api_key_env`, then start DCode:
 
 ```bash
 export OPENAI_API_KEY="..."
 dcode "explain src/main.rs"
 ```
 
-Explicit CLI options and supported `DCODE_*` environment variables can override
-the saved defaults.
+Provider/model settings use DCode's JSON schema, not a standalone `models.json`;
+the separate OpenCode compatibility input is documented above. Explicit CLI
+options and supported `DCODE_*` environment variables can override saved defaults.
 
 ## Providers
 
