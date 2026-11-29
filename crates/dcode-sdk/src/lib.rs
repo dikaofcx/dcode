@@ -14,7 +14,7 @@
 
 use anyhow::Result;
 use dcode_agent::{Agent, SlashOutcome};
-use dcode_client::{ApiProtocol, HttpTransport};
+use dcode_client::{transport_from_config, ApiProtocol};
 use dcode_core::{AgentEvent, Approval, Approver, AutoApprover, Config};
 use std::future::Future;
 use std::sync::Arc;
@@ -64,31 +64,24 @@ impl SessionBuilder {
     }
 
     pub fn open(self) -> Result<Session> {
+        let mut config = self.config;
         let protocol = match self.protocol {
             Some(protocol) => protocol,
-            None => self
-                .config
-                .protocol
-                .parse::<ApiProtocol>()
-                .map_err(|error| {
-                    anyhow::anyhow!("invalid API protocol '{}': {error}", self.config.protocol)
-                })?,
+            None => config.protocol.parse::<ApiProtocol>().map_err(|error| {
+                anyhow::anyhow!("invalid API protocol '{}': {error}", config.protocol)
+            })?,
         };
-        let transport = Box::new(HttpTransport::with_protocol(
-            self.config.base_url.clone(),
-            self.config.api_key.clone(),
-            self.config.model.clone(),
-            protocol,
-        ));
+        config.protocol = protocol.to_string();
+        let transport = transport_from_config(&config);
         let approver = self.approver.unwrap_or_else(|| {
-            if self.config.auto_approve {
+            if config.auto_approve {
                 Arc::new(AutoApprover)
             } else {
                 Arc::new(DenyApprover)
             }
         });
         let (events, receiver) = mpsc::unbounded_channel();
-        let agent = Agent::new(self.config, transport, approver, events);
+        let agent = Agent::new(config, transport, approver, events);
         Ok(Session {
             agent,
             events: receiver,

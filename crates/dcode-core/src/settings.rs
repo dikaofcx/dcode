@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,18 @@ pub struct ResolvedModel {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub protocol: Option<String>,
+}
+
+impl fmt::Debug for ResolvedModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedModel")
+            .field("model", &self.model)
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("protocol", &self.protocol)
+            .finish()
+    }
 }
 
 /// `action` is `allow` or `deny`.
@@ -93,6 +106,7 @@ pub struct PluginConfig {
 #[serde(default)]
 pub struct Settings {
     pub model: Option<String>,
+    pub vision_model: Option<String>,
     pub default_provider: Option<String>,
     pub base_url: Option<String>,
     pub api_key: Option<String>,
@@ -128,6 +142,7 @@ impl Settings {
         }
         override_if_some!(
             model,
+            vision_model,
             default_provider,
             base_url,
             api_key,
@@ -266,12 +281,13 @@ fn config_directory_from(
 }
 
 fn config_directory() -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     config_directory_from(
         std::env::var_os("DCODE_HOME").as_deref().map(Path::new),
         std::env::var_os("XDG_CONFIG_HOME")
             .as_deref()
             .map(Path::new),
-        std::env::var_os("HOME").as_deref().map(Path::new),
+        home.as_deref().map(Path::new),
     )
 }
 
@@ -506,6 +522,26 @@ mod tests {
         assert_eq!(provider.api_key_env.as_deref(), Some("PROJECT_KEY"));
         assert_eq!(provider.protocol.as_deref(), Some("anthropic"));
         assert_eq!(provider.models, vec!["global-model", "project-model"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn project_vision_model_overrides_global_setting() {
+        let root =
+            std::env::temp_dir().join(format!("dcode-vision-setting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home_file = root.join("dcode.json");
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+        std::fs::write(&home_file, r#"{"vision_model":"openai/vision-small"}"#).unwrap();
+        std::fs::write(
+            workspace.join(".dcode/config.json"),
+            r#"{"vision_model":"local/vision"}"#,
+        )
+        .unwrap();
+
+        let settings = load_from_paths(Some(&home_file), &workspace).unwrap();
+        assert_eq!(settings.vision_model.as_deref(), Some("local/vision"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

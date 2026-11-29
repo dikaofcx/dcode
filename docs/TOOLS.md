@@ -1,7 +1,9 @@
 # Tools
 
-55 built-in tools, plus tools discovered from configured MCP servers. Built-in tools
-are workspace-confined unless explicitly networked.
+57 registered built-in tools, plus tools discovered from configured MCP servers.
+File-tool paths are checked against the workspace, with remaining concurrent
+filesystem race limitations; shell commands are not confined by those checks.
+The registered `browser_open` tool is disabled.
 
 - Files (14): `read_file`, `read_many`, `write_file`, `append_file`, `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`, `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - Patch (1): `apply_patch`
@@ -15,6 +17,10 @@ are workspace-confined unless explicitly networked.
   directly with their server-provided input schemas.
 - LSP (11): `lsp_definition`, `lsp_references`, `lsp_symbols`, `lsp_workspace_symbols`, `lsp_hover`, `lsp_completion`, `lsp_diagnostics`, `lsp_code_actions`, `lsp_formatting`, `lsp_apply_code_action`, `lsp_rename`
 - Search (1): `semantic_search`
+- Agent (4): `delegate`, `parallel`, `todo`, `remember`
+- Skills (2): `list_skills`, `read_skill`; these list and read regular Markdown
+  workflows in the current workspace's `.dcode/skills/` directory. Reads are
+  capped at 32 KB and reject path traversal and symlink escapes.
 
 `web_fetch` and `http_request` require matching `web_allow_hosts` entries in
 `~/.config/dcode/dcode.json` or `.dcode/config.json`; an empty list denies network
@@ -23,7 +29,6 @@ destinations are rejected, and redirects are not followed. A private IP literal
 can be used only when that exact IP is explicitly allowlisted. `browser_open`
 remains in the schema for compatibility but is disabled: an unrestricted
 headless browser could follow redirects or fetch private subresources.
-- Agent (4): `delegate`, `parallel`, `todo`, `remember`
 
 Every call goes through permission rules, approval and hooks; workspace path
 validation applies where relevant.
@@ -36,8 +41,16 @@ The default approval policy applies to destructive actions (including
 `run_command`, `mcp_call`, `delete_file`, and `git_commit`); explicit rules or
 auto-approval can change that behavior. See [SECURITY.md](../SECURITY.md).
 
-`run_command` uses `sh -c`, defaults to a 120-second timeout (configurable), and
-returns output capped at 20,000 with invalid UTF-8 decoded lossily.
+`run_command` uses `sh -c` on Unix-like systems and `cmd.exe /C` on Windows,
+defaults to a 120-second timeout (configurable), and returns output capped at
+20,000 with invalid UTF-8 decoded lossily. Windows commands and shell hooks must
+use CMD syntax, not Bash syntax.
+Sandboxing for `run_command` and `run_background` is opt-in and Linux-only:
+`sandbox_commands` or `--sandbox` requires `/usr/bin/bwrap`. If the requested
+sandbox is unsupported or bwrap is missing, DCode refuses these commands instead
+of falling back to unsandboxed execution. Commands are not sandboxed by default.
+This option does not sandbox `check`, `run_tests`, hooks, MCP/LSP servers, or
+other subprocesses.
 `apply_patch` accepts Git's `git apply` patch format and checks the patch before
 applying it; it does not provide fuzzy context matching. Text tools expect UTF-8.
 `semantic_search` queries the local incremental term-count index; it is not
@@ -86,7 +99,8 @@ If the agent reaches a final answer without a later passing `check` or
 approval, and hook path. If that automatic check fails, the model gets one focused
 repair attempt; if it changes the workspace, DCode makes one recheck through the
 same path. Repair tools still use the normal permissions, approvals, hooks, and
-sandbox. Failed, unavailable, or declined checks remain explicit, and when no
+the applicable tool-specific sandbox policy. Checks are not sandboxed by
+`sandbox_commands`. Failed, unavailable, or declined checks remain explicit, and when no
 supported check commands are detected DCode reports that without trying to run a
 missing check. The agent does not claim an unconfirmed check passed. Explicit
 `/verify` keeps its existing three-call budget instead of this automatic recovery.

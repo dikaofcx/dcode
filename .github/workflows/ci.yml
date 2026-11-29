@@ -17,6 +17,35 @@ jobs:
           node-version: "22"
       - run: python3 scripts/check_site.py
 
+  platform-check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --workspace
+
+  windows-build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build native Windows executables
+        run: |
+          cargo build --locked --release --workspace
+          if (!(Test-Path target/release/dcode.exe) -or !(Test-Path target/release/dcode-daemon.exe)) { throw "Native Windows executables were not produced" }
+      - name: Check Windows installer PowerShell syntax
+        shell: pwsh
+        run: |
+          [void][scriptblock]::Create((Get-Content packaging/install.ps1 -Raw))
+      - name: Test native command-shell selection
+        run: cargo test --locked -p dcode-tools shell_platform_tests::shell_command_uses_the_host_interpreter
+
   test:
     runs-on: ubuntu-latest
     steps:

@@ -6,14 +6,14 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 55 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · SDK · daemon · eval harness
+TUI · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-dea584.svg)](rust-toolchain.toml)
 [![Release](https://img.shields.io/github/v/release/dikaofcx/dcode?color=39d353)](https://github.com/dikaofcx/dcode/releases)
 
-[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Tools](#tools) · [Automation](#automation) · [Harness](#harness) · [Security](#security) · [SDK](#sdk-and-daemon) · [Architecture](#architecture) · [Docs](docs/ARCHITECTURE.md)
+[Install](#install) · [Quick start](#quick-start) · [Providers](#providers) · [Tools](#tools) · [Automation](#automation) · [Harness](#harness) · [Security](#security) · [SDK](#sdk-and-daemon) · [Architecture](#architecture) · [Platforms](docs/PLATFORMS.md) · [Configuration](docs/CONFIGURATION.md)
 
 </div>
 
@@ -31,7 +31,7 @@ binary with the agent loop, tools, protocols, policy and UI in one place.
 - **Provider-native.** OpenAI-compatible, Anthropic Messages and Google
   `streamGenerateContent` are implemented directly, including tool calls.
 - **Real integrations.** MCP over stdio, LSP over stdio with correct
-  `Content-Length` framing, headless Chrome, Git, web fetch/search.
+  `Content-Length` framing, Git, web fetch/search. Browser execution is disabled.
 - **Controlled side effects.** Workspace path guard, read-before-edit, atomic
   writes, undo snapshots, permission rules, approval prompts and bubblewrap
   sandbox.
@@ -51,7 +51,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 55 workspace-confined tools
+- `dcode-tools` — 57 built-in tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -77,13 +77,13 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 | Web | `web_fetch`, `http_request` and `web_search` use explicit host policy; `browser_open` is disabled until browser egress can be isolated |
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
 | LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, fixes, formatting, rename |
-| Policy | permission rules, approval `y/n/a`, deny list, hooks, sandbox |
+| Policy | permission rules, approval `y/n/a`, deny list, hooks, opt-in Linux Bubblewrap sandbox (fails closed when unavailable) |
 | Input | image attachments via `@path.png` on all three protocols |
 | Extensibility | local plugin manifests, skills, project memory in `.dcode/memory.md` |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
 | Search | incremental `.dcode/index.json`, term counts, snippets |
-| Quality | 97 unit/integration tests, 11 scripted harness cases, CI |
+| Quality | 193 Rust tests, 11 scripted harness cases, CI |
 
 ## Install
 
@@ -92,18 +92,38 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 ```bash
 git clone https://github.com/dikaofcx/dcode.git
 cd dcode
-cargo build --locked --release --workspace
+# Linux, macOS, or Android/Termux
 ./packaging/install.sh
 ```
 
 `packaging/install.sh` builds the workspace and installs `dcode` and
-`dcode-daemon` into `~/.local/bin` on ordinary Linux systems. On Termux (when
+`dcode-daemon` into `~/.local/bin` on Linux and macOS. On Termux (when
 `TERMUX_VERSION` is set), it installs them into `$TERMUX__PREFIX/bin` (or the
 legacy `$PREFIX/bin` when needed), which Termux normally includes on `PATH`;
 this makes `dcode` available in the existing shell without changing shell
-startup files. On non-Termux systems, ensure
+startup files. Before building on Termux, it compares the Rust compiler and
+host standard-library package versions. If they differ, it stops and advises
+checking pending package updates; `pkg upgrade` updates all installed Termux
+packages, so review `pkg list-upgradable` first. On Linux/macOS, ensure
 `~/.local/bin` is on `PATH` (a running shell's `PATH` cannot be changed by the
 installer; open a new shell or update it in the current shell if needed).
+
+To reduce peak memory use while compiling on Termux, the installer defaults to
+two Cargo build jobs. Override this with `DCODE_BUILD_JOBS=1` (or another integer
+from 1 to 64) before running the installer. This setting is only applied on
+Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
+a mock build and do not establish that a real-device Termux build succeeds.
+
+On Windows, run the source installer from PowerShell in the cloned repository:
+
+```powershell
+.\packaging\install.ps1
+```
+
+It builds native `dcode.exe` and `dcode-daemon.exe` and installs them under
+`%LOCALAPPDATA%\Programs\dcode`, adding that user-owned directory to the current
+user's `PATH`. See [platform notes](docs/PLATFORMS.md) for CI coverage and
+limitations.
 
 ### Prebuilt release
 
@@ -121,8 +141,9 @@ install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
 
 ### Requirements
 
-- Rust stable (edition 2021)
-- Linux for the bubblewrap sandbox and headless Chrome paths
+- Rust stable (edition 2021) for source builds
+- Linux with `/usr/bin/bwrap` for command sandboxing; sandbox requests fail
+  rather than silently running unsandboxed when bubblewrap is unavailable
 - Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers
 
 Run `dcode doctor` to see what is available.
@@ -166,11 +187,16 @@ dcode --protocol google    "hi"   # Google streamGenerateContent
 ```
 
 Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
-`DCODE_API_KEY`. Protocol can also be set in the dcode configuration.
+`DCODE_API_KEY`. Provider and model entries, including the optional
+`vision_model`, use the JSON schema described in
+[`docs/CONFIGURATION.md`](docs/CONFIGURATION.md). A separately configured vision
+model can summarize attached images for a primary model that does not accept
+images; it is opt-in and only processes images when `vision_model` is set.
+Standalone `models.json` discovery is not supported.
 
 ## Tools
 
-55 workspace-confined tools:
+57 built-in tools:
 
 - **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
   `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
@@ -189,10 +215,13 @@ Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
   `lsp_apply_code_action`, `lsp_rename`
 - **Search (1):** `semantic_search`
 - **Agent (4):** `delegate`, `parallel`, `todo`, `remember`
+- **Skills (2):** `list_skills`, `read_skill`
 
-Paths cannot escape the workspace. Destructive and shell tools ask for approval
-unless `--yes` or a permission rule allows them. Block any tool with
-`--deny <name>`.
+File-tool paths reject traversal and symlink escapes, but path-based checks are
+not a defense against all concurrent filesystem races. Shell commands are not
+confined by those file-tool checks and are unsandboxed unless requested.
+Destructive and shell tools ask for approval unless `--yes` or a permission rule
+allows them. Block any tool with `--deny <name>`.
 
 ## MCP and LSP
 
@@ -219,14 +248,17 @@ unless `--yes` or a permission rule allows them. Block any tool with
 MCP uses newline-delimited JSON-RPC. LSP uses `Content-Length` framing. Both are
 implemented in `dcode-rpc` and verified against real servers.
 
-`lsp_rename` returns a `WorkspaceEdit`; `apply_workspace_edit` applies its text
-changes atomically after checking every path stays inside the workspace.
+`lsp_rename` returns a `WorkspaceEdit`; `apply_workspace_edit` validates paths
+and attempts rollback on ordinary failures. Multi-file changes are not
+crash-atomic, and path-based validation is subject to filesystem races.
 `lsp_formatting` asks the server for formatting edits and applies them the same way.
 
 ## TUI
 
-Borderless powerline header, live context meter, hidden-by-default session
-sidebar, slash-command overlay and markdown rendering.
+Compact five-line D mark, animated activity in the header, chat and composer,
+live context meter, hidden-by-default session sidebar, slash-command overlay and
+markdown rendering. Set `DCODE_REDUCE_MOTION=1` to disable status animation;
+any value set for this variable enables reduced motion.
 
 | Key | Action |
 |---|---|
@@ -310,7 +342,9 @@ dcode init             # create user dcode.json and scaffold project settings, m
 dcode completions bash # bash | zsh | fish | powershell
 ```
 
-Details: [`docs/UPDATING.md`](docs/UPDATING.md).
+The self-updater currently supports Linux x86_64 only; other platforms use the
+source install path. Details: [`docs/UPDATING.md`](docs/UPDATING.md) and the
+[platform matrix](docs/PLATFORMS.md).
 
 ## Local telemetry and diagnostics
 
@@ -421,10 +455,14 @@ Startup only. `bench/compare.py` can include any other agent with
 ## Security
 
 - Credentials are never printed; config and environment secrets are redacted.
-- Tool paths are workspace-confined; `..` and symlink escapes are rejected.
+- File-tool paths reject `..` and symlink escapes; concurrent filesystem races
+  remain a limitation. Shell commands require sandboxing for isolation.
 - Writes are atomic (temp file + rename).
-- `--sandbox` wraps `run_command` in bubblewrap: no network, workspace-only
-  writes.
+- `--sandbox` opts `run_command` into Linux Bubblewrap: no network, workspace-only
+  writes. If Bubblewrap is unavailable or the host is unsupported, the command
+  is refused rather than run unsandboxed; commands are not sandboxed by default.
+  `run_background` is also covered, but `check`, `run_tests`, hooks, MCP/LSP
+  servers and other subprocesses are not covered by this option.
 - Permission rules are evaluated before approval.
 - `dcode-daemon` denies write/shell tools unless explicitly enabled.
 
@@ -437,7 +475,7 @@ dcode / dcode-daemon / TUI
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
         │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    55 tools + MCP/LSP/web/browser
+        │     ├── dcode-tools    57 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner
@@ -449,7 +487,7 @@ dcode / dcode-daemon / TUI
         └── dcode-update     GitHub release self-update
 ```
 
-More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/TOOLS.md`](docs/TOOLS.md) · [`docs/DAEMON.md`](docs/DAEMON.md) · [`docs/AUTOMATION.md`](docs/AUTOMATION.md) · [`docs/UPDATING.md`](docs/UPDATING.md) · [`docs/TELEMETRY.md`](docs/TELEMETRY.md) · [`docs/DOCTOR.md`](docs/DOCTOR.md) · [`changelog/CHANGELOG.md`](changelog/CHANGELOG.md) · [`docs/`](docs/)
+More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) · [`docs/PLATFORMS.md`](docs/PLATFORMS.md) · [`docs/TOOLS.md`](docs/TOOLS.md) · [`docs/DAEMON.md`](docs/DAEMON.md) · [`docs/AUTOMATION.md`](docs/AUTOMATION.md) · [`docs/UPDATING.md`](docs/UPDATING.md) · [`docs/TELEMETRY.md`](docs/TELEMETRY.md) · [`docs/DOCTOR.md`](docs/DOCTOR.md) · [`changelog/CHANGELOG.md`](changelog/CHANGELOG.md) · [`docs/`](docs/)
 
 ## Roadmap
 
