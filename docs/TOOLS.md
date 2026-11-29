@@ -22,6 +22,27 @@ The registered `browser_open` tool is disabled.
   workflows in the current workspace's `.dcode/skills/` directory. Reads are
   capped at 32 KB and reject path traversal and symlink escapes.
 
+## Focused file and Git inspection
+
+`read_file` accepts optional `start_line` (1-based) and `line_count` (1–1,000).
+Supplying either returns numbered lines; the defaults are line 1 and 200 lines.
+Without a range, it returns unnumbered file content. Output is capped at 20,000
+bytes, including the truncation marker. This byte limit can return fewer
+multibyte characters than the previous character-based limit; a selected range
+may also be incomplete.
+
+`git_diff` defaults to an unstaged diff summary. Set `format` to `unified` for
+patch content and `scope` to `staged` to inspect the index instead. `max_output`
+selects the output cap in bytes (minimum 12, default 10,000, maximum 20,000),
+including the truncation marker. For example:
+
+```json
+{"format":"unified","scope":"staged","max_output":12000}
+```
+
+Diffs can contain sensitive file contents. A truncated diff is not a complete
+review; inspect the remaining changes before adopting or committing them.
+
 `web_fetch` and `http_request` require matching `web_allow_hosts` entries in the
 active user config (`dcode.json`; its directory can be changed with
 `DCODE_HOME` or `XDG_CONFIG_HOME`) or `.dcode/config.json`; an empty list denies network
