@@ -166,6 +166,34 @@ fn parse_version(value: &str) -> Option<ParsedVersion> {
     })
 }
 
+/// Clap's default `--version` output is `dcode <version>\n`. Compare the
+/// complete version token with the release tag (ignoring only its `v` prefix)
+/// so a shorter tag can never match a longer binary version by substring.
+fn version_output_matches_tag(output: &str, tag: &str) -> bool {
+    let trimmed_tag = tag.trim();
+    let expected = trimmed_tag
+        .strip_prefix('v')
+        .or_else(|| trimmed_tag.strip_prefix('V'))
+        .unwrap_or(trimmed_tag);
+    if parse_version(expected).is_none() {
+        return false;
+    }
+
+    let mut lines = output.lines();
+    let Some(line) = lines.next() else {
+        return false;
+    };
+    if lines.any(|line| !line.trim().is_empty()) {
+        return false;
+    }
+    let mut fields = line.split_whitespace();
+    matches!(
+        (fields.next(), fields.next(), fields.next()),
+        (Some("dcode"), Some(version), None)
+            if parse_version(version).is_some() && version == expected
+    )
+}
+
 fn prerelease_is_newer(
     latest: Option<&[VersionIdentifier]>,
     current: Option<&[VersionIdentifier]>,
@@ -634,7 +662,7 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
         .output()
         .context("run downloaded dcode")?;
     let version_text = String::from_utf8_lossy(&version.stdout);
-    if !version_text.contains(release.tag_name.trim_start_matches('v')) {
+    if !version_output_matches_tag(&version_text, &release.tag_name) {
         return Err(anyhow!(
             "downloaded binary version mismatch: {version_text}"
         ));
@@ -908,6 +936,33 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.9", "0.2.0"));
+    }
+
+    #[test]
+    fn version_output_must_exactly_match_release_tag() {
+        assert!(version_output_matches_tag("dcode 0.2.1\n", "v0.2.1"));
+        assert!(version_output_matches_tag("dcode 0.2.1", "0.2.1"));
+        assert!(version_output_matches_tag(
+            "dcode 0.2.1-rc.1+build.7\n",
+            "v0.2.1-rc.1+build.7"
+        ));
+
+        // A substring match accepted this wrong binary for the shorter tag.
+        assert!(!version_output_matches_tag("dcode 0.2.18\n", "v0.2.1"));
+        assert!(!version_output_matches_tag(
+            "dcode 0.2.1-rc.2\n",
+            "v0.2.1-rc.1"
+        ));
+        assert!(!version_output_matches_tag(
+            "dcode 0.2.1+build.8\n",
+            "v0.2.1+build.7"
+        ));
+        assert!(!version_output_matches_tag("dcode 0.2.1 extra\n", "v0.2.1"));
+        assert!(!version_output_matches_tag("other 0.2.1\n", "v0.2.1"));
+        assert!(!version_output_matches_tag(
+            "dcode 0.2.1\n0.2.1\n",
+            "v0.2.1"
+        ));
     }
 
     #[test]
