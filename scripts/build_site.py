@@ -164,7 +164,7 @@ def main() -> int:
     print(
         "Built site with metrics: "
         f"v{stats['version']}, {stats['tools']} tools, {stats['crates']} crates, "
-        f"{stats['tests']} tests, {stats['providers']} provider protocols, "
+        f"{stats['tests']} declared Rust test functions, {stats['providers']} provider protocols, "
         f"{stats['binaries']} binaries, {stats['harness_cases']} harness cases."
     )
     return 0
