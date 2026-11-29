@@ -20,11 +20,12 @@ The updater:
    On failure, rollback is attempted and can itself fail.
 
 “Latest” means the latest published GitHub Release, not the source on `main`.
-The source version is currently `0.3.0` (unreleased), while the latest public
-release is `v0.2.18`; `--force` can therefore install an older published build.
+Check [GitHub Releases](https://github.com/dikaofcx/dcode/releases) for the
+latest published version and its assets; `--force` can install an older selected
+release.
 
-The source now selects Linux, macOS and Windows x86_64/ARM64 assets when they
-exist, but the latest public release currently contains only Linux x86_64.
+The source selects Linux, macOS and Windows x86_64/ARM64 assets when they
+exist. The older `v0.2.18` release contains only Linux x86_64.
 The new non-Linux-x86_64 update paths have not been verified end-to-end;
 in particular, replacement of a running Windows executable may fail. Termux
 uses a source build and has no Android release asset. See
