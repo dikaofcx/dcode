@@ -11,7 +11,7 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | Beta APK `0.4.0-beta.1` and updater manifest are committed on `beta`; debug-signed, not a production APK or GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI builds and assembles four ABIs; no emulator or device execution | Beta APK `0.4.0-beta.2` and updater manifest are committed on `beta`; debug-signed, not a production APK or GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` gives source-rebuild guidance |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
@@ -31,14 +31,19 @@ workflow has passed and the table says it covers.
 
 ## Android APK preview
 
-The standalone app links the Rust `dcode-sdk` into an Android JNI library and
-targets API 36, requires Android 8.0 (API 26) or newer, and packages
-`arm64-v8a` only. Build steps and requirements are in
-[`android/README.md`](../android/README.md). The locally debug-signed APK is
-stored on the `beta` branch for review only; it is not production-signed or a
-GitHub Release asset. Its path and SHA-256 are listed in the Android guide.
+The standalone app links the Rust `dcode-sdk` into an Android JNI library. It
+compiles against Android 17 API 37.0 with Android Gradle Plugin 9.5.0 and Gradle
+9.6.0, deliberately targets API 36, requires Android 8.0 (API 26) or newer, and
+packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. The target remains 36
+because Dcode supports custom model endpoints that may use a LAN host; targeting
+API 37 requires an `ACCESS_LOCAL_NETWORK` runtime permission flow that is not
+implemented yet. See Google's [Android 17 SDK setup](https://developer.android.com/about/versions/17/setup-sdk)
+and [migration guidance](https://developer.android.com/about/versions/17/migration).
+Build steps and requirements are in [`android/README.md`](../android/README.md).
+The locally debug-signed APK is for review only, not production-signed or a
+GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.1-arm64-debug.apk`](../artifacts/android/dcode-0.4.0-beta.1-arm64-debug.apk), version code 4. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a` only. The locally debug-signed APK is not production-signed or a GitHub Release asset.
+The beta APK is [`dcode-0.4.0-beta.2-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk), version code 5. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It is debug-signed, not production-signed or a GitHub Release asset.
 
 The app keeps its workspace in private app storage and supports project ZIP
 import/export; it does not directly access arbitrary folders selected through
@@ -51,13 +56,19 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The new `0.4.0-beta.1` signer differs from the previous `0.3.0` beta signer.
-Before moving from the old APK, export the workspace ZIP, uninstall the old app,
-then install the new APK; unexported app-private data may be lost. No persistent
+The `0.4.0-beta.2` signer differs from the previous `0.3.0` beta signer. Before
+moving from the old APK, export the workspace ZIP, uninstall the old app, then
+install the new APK; unexported app-private data may be lost. No persistent
 production signing key is configured for this debug workflow, so a later beta
 build may use another signer and require the same fresh-install migration again.
-The app has not yet been exercised on a physical Android device or emulator, so
-an APK build does not establish complete runtime compatibility.
+
+Rust tests exercise the local server over loopback, including health (200), an
+unauthenticated protected route (401), and running/stopped status. The Android
+server/tunnel path was traced from the menu through Java bridge and JNI into Rust,
+but this does not prove Android UI/JNI runtime behavior or tunnel-provider
+operation; no public tunnel was started. The APK has not been run on a physical
+Android device or emulator. API 37 compilation and CI assembly do not establish
+complete Android 17 runtime compatibility.
 
 The app preview is separate from Termux. The source installer below still builds
 the CLI inside Termux; it is not the APK build, and `dcode update` does not

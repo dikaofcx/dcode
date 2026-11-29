@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · Android arm64 app preview · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
+TUI · universal Android beta preview · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -145,17 +145,20 @@ from 1 to 64) before running the installer. This setting is only applied on
 Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
 a mock build and do not establish that a real-device Termux build succeeds.
 
-### Android app (arm64 preview)
+### Android app (universal beta preview)
 
-A standalone arm64 APK is committed on the `beta` branch at
-[`artifacts/android/dcode-0.3.0-arm64-debug.apk`](artifacts/android/dcode-0.3.0-arm64-debug.apk)
-for review only; it is not a production build or GitHub Release asset. It is a
-separate app from the Termux CLI and uses an app-private workspace with ZIP
-import/export. This preview supports HTTPS OpenAI-compatible endpoints, does not
-bundle Git, language servers, compilers, MCP servers or other developer tools,
-and encrypts the API key with Android Keystore. See
-[`android/README.md`](android/README.md) for the SHA-256, build instructions and
-limitations. The app has not yet been tested on a physical Android device.
+The standalone universal debug APK `0.4.0-beta.2` (version code 5) is committed
+on the `beta` branch at
+[`artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.2-universal-debug.apk)
+for review only; it is not a production build or GitHub Release asset. It
+compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
+`armeabi-v7a`, `x86_64`, and `x86`. The app is separate from the Termux CLI and
+uses an app-private workspace with ZIP import/export. It supports HTTPS model
+endpoints, does not bundle Git, language servers, compilers, MCP servers or other
+developer tools, and encrypts the API key with Android Keystore. No physical
+Android device or emulator runtime test has been performed. See
+[`android/README.md`](android/README.md) for the checksum, build instructions,
+migration warning, and limitations.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 

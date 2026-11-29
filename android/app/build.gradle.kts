@@ -1,12 +1,19 @@
+import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.OutputDirectory
 
 plugins {
     id("com.android.application")
 }
 
+abstract class BuildRustTask : Exec() {
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+}
+
 val repositoryRoot = rootProject.projectDir.parentFile
 val rustOutput = layout.buildDirectory.dir("generated/rustJniLibs")
-val buildRust by tasks.registering(Exec::class) {
+val buildRust = tasks.register<BuildRustTask>("buildRust") {
     workingDir = repositoryRoot
     inputs.files(
         repositoryRoot.resolve("Cargo.toml"),
@@ -16,32 +23,34 @@ val buildRust by tasks.registering(Exec::class) {
         repositoryRoot.resolve("android/rust-bridge"),
         repositoryRoot.resolve("android/build-rust.sh"),
     )
-    outputs.dir(rustOutput)
+    outputDirectory.set(rustOutput)
     commandLine(
         "bash",
         "android/build-rust.sh",
-        rustOutput.get().asFile.absolutePath,
+        outputDirectory.get().asFile.absolutePath,
     )
 }
 
 android {
     namespace = "com.dikaofcx.dcode"
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 0
+        }
+    }
+    buildToolsVersion = "37.0.0"
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.dikaofcx.dcode"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0-beta.1"
+        versionCode = 5
+        versionName = "0.4.0-beta.2"
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         }
     }
-
-    sourceSets.getByName("main").jniLibs.srcDir(rustOutput)
 
     buildTypes {
         debug {
@@ -53,6 +62,11 @@ android {
     }
 }
 
-tasks.named("preBuild").configure {
-    dependsOn(buildRust)
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(
+            buildRust,
+            BuildRustTask::outputDirectory,
+        )
+    }
 }

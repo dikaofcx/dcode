@@ -21,6 +21,9 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/android}"
 mkdir -p "$OUTPUT_DIR"
 cargo ndk \
     -t arm64-v8a \
+    -t armeabi-v7a \
+    -t x86_64 \
+    -t x86 \
     -P 26 \
     --manifest-path "$ROOT/android/rust-bridge/Cargo.toml" \
     -o "$OUTPUT_DIR" \

@@ -255,13 +255,6 @@ pub fn stop_server() {
     }
 }
 
-pub fn server_running() -> bool {
-    manager()
-        .lock()
-        .map(|state| state.server.is_some())
-        .unwrap_or(false)
-}
-
 pub fn server_status_json() -> String {
     let status = manager().lock().map(|state| {
         match state.server.as_ref() {
@@ -410,13 +403,6 @@ pub fn stop_tunnel() {
     }
 }
 
-pub fn tunnel_url() -> Option<String> {
-    manager()
-        .lock()
-        .ok()
-        .and_then(|state| state.tunnel.as_ref().map(|tunnel| tunnel.url.clone()))
-}
-
 pub fn create_pairing_code(password: &str) -> Result<String> {
     let auth = manager()
         .lock()
@@ -429,14 +415,6 @@ pub fn create_pairing_code(password: &str) -> Result<String> {
         return Err(anyhow!("server password is incorrect"));
     }
     Ok(auth.create_pair().code)
-}
-
-pub fn verify_server_password(password: &str) -> bool {
-    manager()
-        .lock()
-        .ok()
-        .and_then(|state| state.server.as_ref().map(|server| server.auth.clone()))
-        .is_some_and(|auth| auth.verify_password(password))
 }
 
 pub fn session_list_json(workspace: &FsPath) -> String {
@@ -742,6 +720,48 @@ mod tests {
         assert!(!value.contains("abc"));
         assert!(!value.contains("hunter"));
         assert!(value.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn runtime_server_binds_loopback_and_protects_api() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let root =
+            std::env::temp_dir().join(format!("dcode-server-runtime-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let probe = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let requested_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let port = start_server(&root, requested_port, Some("runtime-test-password")).unwrap();
+        let status: Value = serde_json::from_str(&server_status_json()).unwrap();
+        assert_eq!(status["running"], true);
+        assert_eq!(status["host"], "127.0.0.1");
+        assert_eq!(status["port"].as_u64(), Some(u64::from(port)));
+
+        let request = |path: &str| {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        assert!(request("/health").contains("200 OK"));
+        assert!(request("/api/info").contains("401 Unauthorized"));
+
+        stop_server();
+        let status: Value = serde_json::from_str(&server_status_json()).unwrap();
+        assert_eq!(status["running"], false);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Published the standalone arm64 Android beta APK as `0.4.0-beta.1` (version code 4), with provider protocol settings, image attachments and optional vision-model support, on-device speech recognition where available, and a beta updater that verifies APK size and SHA-256 against `artifacts/android/latest.json`. The APK is debug-signed and requires a fresh install over the previous beta; it has not been device-tested. See `android/README.md` for the export/uninstall/install migration warning and limitations.
+- Published the universal standalone Android beta APK as `0.4.0-beta.2` (version code 5), packaging `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. The build uses Android 17 API 37.0 with AGP 9.5.0/Gradle 9.6.0 while targeting API 36 to avoid requiring the not-yet-implemented Android 17 local-network permission flow. Provider protocol settings, image attachments and optional vision-model support, on-device speech recognition where available, and the updater's APK size/SHA-256 checks are included. Host-side Rust tests exercise loopback server health/auth/status; Android UI/JNI and public-tunnel runtime remain untested, and no Android device/emulator test was run. The debug signer differs from the previous `0.3.0` beta; see `android/README.md` for the required export/uninstall/install migration and data-loss warning.
 
 ## 0.3.0
 
