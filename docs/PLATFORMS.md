@@ -11,7 +11,7 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | Review-only debug APK is committed on `beta`; no production APK or GitHub Release asset |
+| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | Beta APK `0.4.0-beta.1` and updater manifest are committed on `beta`; debug-signed, not a production APK or GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` gives source-rebuild guidance |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
@@ -38,15 +38,26 @@ targets API 36, requires Android 8.0 (API 26) or newer, and packages
 stored on the `beta` branch for review only; it is not production-signed or a
 GitHub Release asset. Its path and SHA-256 are listed in the Android guide.
 
+The beta APK is [`dcode-0.4.0-beta.1-arm64-debug.apk`](../artifacts/android/dcode-0.4.0-beta.1-arm64-debug.apk), version code 4. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a` only. The locally debug-signed APK is not production-signed or a GitHub Release asset.
+
 The app keeps its workspace in private app storage and supports project ZIP
 import/export; it does not directly access arbitrary folders selected through
-Android's Storage Access Framework. Preview settings support HTTPS
-OpenAI-compatible endpoints only. The app does not bundle Git, language servers, compilers, test
-runners, MCP servers, or a general Linux environment. Android's app sandbox is
-not Bubblewrap; shell/deletion actions still require explicit per-action
-approval, but that approval is not a substitute for OS-level command isolation.
-The app has not yet been exercised on a physical Android device, so an APK build
-does not establish complete runtime compatibility.
+Android's Storage Access Framework. Settings expose `openai`, `anthropic`, and
+`google` protocol choices with an HTTPS API endpoint; an optional vision model
+can process image attachments. On-device speech recognition is available only
+when the device provides Android's recognizer (API 31+). The app does not bundle
+Git, language servers, compilers, test runners, MCP servers, or a general Linux
+environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
+still require explicit per-action approval, but that approval is not a
+substitute for OS-level command isolation.
+
+The new `0.4.0-beta.1` signer differs from the previous `0.3.0` beta signer.
+Before moving from the old APK, export the workspace ZIP, uninstall the old app,
+then install the new APK; unexported app-private data may be lost. No persistent
+production signing key is configured for this debug workflow, so a later beta
+build may use another signer and require the same fresh-install migration again.
+The app has not yet been exercised on a physical Android device or emulator, so
+an APK build does not establish complete runtime compatibility.
 
 The app preview is separate from Termux. The source installer below still builds
 the CLI inside Termux; it is not the APK build, and `dcode update` does not

@@ -537,7 +537,7 @@
         <code id="install-cmd"><span class="sign">$</span> curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh</code>
         <button class="copy" type="button" data-copy="#install-cmd">copy</button>
       </div>
-      <p class="setup-note windows-note" style="margin-top:.5rem">The latest release currently has a Linux x86_64 asset only. A debug-signed Android arm64 APK is stored on the <code>beta</code> branch for review only; it is not a production build or GitHub Release asset. Termux uses the separate CLI source installer. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/docs/PLATFORMS.md">platform notes</a> and <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/android/README.md">Android build guide</a>.</p>
+      <p class="setup-note windows-note" style="margin-top:.5rem">The latest release currently has a Linux x86_64 asset only. An arm64 Android <code>0.4.0-beta.1</code> debug APK is available in the beta section below for review, not as a production build or GitHub Release asset. It uses a new debug signer: export your project, uninstall the old APK, then install this one; unexported local data may be lost. Termux uses the separate CLI source installer. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/docs/PLATFORMS.md">platform notes</a> and <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/android/README.md">Android build guide</a>.</p>
 
       <div class="hero-actions">
         <a class="btn primary" href="https://github.com/dikaofcx/dcode/releases/latest">Download release <span class="arrow" aria-hidden="true">↓</span></a>
@@ -788,7 +788,7 @@
         <p class="index">07 / Android beta</p>
         <div>
           <h2 id="android-beta-title">Dcode, in your pocket.</h2>
-          <p class="section-sub">A native Android preview wraps the Rust dcode engine in a focused mobile workspace. This is a review APK on the <code>beta</code> branch—not a production release.</p>
+          <p class="section-sub">A native Android preview wraps the Rust dcode engine in a focused mobile workspace. APK <code>0.4.0-beta.1</code> is available from the <code>beta</code> branch as a debug-signed review build, not a production release.</p>
         </div>
       </div>
 
@@ -799,12 +799,13 @@
         </figure>
 
         <div class="android-copy">
-          <span class="android-badge">Beta · debug-signed</span>
+          <span class="android-badge">Beta · v0.4.0-beta.1 · debug-signed</span>
           <h3>Android APK · arm64-v8a</h3>
-          <p>Import a project as a ZIP into app-private storage, work with the configured model, then export the workspace as a ZIP. Provider settings use an HTTPS OpenAI-compatible endpoint; the API key is encrypted with Android Keystore.</p>
+          <p>Import a project ZIP into app-private storage, work with your configured model, then export the workspace as a ZIP. Settings support HTTPS endpoints with <code>openai</code>, <code>anthropic</code>, or <code>google</code> protocol choices. Images up to 4 MiB can use a vision-capable model or the optional vision adapter. API keys are encrypted with Android Keystore. The beta updater checks its manifest and verifies APK size and SHA-256 before handing installation to Android.</p>
 
           <div class="android-actions">
-            <a class="btn primary" href="https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.3.0-arm64-debug.apk" download>Download APK · 5.8 MB <span class="arrow" aria-hidden="true">↓</span></a>
+            <a class="btn primary" href="https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.1-arm64-debug.apk" download>Download APK · 11 MB <span class="arrow" aria-hidden="true">↓</span></a>
+            <a class="btn" href="https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json">Updater manifest <span class="arrow" aria-hidden="true">↗</span></a>
             <a class="btn" href="https://github.com/dikaofcx/dcode/blob/beta/android/README.md">Build &amp; limits <span class="arrow" aria-hidden="true">↗</span></a>
           </div>
 
@@ -812,11 +813,11 @@
             <div class="android-fact"><b>Minimum</b><span>Android 8.0 · API 26</span></div>
             <div class="android-fact"><b>Target</b><span>Android API 36</span></div>
             <div class="android-fact"><b>CPU</b><span>arm64-v8a only</span></div>
-            <div class="android-fact"><b>Signature</b><span>Debug key · sideload/review only</span></div>
+            <div class="android-fact"><b>Signature</b><span>New debug key · fresh install</span></div>
           </div>
 
-          <p class="android-checksum">SHA-256<br><code>0542e25ab190799ab65177cf4a96356aa5c75dfccf9d247588c40d484758143c</code></p>
-          <p class="android-disclaimer">The Android app updater discussed for a future build is not included in this v0.3.0 APK. App prompts and relevant project context are sent to the provider you configure. The APK is not a Play Store or production-signed release.</p>
+          <p class="android-checksum">SHA-256 · <a class="text-link" href="https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.1-arm64-debug.apk.sha256">checksum file ↗</a><br><code>9ef2d5967411a33a3cba1fed0a955d04c9f4db8840cd64b1d7f5455c8466d2c8</code></p>
+          <p class="android-disclaimer">This signer differs from the previous <code>0.3.0</code> beta. Export the project workspace as a ZIP, uninstall the old APK, then install this one; unexported app-private data may be lost. No physical device or emulator test has been run, and this is not a Play Store or production-signed release. The signer for future debug builds is not guaranteed to match, so a later update may also require a fresh install. Prompts and submitted project context go to the provider you configure.</p>
         </div>
       </div>
     </div>
@@ -828,7 +829,7 @@
         <p class="index">08 / install</p>
         <div>
           <h2 id="install-title">Build it once. Then update it.</h2>
-          <p class="section-sub">Build native binaries from source. The arm64 Android beta APK is available above for manual review; it is a debug-signed preview, not a published release.</p>
+          <p class="section-sub">Build native binaries from source. Android beta APK <code>0.4.0-beta.1</code> is available above for manual review; it is debug-signed and requires a fresh install over the previous beta.</p>
         </div>
       </div>
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added a standalone arm64 Android app preview that embeds `dcode-sdk` through JNI, uses an app-private ZIP-import/export workspace, stores the provider key with Android Keystore encryption, and asks for one-time approval for sensitive actions. A debug APK is committed on `beta` for review only, not as a production build or GitHub Release. It has not been physically device-tested; see `android/README.md` and `docs/PLATFORMS.md` for limitations.
+- Published the standalone arm64 Android beta APK as `0.4.0-beta.1` (version code 4), with provider protocol settings, image attachments and optional vision-model support, on-device speech recognition where available, and a beta updater that verifies APK size and SHA-256 against `artifacts/android/latest.json`. The APK is debug-signed and requires a fresh install over the previous beta; it has not been device-tested. See `android/README.md` for the export/uninstall/install migration warning and limitations.
 
 ## 0.3.0
 

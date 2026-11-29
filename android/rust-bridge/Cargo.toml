@@ -1,6 +1,6 @@
 [package]
 name = "dcode-android-bridge"
-version = "0.3.0"
+version = "0.4.0-beta.1"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -14,8 +14,14 @@ resolver = "2"
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["json"] }
 dcode-core = { path = "../../crates/dcode-core" }
 dcode-sdk = { path = "../../crates/dcode-sdk" }
+dl-cloudflare-quick-tunnel = "=0.3.1"
 jni = "0.21.1"
-async-trait = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "time", "fs", "io-util"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "time", "fs", "io-util", "net"] }
