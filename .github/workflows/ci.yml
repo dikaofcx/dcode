@@ -16,6 +16,7 @@ jobs:
         with:
           node-version: "22"
       - run: python3 scripts/check_site.py
+      - run: python3 -m unittest discover -s scripts -p test_extract_release_notes.py
 
   platform-check:
     strategy:
