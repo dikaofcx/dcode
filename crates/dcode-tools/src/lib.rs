@@ -276,6 +276,9 @@ async fn output_with_timeout(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let child = command.spawn()?;
+    #[cfg(not(unix))]
+    let _ = child.id(); // kill_on_drop ends the child after timeout on Windows
+    #[cfg(unix)]
     let process_id = child.id();
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(result) => Ok(result?),

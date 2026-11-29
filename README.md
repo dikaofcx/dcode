@@ -87,6 +87,25 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 
 ## Install
 
+### One command
+
+**macOS / Linux / Termux:**
+
+```sh
+curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
+```
+
+**Windows 10/11 (PowerShell):**
+
+```powershell
+irm https://dikaofcx.github.io/dcode/install.ps1 | iex
+```
+
+Both resolve the latest GitHub release for your architecture, verify the
+SHA-256 checksum, install `dcode` (+ `dcode-daemon`) and add it to your `PATH`.
+Pin a version with `$env:DCODE_VERSION = "v0.2.18"` (Windows) or
+`DCODE_VERSION=v0.2.18` (POSIX).
+
 ### From source
 
 ```bash
@@ -127,10 +146,9 @@ limitations.
 
 ### Prebuilt release
 
-Download the Linux x86_64 tarball and matching `.sha256` from
-[Releases](https://github.com/dikaofcx/dcode/releases). From the directory
-containing both files, verify the checksum, then put both binaries on your
-`PATH`:
+Tarballs ship for Linux, macOS and Windows (x86_64 + aarch64), each with a
+matching `.sha256`. From the directory containing both files, verify the
+checksum, then put both binaries on your `PATH`:
 
 ```bash
 sha256sum -c dcode-*-x86_64-unknown-linux-gnu.tar.gz.sha256
@@ -139,11 +157,16 @@ install -Dm755 dcode-*/dcode ~/.local/bin/dcode
 install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
 ```
 
+On Windows, extract the `x86_64-pc-windows-msvc` tarball with `tar -xzf` and
+copy `dcode.exe` / `dcode-daemon.exe` to any folder on `PATH`.
+
 ### Requirements
 
-- Rust stable (edition 2021) for source builds
-- Linux with `/usr/bin/bwrap` for command sandboxing; sandbox requests fail
-  rather than silently running unsandboxed when bubblewrap is unavailable
+- Rust stable (edition 2021) — only for building from source
+- Windows builds run natively (`cmd.exe` shell for commands); macOS and Linux
+  are first-class; Termux is supported via `packaging/install.sh`
+- Linux: `bwrap` sandbox (sandbox requests fail rather than silently running
+  unsandboxed when bubblewrap is unavailable) and headless Chrome paths
 - Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers
 
 Run `dcode doctor` to see what is available.

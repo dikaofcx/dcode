@@ -7,11 +7,29 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
     steps:
       - uses: actions/checkout@v4
       - name: Verify tag matches package version
+        shell: bash
         run: |
           manifest_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
           tag_version="${GITHUB_REF_NAME#v}"
@@ -20,25 +38,70 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
-      - run: cargo build --release --workspace
-      - name: Package
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+      - run: cargo build --release --workspace --target ${{ matrix.target }}
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          stage="dcode-${version}-x86_64-unknown-linux-gnu"
+          stage="dcode-${version}-${{ matrix.target }}"
           mkdir -p "dist/$stage"
-          cp target/release/dcode target/release/dcode-daemon "dist/$stage/"
+          cp "target/${{ matrix.target }}/release/dcode" "target/${{ matrix.target }}/release/dcode-daemon" "dist/$stage/"
           cp README.md LICENSE changelog/CHANGELOG.md "dist/$stage/"
           cp -r docs "dist/$stage/"
           tar -C dist -czf "dist/$stage.tar.gz" "$stage"
-          sha256sum "dist/$stage.tar.gz" > "dist/$stage.tar.gz.sha256"
+          (cd dist && sha256sum "$stage.tar.gz" > "$stage.tar.gz.sha256")
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
+          $stage = "dcode-$version-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/dcode.exe" "dist/$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/dcode-daemon.exe" "dist/$stage/"
+          Copy-Item README.md, LICENSE, changelog/CHANGELOG.md "dist/$stage/"
+          Copy-Item -Recurse docs "dist/$stage/docs"
+          tar -C dist -czf "dist/$stage.tar.gz" $stage
+          $hash = (Get-FileHash "dist/$stage.tar.gz" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $stage.tar.gz" | Out-File -Encoding ascii "dist/$stage.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcode-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combined checksums
+        run: |
+          cd dist
+          ls -la
+          for f in *.tar.gz; do
+            [ -f "$f.sha256" ] || sha256sum "$f" > "$f.sha256"
+          done
+          cat *.sha256 > SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --clobber
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256               --title "$GITHUB_REF_NAME" --notes-file changelog/CHANGELOG.md
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
+              --title "$GITHUB_REF_NAME" --notes-file changelog/CHANGELOG.md
           fi

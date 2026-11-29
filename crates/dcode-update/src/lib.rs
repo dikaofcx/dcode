@@ -59,7 +59,21 @@ pub fn target_triple() -> Result<&'static str> {
 fn target_triple_for(arch: &str, os: &str) -> Result<&'static str> {
     match (arch, os) {
         ("x86_64", "linux") => Ok("x86_64-unknown-linux-gnu"),
+        ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
+        ("x86_64", "macos") => Ok("x86_64-apple-darwin"),
+        ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
+        ("x86_64", "windows") => Ok("x86_64-pc-windows-msvc"),
+        ("aarch64", "windows") => Ok("aarch64-pc-windows-msvc"),
         (arch, os) => Err(anyhow!("unsupported platform: {arch}-{os}")),
+    }
+}
+
+/// Release binaries carry `.exe` on Windows; the installed daemon path must match.
+fn binary_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
     }
 }
 
@@ -197,10 +211,26 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 fn asset_for<'a>(release: &'a Release, triple: &str) -> Option<&'a Asset> {
-    release
-        .assets
-        .iter()
-        .find(|asset| asset.name.contains(triple) && asset.name.ends_with(".tar.gz"))
+    // The updater reads tar.gz on every platform (Windows ships one too), so no
+    // zip decoder is needed; .zip assets exist for manual downloads only.
+    release.assets.iter().find(|asset| {
+        asset.name.contains(triple) && asset.name.ends_with(".tar.gz")
+    })
+}
+
+fn asset_for_family<'a>(release: &'a Release, triple: &str) -> Option<&'a Asset> {
+    asset_for(release, triple).or_else(|| {
+        // A gnu-built Windows binary reports x86_64-pc-windows-gnu at runtime but
+        // GitHub may publish only the msvc triple; match arch + OS family instead.
+        let mut parts = triple.split('-');
+        let arch = parts.next()?;
+        let family = parts.nth(1)?;
+        release.assets.iter().find(|asset| {
+            asset.name.ends_with(".tar.gz")
+                && asset.name.contains(arch)
+                && asset.name.contains(family)
+        })
+    })
 }
 
 fn checksum_for<'a>(release: &'a Release, archive: &str) -> Option<&'a Asset> {
@@ -234,7 +264,7 @@ async fn fetch_release(repo: &str, tag: Option<&str>) -> Result<Release> {
 pub async fn check(repo: &str, tag: Option<&str>) -> Result<UpdateStatus> {
     let release = fetch_release(repo, tag).await?;
     let triple = target_triple()?;
-    let asset = asset_for(&release, triple).map(|asset| asset.name.clone());
+    let asset = asset_for_family(&release, triple).map(|asset| asset.name.clone());
     Ok(UpdateStatus {
         current: current_version().to_string(),
         latest: release.tag_name.clone(),
@@ -494,7 +524,7 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
     }
     let triple = target_triple()?;
     let asset =
-        asset_for(&release, triple).ok_or_else(|| anyhow!("no release asset for {triple}"))?;
+        asset_for_family(&release, triple).ok_or_else(|| anyhow!("no release asset for {triple}"))?;
     let checksum = checksum_for(&release, &asset.name)
         .ok_or_else(|| anyhow!("no checksum asset for {}", asset.name))?;
 
@@ -534,8 +564,10 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
     unpack_release_archive(bytes.as_ref(), stage_path)?;
 
     let new_binary = find_file(stage_path, "dcode")?
+        .or_else(|| find_file(stage_path, "dcode.exe").ok().flatten())
         .ok_or_else(|| anyhow!("dcode binary missing in archive"))?;
-    let new_daemon = find_file(stage_path, "dcode-daemon")?;
+    let new_daemon = find_file(stage_path, "dcode-daemon")?
+        .or_else(|| find_file(stage_path, "dcode-daemon.exe").ok().flatten());
     let version = Command::new(&new_binary)
         .arg("--version")
         .output()
@@ -551,7 +583,7 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
     let parent = current
         .parent()
         .ok_or_else(|| anyhow!("current binary has no parent"))?;
-    let daemon_target = parent.join("dcode-daemon");
+    let daemon_target = parent.join(binary_name("dcode-daemon"));
     let daemon_installed = if let Some(daemon) = new_daemon {
         let target = daemon_target.canonicalize().unwrap_or(daemon_target);
         replace_files_transactionally(&[(&new_binary, &current), (&daemon, &target)])?;
@@ -576,19 +608,21 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn updater_only_advertises_targets_published_by_the_release_workflow() {
+    fn updater_matches_targets_published_by_the_release_workflow() {
         assert_eq!(
             target_triple_for("x86_64", "linux").unwrap(),
             "x86_64-unknown-linux-gnu"
         );
-        for (arch, os) in [
-            ("aarch64", "linux"),
-            ("x86_64", "macos"),
-            ("aarch64", "macos"),
-            ("x86_64", "windows"),
+        for (arch, os, triple) in [
+            ("aarch64", "linux", "aarch64-unknown-linux-gnu"),
+            ("x86_64", "macos", "x86_64-apple-darwin"),
+            ("aarch64", "macos", "aarch64-apple-darwin"),
+            ("x86_64", "windows", "x86_64-pc-windows-msvc"),
+            ("aarch64", "windows", "aarch64-pc-windows-msvc"),
         ] {
-            assert!(target_triple_for(arch, os).is_err(), "{arch}-{os}");
+            assert_eq!(target_triple_for(arch, os).unwrap(), triple);
         }
+        assert!(target_triple_for("mips", "linux").is_err());
     }
 
     fn gzip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
