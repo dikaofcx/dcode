@@ -108,6 +108,12 @@ packages, so review `pkg list-upgradable` first. On Linux/macOS, ensure
 `~/.local/bin` is on `PATH` (a running shell's `PATH` cannot be changed by the
 installer; open a new shell or update it in the current shell if needed).
 
+To reduce peak memory use while compiling on Termux, the installer defaults to
+two Cargo build jobs. Override this with `DCODE_BUILD_JOBS=1` (or another integer
+from 1 to 64) before running the installer. This setting is only applied on
+Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
+a mock build and do not establish that a real-device Termux build succeeds.
+
 On Windows, run the source installer from PowerShell in the cloned repository:
 
 ```powershell
