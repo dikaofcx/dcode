@@ -115,4 +115,14 @@ grep -F 'Termux Rust toolchain mismatch: rustc 1.100.0, rust-std-aarch64-linux-a
 test ! -e "$root/target" && test ! -e "$tmp/preflight-prefix"
 preflight ''
 test -x "$tmp/preflight-prefix/bin/dcode"
-printf 'installer destination, Termux preflight, and Cargo job-limit mock tests passed\n'
+
+for termux_var in TERMUX_VERSION TERMUX__PREFIX; do
+    if env -u TERMUX_VERSION -u TERMUX__PREFIX "$termux_var=mock" \
+        sh "$repo_root/docs/install.sh" > "$tmp/release-termux.log" 2> "$tmp/release-termux.err"; then
+        echo 'Expected release installer to refuse Termux' >&2
+        exit 1
+    fi
+    grep -F 'Termux needs an Android-compatible build' "$tmp/release-termux.err" >/dev/null
+    test ! -s "$tmp/release-termux.log"
+done
+printf 'installer destination, Termux preflight, release guard, and Cargo job-limit mock tests passed\n'

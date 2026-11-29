@@ -1,13 +1,17 @@
 # Changelog
 
 ## Unreleased
+### Planned for 0.3.0 (not yet released)
 
 - Added an opt-in `vision_model` adapter that summarizes attached images for a non-vision primary model, uses a separately resolved provider/protocol, does not pass tools to the vision model, and requires an explicit endpoint and isolates credentials for a different provider.
 - Added agent-accessible `list_skills` and `read_skill` tools for bounded, read-only Markdown workflows in `.dcode/skills/`.
-- Refreshed the TUI around a compact five-line D mark with animated activity in the header, chat and composer; `DCODE_REDUCE_MOTION=1` disables status animation, and the total draft/paste input is capped at 1 MiB.
-- Added native Windows source installation and CMD shell selection, plus native Windows build and cross-platform compile checks in CI. Windows, macOS and ARM release downloads and auto-update remain unsupported; see `docs/PLATFORMS.md`.
+- Refreshed the TUI around a compact five-line D mark with animated activity in the header, chat and composer; setting `DCODE_REDUCE_MOTION` to any value disables status animation, and the total draft/paste input is capped at 1 MiB.
+- Added native Windows source installation and CMD shell selection, plus native Windows build and cross-platform compile checks in CI.
+- Configured a six-target Linux, macOS and Windows release pipeline, added checksum-verifying release installers, and extended updater target and Windows asset-name selection. These changes are not yet published as a release; Windows self-replacement and other non-Linux-x86_64 runtime paths remain unverified. Termux uses the source installer, not the Linux release binary; see `docs/PLATFORMS.md`.
 - Made requested command sandboxing fail closed when Linux bubblewrap is unavailable or the current platform does not support it; added Termux Rust/compiler versus host-std version preflight to the source installer.
 - Limited Termux source builds to two Cargo jobs by default to reduce peak memory use; `DCODE_BUILD_JOBS` accepts an override from 1 to 64. Installer tests are mocked and do not verify a real Android device build.
+- Improved `dcode update` on Android/Termux to explain the source rebuild path before making a release request; GitHub HTTP errors now report available response and rate-limit details without assuming why a request failed. Android release binaries are not available.
+- Made Unix release checksum generation compatible with macOS, and limited release notes to the exact version's approved changelog section; the six-target release workflow remains unverified end-to-end.
 
 ## 0.2.18
 

@@ -1,9 +1,33 @@
 # Releasing
 
-1. Bump the version in `Cargo.toml` and `changelog/CHANGELOG.md`.
-2. `cargo test --workspace`
-3. `cargo build --release --workspace`
-4. `./target/release/dcode harness --file examples/cases.json --jobs 4`
-5. `./target/release/dcode bench --sessions 5 --runs 10`
-6. `./packaging/install.sh`
-7. Tag and publish the two binaries: `dcode` and `dcode-daemon`.
+The version in the root and workspace crate manifests describes the source on
+`main`. It may be ahead of the latest published release; see the release badge
+and GitHub Releases for available downloads.
+
+1. Prepare matching versions in the root `Cargo.toml`, each workspace crate's
+   `Cargo.toml`, and `Cargo.lock`. Keep the proposed changes under **Unreleased**
+   in `changelog/CHANGELOG.md` until the version and release notes are approved.
+2. Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+   `cargo test --locked --workspace`, and `cargo build --locked --release --workspace`.
+3. Run `bash tests/install.sh`, `python3 scripts/check_site.py`, and
+   `./target/release/dcode harness --file examples/cases.json --jobs 4`.
+4. Check the relevant GitHub CI jobs and review the platform limitations in
+   `docs/PLATFORMS.md`; mocked installer tests and compile checks do not prove
+   success on a real device. Run the benchmark or installer on suitable test
+   systems when available.
+5. Show the exact version and release notes to the owner and obtain approval
+   before creating a public tag or release. Then place the approved notes under
+   the version heading in the changelog, commit them, and tag the matching commit
+   as `v<version>`.
+
+A `v*` tag starts the release workflow. It verifies the tag against the root
+package version and is configured to build archives and SHA-256 checksums for
+Linux, macOS and Windows on x86_64 and ARM64. Publication depends on every build
+job succeeding. This new matrix and non-Linux runtime paths must be verified;
+see `docs/PLATFORMS.md` for the current public release and limitations.
+
+The workflow extracts release notes only from the unique, non-empty `## <version>`
+section matching the tag (without its leading `v`). Missing, duplicate, or empty
+sections stop publication; keep approved release notes under that exact heading.
+Unix archives use `sha256sum` where available and fall back to `shasum -a 256`
+on macOS.
