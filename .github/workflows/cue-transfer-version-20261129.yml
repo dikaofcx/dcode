@@ -14,19 +14,19 @@ jobs:
           TRANSFER_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          base=3c2b46077c54667e6dc12e987eccc1ca293a2240
-          target=c5d4086d356593cf88edd6f0b8f09e016efbd5eb
-          tree=69284442488908ecc2ef44e24d7b1cc858f4858a
+          base=082826863a48dab3fc754f22808282e874fbab0c
+          target=6ec02e1b20b146e0ea9e1f4fd77a1c4f5ea24db6
+          tree=f94d7060b9c03b96fa0a19b2960a2cd2452641d4
           bundle="$RUNNER_TEMP/transfer.bundle"
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-version-20261129.bundle" --output "$bundle"
-          echo "d195243a34361a38db2f12ee87b6827f9c0064c9b61c1db0e0a7d4a14242dc89  $bundle" | sha256sum --check -
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-integrated-20261129.bundle" --output "$bundle"
+          echo "40db9373e49ad7ca8e725d57d61f1c70e1211ab168f6b2cebab27e270810513b  $bundle" | sha256sum --check -
           mkdir "$RUNNER_TEMP/transfer-repo"
           cd "$RUNNER_TEMP/transfer-repo"
           git init --quiet
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
           test "$(git rev-parse refs/remotes/origin/main)" = "$base" || { echo 'main changed; refusing transfer' >&2; exit 1; }
-          test -z "$(git ls-remote --heads origin refs/heads/cue-version-verified-20261129)" || { echo 'target branch exists; refusing transfer' >&2; exit 1; }
+          test -z "$(git ls-remote --heads origin refs/heads/cue-version-integrated-verified-20261129)" || { echo 'target branch exists; refusing transfer' >&2; exit 1; }
           git bundle verify "$bundle"
           git fetch --quiet "$bundle" HEAD:refs/heads/verified-transfer
           test "$(git rev-parse refs/heads/verified-transfer)" = "$target"
@@ -42,4 +42,4 @@ jobs:
           esac
           ASKPASS
           chmod 700 "$RUNNER_TEMP/transfer-askpass"
-          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-version-verified-20261129
+          GIT_ASKPASS="$RUNNER_TEMP/transfer-askpass" GIT_TERMINAL_PROMPT=0 git push origin refs/heads/verified-transfer:refs/heads/cue-version-integrated-verified-20261129
