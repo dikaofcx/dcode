@@ -1,0 +1,41 @@
+name: Temporary Android beta commit transfer
+on:
+  push:
+    branches: [beta]
+    paths:
+      - .github/workflows/cue-android-transfer.yml
+permissions:
+  contents: write
+jobs:
+  transfer:
+    if: github.repository == 'dikaofcx/dcode' && github.ref == 'refs/heads/beta'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Verify and merge the reviewed Android commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch origin refs/heads/beta:refs/remotes/origin/beta
+          test "$(git rev-parse origin/beta)" = "$GITHUB_SHA"
+          git bundle verify dcode-android-beta.bundle
+          git fetch ./dcode-android-beta.bundle refs/heads/beta:refs/transfer/android
+          test "$(git rev-parse refs/transfer/android)" = e6490f4e8b21b277b2826ca698e66830ba596e9d
+          git merge-base --is-ancestor 33bc24b9055164359d53cc683849a0a4c59b1dce refs/transfer/android
+          git show refs/transfer/android:artifacts/android/dcode-0.3.0-arm64-debug.apk | sha256sum | grep -Fx '0542e25ab190799ab65177cf4a96356aa5c75dfccf9d247588c40d484758143c  -'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit refs/transfer/android
+          # Keep workflow files unchanged in the transfer push; the owner applies
+          # the reviewed CI workflow via the GitHub UI after the merge.
+          git checkout HEAD -- .github/workflows/ci.yml
+          git rm dcode-android-beta.bundle dcode-0.3.0-arm64-debug.apk
+          git commit -m 'Merge verified Android beta commits'
+          git diff --exit-code HEAD^ HEAD -- .github/workflows
+          git diff --exit-code refs/transfer/android HEAD -- . ':(exclude).github/workflows/cue-android-transfer.yml' ':(exclude).github/workflows/ci.yml'
+          git push origin HEAD:refs/heads/beta
