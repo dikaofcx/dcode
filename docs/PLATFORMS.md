@@ -11,15 +11,19 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.10` (version code 13) and updater manifest; debug-signed, not a production APK or GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.14` (version code 17); debug-signed review build, not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` fast-forwards a clean source checkout and rebuilds; not yet verified on a device |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
 workflow targets Linux, macOS and Windows x86_64/ARM64; check [GitHub
 Releases](https://github.com/dikaofcx/dcode/releases) for the assets actually
 published for each version. Build success does not verify runtime behavior.
-Release installers require a matching published asset. The POSIX release installer refuses Termux because a
-Linux GNU binary is not an Android binary; use the source installer there.
+The public [`install.sh` bootstrap](install.sh) detects Termux and builds its CLI
+from source instead of selecting a GNU/Linux release binary. By default it uses
+`~/.local/share/dcode` for the checkout, then runs `packaging/install.sh`; set
+`DCODE_SOURCE_DIR` to choose another checkout path. The source installer needs
+Rust and Cargo in Termux. Mocked tests cover clean bootstrap and safe checkout
+reuse, but this commit has not been installed on a physical Android device.
 
 The GitHub-hosted runner labels in the workflow are documented by GitHub for
 public repositories: [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
@@ -43,17 +47,26 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.10-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.10-universal-debug.apk), version code 13. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. Beta.10 retains beta.9's debug signer, so beta.9 and beta.8 installations can update in place. The app refreshes native Views navigation, adaptive margins, solid content surfaces, and local Markdown-image previews; remote images are not fetched automatically. Call is an icon-only handset immediately beside the note-and-pencil action at the upper-right of the Chat header; it is not in the composer and remains separate from Send. It is debug-signed, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.14-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.14-universal-debug.apk), version code 17. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.14 retains beta.13's debug signing certificate and can update beta.13 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
 The app keeps its active workspace in private app storage. A folder selected
 through Android's Storage Access Framework is streamed file by file into a
-staging copy; folder imports have no fixed byte ceiling and are constrained by
-available storage, provider behavior, and 10,000 entries. Imports show progress,
-can be cancelled, and keep the previous workspace active unless the full import
-succeeds. Its read/write grant is restored after restart when Android retains
-permission. Edits are sent back only through an explicit sync, which checks for
-outside edits and stops on conflicts. Project ZIP import/export remains
-available; ZIP imports are capped at 256 MiB unpacked. Settings expose `openai`,
+staging copy; the engine edits this private imported copy, and the selected
+folder is only an import source and copy-back destination. Folder imports have
+no fixed byte ceiling and are constrained by available app storage and a
+10,000-entry cap. Imports show progress, can be cancelled, and keep the previous
+workspace active unless the full import succeeds. Its read/write grant is
+restored after restart when Android retains permission. Current verified
+partial behavior is import, new/changed-file copy-back sync (automatically after
+a completed reply and on startup), an outside-change conflict check that pauses
+before writing, and no deletion of destination files. This is not a SAF-backed
+VFS: JNI/Rust tools use ordinary `PathBuf` filesystem operations, not SAF
+document URIs. A full implementation would need a filesystem abstraction across
+the engine and tooling, including shell, Git, config, index, session, rewind,
+and path validation; more frequent or faster sync cannot provide direct access.
+SAF provider/device behavior is unverified because no Android device is
+connected. Project ZIP import/export remains available; ZIP imports are capped
+at 256 MiB unpacked. Settings expose `openai`,
 `anthropic`, and `google` protocol choices with an HTTPS API endpoint; an
 optional vision model can process image attachments.
 
@@ -71,12 +84,7 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.10 APK retains the beta.9 debug signer and raises the version code to
-13, so beta.9 and beta.8 installations can update in place without clearing app data. The
-older `0.3.0` beta uses a different signer; export its workspace ZIP and
-uninstall that older app before installing beta.10, or its private app data may
-be lost. This is still a locally debug-signed review build, not production
-signing; a later build that changes signer would require a fresh-install migration.
+The beta.14 APK retains the beta.13 debug signer and raises the version code to 17, so beta.13 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.14, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android

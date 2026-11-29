@@ -1,0 +1,103 @@
+flowchart LR
+  subgraph ui["Android app process — Java Views"]
+    activity["MainActivity.java<br/>Chat, Project, Server, updater and voice UI"]
+    attachments["AttachmentPrompt.java + Java image views<br/>pending image state; preview/remove; responsive inline rendering"]
+    voiceJava["LocalVoiceChat.java<br/>Android SpeechRecognizer + TextToSpeech"]
+    statusCallback["MainActivity.onAgentStatus<br/>fixed safe status labels"]
+    statusUI["In-chat event status<br/>three-dot Send while busy"]
+  end
+
+  subgraph native["Android Rust JNI cdylib"]
+    bridge["DcodeBridge.java<br/>native declarations"]
+    rustJNI["android/rust-bridge/src/lib.rs<br/>JNI exports; depends on dcode-sdk + dcode-core"]
+    session["dcode-sdk::Session<br/>retained typed-chat and voice conversation"]
+    agent["dcode-agent -> dcode-client<br/>tool loop + configured model transport"]
+    tools["dcode-tools<br/>scoped file, shell, Git and other tool calls"]
+    server["server.rs<br/>local HTTP server / public tunnel"]
+    auth["server_auth.rs<br/>active password and session checks"]
+    updater["updater.rs<br/>beta manifest, APK download, size/SHA checks"]
+    voiceState["voice_call.rs<br/>call state and retry logic only"]
+  end
+
+  subgraph storage["Android project storage boundary"]
+    saf[("Selected SAF tree<br/>Android document provider")]
+    importer["ProjectWorkspaceManager.importTree<br/>staged import"]
+    privateWS[("App-private workspace<br/>Rust receives this normal filesystem path")]
+    syncer["ProjectWorkspaceManager.syncBack<br/>changed/new files only; hash conflict check;<br/>after reply, startup or manual; no deletions"]
+    safNote["Not a SAF-backed VFS<br/>No direct SAF URI -> Rust PathBuf path.<br/>Provider/device behavior not verified on hardware."]
+  end
+
+  subgraph services["Android OS and network boundaries"]
+    recognizer["Android on-device speech recognizer<br/>requires supported device/API"]
+    localTTS["Installed non-network-required Android voice"]
+    model["Configured model endpoint<br/>model request may use network"]
+    manifest["Fixed beta latest.json + APK URL<br/>raw GitHub beta branch"]
+    apkCache["Verified APK in app cache"]
+    packageInstaller["Android PackageInstaller<br/>OS confirmation may be required"]
+  end
+
+  activity -->|native session, prompt and feature calls| bridge
+  bridge --> rustJNI
+  rustJNI -->|SessionBuilder receives private workspace path| session
+  privateWS -->|Config.workspace| session
+  session -->|prompt and agent events| agent
+  agent -->|provider request| model
+  model -->|text and tool-call result| agent
+  agent -->|validated tool calls| tools
+  tools -->|tool result returned to the loop| agent
+  agent -->|final response| session
+  session -->|native prompt result| rustJNI
+  rustJNI -->|JNI result| bridge
+  bridge -->|response shown in chat| activity
+
+  activity -->|pick/import folder| importer
+  saf -->|read selected tree| importer
+  importer -->|stage then replace private copy| privateWS
+  privateWS -->|copy-back candidates| syncer
+  privateWS <-->|Config.workspace; tool operations stay in private copy| tools
+  syncer -->|hash conflict check; changed/new only| saf
+  safNote -.-> importer
+  safNote -.-> syncer
+
+  activity -->|select image; preview before Send| attachments
+  attachments -->|pending file state| activity
+  activity -->|on Send: text + internal filename marker only| bridge
+
+  activity -->|explicit Call tap + permission gate| voiceJava
+  voiceJava -->|on-device recognition| recognizer
+  recognizer -->|transcript text| activity
+  activity -->|same retained Session| bridge
+  activity -->|local speech output| voiceJava
+  voiceJava -->|offline voice when available| localTTS
+  activity -->|call-state JNI events| bridge
+  bridge --> voiceState
+  voiceState -->|phase/retry result; no speech audio| bridge
+  bridge -->|state result| activity
+
+  rustJNI -->|generic static event code only| statusCallback
+  statusCallback --> statusUI
+
+  activity -->|check/download request| bridge
+  bridge --> rustJNI
+  rustJNI --> updater
+  updater -->|HTTPS fetch and validate| manifest
+  updater -->|verified APK file| apkCache
+  apkCache -->|Java creates install session| activity
+  activity --> packageInstaller
+
+  activity -->|server and tunnel actions| bridge
+  bridge --> rustJNI
+  rustJNI --> server
+  server -->|public tunnel gate: active non-default password; >=12 Unicode scalars| auth
+
+  note["Corrections to generated labels:<br/>Image preview is Java-side; no Rust preview.rs module.<br/>voice_call.rs is state logic, not the speech engine.<br/>No device/provider end-to-end test was possible without Android hardware."]
+  note -.-> safNote
+
+  classDef app fill:#e8efff,stroke:#4e67ab,color:#182854;
+  classDef rust fill:#e9f3ff,stroke:#3468a5,color:#17324d;
+  classDef external fill:#fff5d8,stroke:#a97813,color:#493500;
+  classDef caution fill:#fff0f0,stroke:#b34b4b,color:#5b1f1f;
+  class activity,attachments,voiceJava,statusCallback,statusUI,bridge app;
+  class rustJNI,session,agent,tools,server,auth,updater,voiceState rust;
+  class saf,privateWS,recognizer,localTTS,model,manifest,apkCache,packageInstaller external;
+  class importer,syncer,safNote,note caution;

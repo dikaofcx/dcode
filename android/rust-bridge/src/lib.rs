@@ -1,4 +1,4 @@
-use dcode_core::{Approval, Approver, Config, ResolvedModel};
+use dcode_core::{AgentEvent, Approval, Approver, Config, ResolvedModel};
 use dcode_sdk::{Session, SessionBuilder};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
@@ -21,6 +21,36 @@ static VOICE_CALL: OnceLock<Mutex<voice_call::VoiceCallController>> = OnceLock::
 struct NativeSession {
     runtime: Runtime,
     session: Session,
+}
+
+fn android_status_for_agent_event(event: &AgentEvent) -> Option<&'static str> {
+    match event {
+        AgentEvent::Step(_) => Some("next_step"),
+        AgentEvent::ToolStart { name, .. } => Some(match name.as_str() {
+            "read_file" | "list_files" | "search_files" | "grep" | "glob" => "reading_files",
+            "run_command" | "run_tests" => "running_command",
+            "write_file" | "edit_file" | "apply_patch" => "updating_files",
+            _ => "using_tool",
+        }),
+        AgentEvent::ToolEnd { .. } => Some("next_step"),
+        AgentEvent::Delta(_) => Some("responding"),
+        AgentEvent::ApprovalRequired { .. } => Some("approval_required"),
+        _ => None,
+    }
+}
+
+fn notify_android_status(env: &mut JNIEnv<'_>, activity: &JObject<'_>, code: &str) {
+    let Ok(status) = env.new_string(code) else { return };
+    let status_object: JObject<'_> = status.into();
+    let _ = env.call_method(
+        activity,
+        "onAgentStatus",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&status_object)],
+    );
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
 }
 
 struct AndroidApprover {
@@ -176,6 +206,7 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativePrompt(
     _class: JClass<'_>,
     session_id: jlong,
     prompt: JString<'_>,
+    activity: JObject<'_>,
 ) -> jstring {
     let prompt = match java_string(&mut env, &prompt) {
         Ok(prompt) => prompt,
@@ -195,9 +226,25 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativePrompt(
         Some(native) => match native.lock() {
             Ok(mut native) => {
                 let NativeSession { runtime, session } = &mut *native;
-                runtime
-                    .block_on(session.prompt(&prompt))
-                    .unwrap_or_else(|error| error_string(error))
+                let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+                runtime.block_on(async {
+                    let prompt_future = session.prompt_with_events(&prompt, &event_tx);
+                    tokio::pin!(prompt_future);
+                    loop {
+                        tokio::select! {
+                            result = &mut prompt_future => {
+                                return result.unwrap_or_else(|error| error_string(error));
+                            }
+                            event = event_rx.recv() => {
+                                if let Some(event) = event {
+                                    if let Some(code) = android_status_for_agent_event(&event) {
+                                        notify_android_status(&mut env, &activity, code);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
             }
             Err(_) => "Dcode error: Android session lock was poisoned".to_owned(),
         },
@@ -433,14 +480,21 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCheckUpdate(
                 .and_then(|api| updater::check_update(version, api))
         });
     match result {
-        Ok(Some(manifest)) => into_java_string(
+        Ok(updater::UpdateCheck::Available(manifest)) => into_java_string(
             &mut env,
-            serde_json::json!({"available": true, "manifest": manifest}).to_string(),
+            serde_json::json!({"status": "update_available", "available": true, "manifest": manifest}).to_string(),
         ),
-        Ok(None) => into_java_string(&mut env, "{\"available\":false}"),
+        Ok(updater::UpdateCheck::UpToDate) => into_java_string(
+            &mut env,
+            "{\"status\":\"up_to_date\",\"available\":false}",
+        ),
+        Ok(updater::UpdateCheck::Incompatible) => into_java_string(
+            &mut env,
+            "{\"status\":\"incompatible\",\"available\":false}",
+        ),
         Err(error) => into_java_string(
             &mut env,
-            serde_json::json!({"available": false, "error": error_string(error)}).to_string(),
+            serde_json::json!({"status": "error", "available": false, "error": error_string(error)}).to_string(),
         ),
     }
 }
@@ -465,5 +519,25 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeDownloadUpdate(
             &mut env,
             serde_json::json!({"ok": false, "error": error_string(error)}).to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod android_status_tests {
+    use super::*;
+
+    #[test]
+    fn agent_event_statuses_are_static_and_do_not_forward_payloads() {
+        let read = AgentEvent::ToolStart {
+            name: "read_file".into(),
+            args: r#"{"path":"private/secret.txt"}"#.into(),
+        };
+        assert_eq!(android_status_for_agent_event(&read), Some("reading_files"));
+
+        let response = AgentEvent::Delta("sensitive generated text".into());
+        assert_eq!(android_status_for_agent_event(&response), Some("responding"));
+
+        let notice = AgentEvent::Notice("private notice payload".into());
+        assert_eq!(android_status_for_agent_event(&notice), None);
     }
 }

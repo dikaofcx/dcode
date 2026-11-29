@@ -1,0 +1,120 @@
+flowchart LR
+  user((User))
+
+  subgraph runtimes["Application runtimes — separate processes, sessions and workspaces"]
+    subgraph cli["Rust CLI process"]
+      cliMain["Repository src/main.rs<br/>CLI commands, REPL and orchestration"]
+      tui["crates/dcode-tui/src/lib.rs<br/>terminal UI library"]
+      cliWorkspace[("CLI's configured project workspace")]
+      cliMain -->|launches UI; forwards Agent events| tui
+      tui -->|user input and approvals| cliMain
+      cliMain -->|sets per-run workspace path| cliWorkspace
+    end
+
+    subgraph android["Android app process — not the CLI"]
+      activity["MainActivity.java<br/>Java Views"]
+      bridge["DcodeBridge.java +<br/>android/rust-bridge/src/lib.rs<br/>JNI bridge / cdylib"]
+      androidWorkspace[("App-private workspace<br/>getFilesDir()/workspace")]
+      activity -->|native session, prompt and feature calls| bridge
+      androidWorkspace -->|ordinary path in Config.workspace| bridge
+    end
+
+    subgraph daemon["Optional headless daemon process"]
+      pyClient["sdk/python/dcode_sdk.py<br/>Python subprocess client"]
+      daemonMain["crates/dcode-daemon/src/main.rs<br/>newline-delimited JSON protocol"]
+      daemonWorkspace[("Daemon's separately configured workspace")]
+      pyClient -->|launch + JSON requests on stdin| daemonMain
+      daemonMain -->|JSON replies/events on stdout| pyClient
+      daemonWorkspace -->|per-session workspace config| daemonMain
+    end
+
+    embedHost["Embedding application"]
+  end
+
+  subgraph rust["Reusable Rust crate source — linked into runtimes, not a shared service"]
+    sdk["dcode-sdk<br/>SessionBuilder / Session"]
+    agent["dcode-agent<br/>agent loop and tool-call orchestration"]
+    client["dcode-client<br/>OpenAI / Anthropic / Google transports"]
+    core["dcode-core<br/>Config, events, settings and policy types"]
+    tools["dcode-tools<br/>ToolRegistry and dispatch"]
+    index["dcode-index<br/>workspace term index"]
+    integrations["dcode-tools/integrations.rs<br/>MCP, LSP and HTTP integrations"]
+    rpc["dcode-rpc<br/>stdio JSON-RPC framing"]
+    rewind["dcode-core/rewind.rs<br/>supported workspace-file checkpoints"]
+    history[(".dcode/sessions<br/>saved conversation history")]
+    harness["dcode-harness<br/>scripted evaluation runner"]
+    doctor["dcode-doctor<br/>local environment checks"]
+    telemetry["dcode-telemetry<br/>local usage summary"]
+    cliUpdate["dcode-update<br/>CLI self-updater"]
+  end
+
+  subgraph boundaries["Configured and OS boundaries"]
+    provider["Configured model endpoint<br/>protocol-compatible HTTP/SSE"]
+    mcpLsp["Configured MCP / LSP child processes"]
+    desktopAssets["GitHub desktop release assets<br/>+ checksums"]
+    sourceCheckout["Android/Termux CLI source checkout<br/>packaging/install.sh"]
+    sourceNote["Each runtime supplies its own Config.workspace path.<br/>No Android/CLI shared workspace or shared process.<br/>Android points to app-private storage, not SAF."]
+    protocolNote["Daemon JSONL and MCP/LSP JSON-RPC are separate protocols.<br/>The daemon does not use dcode-rpc."]
+    harnessNote["Evaluation uses scripted responses.<br/>It is not a live-provider quality test."]
+  end
+
+  user --> cliMain
+  user --> activity
+
+  cliMain -->|constructs and drives Agent directly| agent
+  cliMain -->|transport setup and CLI protocol actions| client
+  cliMain --> core
+  cliMain --> tools
+  cliMain -->|eval command| harness
+  cliMain -->|doctor command| doctor
+  cliMain -->|usage command| telemetry
+  cliMain -->|update command| cliUpdate
+  tui -->|events, approvals and UI types| core
+  cliWorkspace <-->|scoped file, Git and command operations| tools
+
+  bridge -->|opens a retained Session| sdk
+  bridge --> core
+  sdk -->|builds| agent
+  sdk --> client
+  sdk --> core
+  androidWorkspace <-->|scoped file, Git and command operations| tools
+
+  daemonMain -->|opens a Session; protocol remains JSONL| sdk
+  daemonMain --> core
+  daemonWorkspace <-->|scoped file, Git and command operations| tools
+  embedHost -->|embeds Session API| sdk
+
+  agent --> client
+  client -->|protocol-specific requests| provider
+  provider -->|text, tool-call results and usage| client
+  client -->|response/tool-call data| agent
+  agent --> core
+  agent --> tools
+  tools -->|tool results and permission outcomes return to the loop| agent
+  agent -->|saves/resumes conversation history| history
+  agent -->|records/restores supported file changes| rewind
+  tools -->|search tools call| index
+  index -->|indexes the active runtime's workspace path| cliWorkspace
+  index -->|indexes the active runtime's workspace path| androidWorkspace
+  index -->|indexes the active runtime's workspace path| daemonWorkspace
+  tools --> integrations
+  integrations -->|spawns and exchanges framed requests| rpc
+  rpc -->|newline JSON-RPC or LSP Content-Length| mcpLsp
+
+  telemetry -->|summarizes local session records| history
+  doctor -->|checks current CLI workspace/environment| cliWorkspace
+  harness -.-> harnessNote
+  cliUpdate -->|desktop CLI archive/checksum| desktopAssets
+  cliUpdate -->|Android/Termux CLI rebuild, not APK install| sourceCheckout
+  tools -.-> sourceNote
+  daemonMain -.-> protocolNote
+  rpc -.-> protocolNote
+
+  classDef app fill:#e8efff,stroke:#4e67ab,color:#182854;
+  classDef rust fill:#e9f3ff,stroke:#3468a5,color:#17324d;
+  classDef external fill:#fff5d8,stroke:#a97813,color:#493500;
+  classDef caution fill:#fff0f0,stroke:#b34b4b,color:#5b1f1f;
+  class user,cliMain,tui,activity,bridge,pyClient,daemonMain,embedHost app;
+  class sdk,agent,client,core,tools,index,integrations,rpc,rewind,harness,doctor,telemetry,cliUpdate rust;
+  class provider,mcpLsp,desktopAssets,sourceCheckout,cliWorkspace,androidWorkspace,daemonWorkspace,history external;
+  class sourceNote,protocolNote,harnessNote caution;

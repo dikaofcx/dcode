@@ -89,6 +89,18 @@ impl ServerAuth {
         constant_time_eq(password.as_bytes(), &state.password)
     }
 
+    /// Check the active password for public-tunnel use without returning or logging it.
+    /// The minimum is twelve Unicode scalar values, and the fallback password is never allowed.
+    pub fn permits_public_tunnel(&self) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        let Ok(password) = std::str::from_utf8(&state.password) else {
+            return false;
+        };
+        password != DEFAULT_PASSWORD && password.chars().count() >= 12
+    }
+
     /// Create a five-minute, single-use pairing code.
     /// The caller must have already authenticated with `verify_basic_header`.
     pub fn create_pair(&self) -> PairingGrant {
@@ -277,6 +289,23 @@ mod tests {
         let overridden = ServerAuth::new(Some("custom"));
         assert!(overridden.verify_basic_header(Some(&basic("dcode", "custom"))));
         assert!(!overridden.verify_basic_header(Some(&basic("dcode", "DK123"))));
+    }
+
+    #[test]
+    fn public_tunnel_policy_checks_active_password_and_minimum_strength() {
+        assert!(!ServerAuth::new(None).permits_public_tunnel());
+        assert!(!ServerAuth::new(Some("short-pass")).permits_public_tunnel());
+        assert!(!ServerAuth::new(Some("DK123")).permits_public_tunnel());
+        assert!(!ServerAuth::new(Some("🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂")).permits_public_tunnel());
+        assert!(ServerAuth::new(Some("🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂")).permits_public_tunnel());
+        assert!(ServerAuth::new(Some("abcdefghijkl")).permits_public_tunnel());
+        assert!(ServerAuth::new(Some("strong-test-pass")).permits_public_tunnel());
+
+        let auth = ServerAuth::new(Some("short-pass"));
+        auth.set_password(Some("strong-test-pass"));
+        assert!(auth.permits_public_tunnel());
+        auth.set_password(Some("short-pass"));
+        assert!(!auth.permits_public_tunnel());
     }
 
     #[test]

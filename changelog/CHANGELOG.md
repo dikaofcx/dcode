@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.0-beta.14
 
+- Fixed public-tunnel password gating to read the active server authentication state after Save; the 12-Unicode-scalar minimum remains enforced, with tests for 11/12 emoji and changed-password state.
+- Added Java-side attachment previews and responsive inline image rendering, kept image markers out of displayed/copied prompts, and mapped real Rust Agent events to fixed in-chat status labels. The Chat `+` remains an in-place sheet; Call remains beside the compose control.
+- Hardened updater download attempts with unique temporary paths and exact size/SHA-256 verification; progress polling now follows the active version/process-specific part file, with manifest, HTTP error, timeout, version, SDK, URL allowlist and progress-file tests.
+- Corrected and rendered source-checked whole-system and Android architecture diagrams, including the separate daemon JSONL/MCP-LSP JSON-RPC paths and the private-copy SAF limitation.
+- Built universal Android `0.4.0-beta.14` (version code 17) for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`; it retains beta.13's debug signer. The APK is a review build, not production-signed. No physical Android device/emulator or SAF provider runtime test was performed.
 - Fixed Android Markdown image rendering in headings, quotes, and list items so attached images are no longer lost in those contexts.
 - Fixed updater download retries using colliding temporary paths; each attempt now gets a unique temporary file.
 - Fixed the agent loop guard carrying tool-call history across separate prompts and falsely flagging a legitimate repeated call.

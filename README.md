@@ -113,10 +113,15 @@ SHA-256 before installing. Release assets vary by version; check [GitHub
 Releases](https://github.com/dikaofcx/dcode/releases) for a matching archive
 and checksum. The older `v0.2.18` release only provides Linux x86_64. Windows
 adds the destination to the user PATH; on POSIX the script prints PATH
-instructions if needed. For Termux use the source installer below; the release
-installer refuses Termux rather than installing a Linux GNU binary. To pin an
-available version, set `$env:DCODE_VERSION = "v0.3.0"` (Windows) or
-`DCODE_VERSION=v0.3.0` (POSIX) before running the script.
+instructions if needed. In Termux, the same command detects Android and uses
+the source-build route instead of selecting a Linux GNU binary. On a clean
+install it clones the Rust workspace to `~/.local/share/dcode` and runs
+`./packaging/install.sh`; set `DCODE_SOURCE_DIR` to choose another checkout
+location. A valid existing Dcode checkout is reused without pulling, resetting,
+or cleaning it, and an occupied non-checkout path is left untouched and rejected.
+In Termux, `DCODE_VERSION` can select a source tag for a new checkout; on desktop
+it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.0"` and
+POSIX uses `DCODE_VERSION=v0.3.0` before running the script.
 
 ### From source
 
@@ -128,7 +133,9 @@ cd dcode
 ```
 
 `packaging/install.sh` builds the workspace and installs `dcode` and
-`dcode-daemon` into `~/.local/bin` on Linux and macOS. On Termux (when
+`dcode-daemon` into `~/.local/bin` on Linux and macOS. The one-command installer
+bootstraps this source checkout on a clean Termux install; it then runs this same
+script. On Termux (when
 `TERMUX_VERSION` is set), it installs them into `$TERMUX__PREFIX/bin` (or the
 legacy `$PREFIX/bin` when needed), which Termux normally includes on `PATH`;
 this makes `dcode` available in the existing shell without changing shell
@@ -156,25 +163,33 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The standalone universal debug APK `0.4.0-beta.13` (version code 16) is available at
-[`dcode-0.4.0-beta.13-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.13-universal-debug.apk)
-for review only; it is not a production build or GitHub Release asset. It
-compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
-`armeabi-v7a`, `x86_64`, and `x86`. Call is an icon-only handset immediately
-beside the note-and-pencil control at the upper-right of the Chat header, separate
-from Send; its screen shows elapsed time and on-device microphone level while
-listening. The composer `+` opens an in-place sheet with supported image and text
-file actions only. The app is separate
-from the Termux CLI. A selected SAF folder is named as the output destination. Rust edits an
-app-private working copy because Android document providers do not expose a normal filesystem
-path; changed/new files auto-sync to that folder after every completed response and on app startup.
-External changes pause sync instead of being overwritten. ZIP import/export is also available.
-It supports HTTPS model endpoints, does not bundle Git, language servers,
-compilers, MCP servers or other developer tools, and encrypts the API key with
-Android Keystore. No physical Android device or emulator runtime test has been
-performed. See
-[`android/README.md`](android/README.md) for the checksum, build instructions,
-migration warning, and limitations.
+The universal debug APK `0.4.0-beta.14` (version code 17) is available at
+[`dcode-0.4.0-beta.14-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.14-universal-debug.apk)
+for review only; it is not production-signed or a GitHub Release asset. It compiles
+against Android API 37.0, targets API 36, requires API 26 or newer, and packages
+`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.14 retains beta.13's debug
+signer, so beta.13 can update in place. The older `0.3.0` beta has a different
+signer; export its project ZIP and uninstall it before installing this APK.
+
+Call is an icon-only handset beside the note-and-pencil control at the upper-right
+of the Chat header, separate from Send. The composer `+` opens an in-place sheet
+with supported images and text files, with image previews shown before sending.
+Chat renders Markdown, code and responsive inline images; selected image markers
+are hidden from user-facing chat/copy. Android and Termux CLI build from the same
+Rust workspace, including `dcode-sdk` and `dcode-core`, but run as separate
+processes with separate sessions, workspaces and updaters. Speech recognition and
+speech output stay on-device only when supported; model requests still use the
+configured endpoint.
+
+A selected SAF folder is only an import source and copy-back destination, not the
+Rust engine's direct working directory or a SAF-backed VFS. Rust edits an
+app-private working copy; changed/new files copy back after a completed response,
+on app startup, or manual retry, with hash-conflict checks and no deletions.
+Provider/device behavior has not been verified on hardware, and no physical
+Android device or emulator runtime test was performed. See
+[`android/README.md`](android/README.md) for the exact checksum, build steps,
+signer migration, and limitations.
+
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 
