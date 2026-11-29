@@ -156,8 +156,8 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The standalone universal debug APK `0.4.0-beta.5` (version code 8) is available at
-[`artifacts/android/dcode-0.4.0-beta.5-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.5-universal-debug.apk)
+The standalone universal debug APK `0.4.0-beta.6` (version code 9) is available at
+[`artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk`](artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk)
 for review only; it is not a production build or GitHub Release asset. It
 compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
 `armeabi-v7a`, `x86_64`, and `x86`. The app is separate from the Termux CLI. A

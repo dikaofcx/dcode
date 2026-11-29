@@ -26,6 +26,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.speech.SpeechRecognizer;
 import android.text.InputType;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -148,7 +149,9 @@ public final class MainActivity extends Activity {
     private ProgressBar updateProgressBar;
     private ObjectAnimator updateDotsAnimator;
     private final Handler updateProgressHandler = new Handler(Looper.getMainLooper());
+    private final Handler voiceRetryHandler = new Handler(Looper.getMainLooper());
     private Runnable updateProgressPoller;
+    private Runnable voiceRetryRunnable;
     private boolean updateOperationActive;
     private String currentPage = "chat";
     private String previousPage = "chat";
@@ -163,6 +166,7 @@ public final class MainActivity extends Activity {
     private boolean voiceOfflineUnavailable;
     private boolean voiceStartPending;
     private int voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
+    private long voiceCallGeneration;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -738,7 +742,7 @@ public final class MainActivity extends Activity {
         controls.addView(end, new LinearLayout.LayoutParams(0, dp(54), 1));
         content.addView(controls, new LinearLayout.LayoutParams(-1, -2));
 
-        voiceRetryButton = addPageButton(content, "Listen again", this::startVoiceListening);
+        voiceRetryButton = addPageButton(content, "Listen again", this::retryVoiceListening);
         voiceRetryButton.setVisibility(View.GONE);
         addPageNote(content, "Speech input and voice output use installed on-device Android services only. No cloud speech fallback is used. Only the recognized text is sent to your configured model endpoint.");
         return page;
@@ -1036,6 +1040,7 @@ public final class MainActivity extends Activity {
         sendButton.setAlpha(0.65f);
         status.setText("THINKING…");
         long activeSession = sessionId;
+        long submittedVoiceCall = voiceCallGeneration;
         worker.execute(() -> {
             String response;
             try {
@@ -1060,9 +1065,12 @@ public final class MainActivity extends Activity {
                 status.setText(readyStatusText());
                 boolean shouldSpeak = speakNextResponse;
                 speakNextResponse = false;
-                if (shouldSpeak && voiceModeActive && localVoiceChat != null) {
+                boolean sameVoiceCall = voiceModeActive && voiceCallGeneration == submittedVoiceCall;
+                if (shouldSpeak && sameVoiceCall && !voiceMuted && localVoiceChat != null) {
                     setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking", "Model reply received; preparing offline speech output…");
                     localVoiceChat.speak(finalResponse);
+                } else if (sameVoiceCall && !voiceMuted) {
+                    startVoiceListening();
                 } else if (!voiceModeActive) {
                     promptInput.requestFocus();
                     ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE))
@@ -1101,25 +1109,39 @@ public final class MainActivity extends Activity {
         voiceOfflineUnavailable = false;
         voiceModeActive = true;
         voiceMuted = false;
+        final long activeVoiceCall = ++voiceCallGeneration;
         voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
         DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_START);
         navigateToPage("voice");
         localVoiceChat = new LocalVoiceChat(this, new LocalVoiceChat.Listener() {
             @Override public void onStatus(String message) {
-                runOnUiThread(() -> handleLocalVoiceStatus(message));
+                runOnUiThread(() -> {
+                    if (voiceCallGeneration == activeVoiceCall) handleLocalVoiceStatus(message);
+                });
             }
             @Override public void onTranscript(String transcript) {
                 runOnUiThread(() -> {
-                    if (!voiceModeActive || isFinishing()) return;
+                    if (voiceCallGeneration != activeVoiceCall || !voiceModeActive || isFinishing()) return;
+                    if (voiceMuted) {
+                        if (voiceStatus != null) voiceStatus.setText("Microphone was muted before the transcript was sent. Unmute to continue.");
+                        return;
+                    }
                     setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking", "Speech recognized on-device. Sending only its text to the configured model…");
                     promptInput.setText(transcript);
                     speakNextResponse = true;
                     sendPrompt();
                 });
             }
+            @Override public void onRecognitionError(int error) {
+                runOnUiThread(() -> {
+                    if (voiceCallGeneration == activeVoiceCall) handleLocalVoiceRecognitionError(error, activeVoiceCall);
+                });
+            }
             @Override public void onSpeechCompleted() {
                 runOnUiThread(() -> {
-                    if (voiceModeActive && !voiceMuted && !busy) startVoiceListening();
+                    if (voiceCallGeneration == activeVoiceCall && voiceModeActive && !voiceMuted && !busy) {
+                        startVoiceListening();
+                    }
                 });
             }
         });
@@ -1128,9 +1150,59 @@ public final class MainActivity extends Activity {
     }
 
     private void startVoiceListening() {
+        cancelVoiceRetry();
         if (!voiceModeActive || voiceMuted || busy || localVoiceChat == null) return;
         setVoiceStage(DcodeBridge.VOICE_EVENT_LISTEN, "Listening", "On-device recognition is active. The microphone turns off when this listening turn ends.");
         localVoiceChat.listenOnce();
+    }
+
+    private void retryVoiceListening() {
+        cancelVoiceRetry();
+        if (!voiceModeActive || voiceMuted || busy || localVoiceChat == null) return;
+        DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_RETRY);
+        startVoiceListening();
+    }
+
+    private void handleLocalVoiceRecognitionError(int error, long activeVoiceCall) {
+        if (!voiceModeActive || voiceMuted || voiceCallGeneration != activeVoiceCall) return;
+        if (error == SpeechRecognizer.ERROR_NO_MATCH) {
+            long delayMs = DcodeBridge.nativeVoiceCallNoMatchRetryDelayMs();
+            if (delayMs >= 0) {
+                setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Trying again…",
+                        "I didn't catch that. I'll listen again in " + delayMs + " ms, up to three tries. Speech stays on this device.");
+                scheduleVoiceRetry(delayMs, activeVoiceCall);
+            } else {
+                setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Listening paused",
+                        "I didn't catch that. Tap Listen again and try a short phrase. No online speech fallback is used.");
+            }
+            return;
+        }
+
+        String detail = error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                ? "Android couldn't access the microphone. Check microphone permission, then tap Listen again."
+                : "I couldn't finish on-device speech recognition (code " + error
+                        + "). Check the device's offline speech service and tap Listen again. No cloud speech is used.";
+        setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Listening paused", detail);
+    }
+
+    private void scheduleVoiceRetry(long delayMs, long activeVoiceCall) {
+        cancelVoiceRetry();
+        Runnable retry = new Runnable() {
+            @Override public void run() {
+                if (voiceRetryRunnable == this) voiceRetryRunnable = null;
+                if (voiceCallGeneration != activeVoiceCall || !voiceModeActive || voiceMuted || busy) return;
+                startVoiceListening();
+            }
+        };
+        voiceRetryRunnable = retry;
+        voiceRetryHandler.postDelayed(retry, delayMs);
+    }
+
+    private void cancelVoiceRetry() {
+        if (voiceRetryRunnable != null) {
+            voiceRetryHandler.removeCallbacks(voiceRetryRunnable);
+            voiceRetryRunnable = null;
+        }
     }
 
     private void setVoiceStage(int event, String title, String detail) {
@@ -1160,9 +1232,11 @@ public final class MainActivity extends Activity {
         }
         if (message.startsWith("Offline recognition paused")
                 || message.startsWith("No speech was recognized")
-                || message.startsWith("Could not start the on-device recognizer")) {
+                || message.startsWith("Could not start the on-device recognizer")
+                || message.startsWith("On-device speech recognition is unavailable")) {
             if (voiceMuted) return;
-            setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Listening paused", message);
+            setVoiceStage(DcodeBridge.VOICE_EVENT_READY, "Listening paused",
+                    "I couldn't start local speech recognition. Check the offline speech service and tap Listen again. " + message);
             return;
         }
         if (voiceStatus != null) voiceStatus.setText(message);
@@ -1176,13 +1250,14 @@ public final class MainActivity extends Activity {
             voiceMuteButton.setContentDescription(voiceMuted ? "Unmute microphone" : "Mute microphone");
         }
         if (voiceMuted) {
+            cancelVoiceRetry();
             DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_MUTE);
-            if (localVoiceChat != null) localVoiceChat.stopListening();
-            if (voiceCurrentEvent == DcodeBridge.VOICE_EVENT_LISTEN || voiceCurrentEvent == DcodeBridge.VOICE_EVENT_READY
-                    || voiceCurrentEvent == DcodeBridge.VOICE_EVENT_START) {
-                voiceCurrentEvent = DcodeBridge.VOICE_EVENT_READY;
-                if (voiceStateLabel != null) voiceStateLabel.setText("Microphone muted");
+            if (localVoiceChat != null) {
+                localVoiceChat.stopListening();
+                localVoiceChat.stopSpeech();
             }
+            voiceCurrentEvent = DcodeBridge.VOICE_EVENT_READY;
+            if (voiceStateLabel != null) voiceStateLabel.setText("Microphone muted");
             if (voiceStatus != null) voiceStatus.setText("Microphone is off. Tap Unmute mic to resume on-device listening.");
             if (voiceRetryButton != null) voiceRetryButton.setVisibility(View.GONE);
         } else {
@@ -1196,7 +1271,9 @@ public final class MainActivity extends Activity {
     }
 
     private void finishVoiceConversation() {
+        cancelVoiceRetry();
         if (voiceModeActive) DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_END);
+        voiceCallGeneration++;
         voiceModeActive = false;
         voiceMuted = false;
         voiceStartPending = false;

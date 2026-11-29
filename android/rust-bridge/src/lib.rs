@@ -231,6 +231,21 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeVoiceCallTransi
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeVoiceCallNoMatchRetryDelayMs(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jlong {
+    let state = VOICE_CALL.get_or_init(|| Mutex::new(voice_call::VoiceCallController::default()));
+    match state.lock() {
+        Ok(mut call) => call
+            .next_no_match_retry_delay_ms()
+            .map(|delay| delay as jlong)
+            .unwrap_or(-1),
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeResumeSession(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,

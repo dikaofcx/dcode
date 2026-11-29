@@ -23,18 +23,30 @@ public final class LocalVoiceChat implements AutoCloseable {
     public interface Listener {
         void onStatus(String status);
         void onTranscript(String text);
+        void onRecognitionError(int error);
         void onSpeechCompleted();
+    }
+
+    private static final class RecognitionTurn {
+        final SpeechRecognizer recognizer;
+        boolean finished;
+
+        RecognitionTurn(SpeechRecognizer recognizer) {
+            this.recognizer = recognizer;
+        }
     }
 
     private final Activity activity;
     private final Listener listener;
-    private SpeechRecognizer recognizer;
+    private RecognitionTurn activeTurn;
     private TextToSpeech tts;
     private Voice offlineVoice;
     private boolean ttsReady;
-    private boolean speaking;
-    private boolean closed;
+    private volatile boolean speaking;
+    private volatile boolean closed;
     private String pendingSpeech;
+    private volatile String activeUtteranceId;
+    private long speechGeneration;
 
     public LocalVoiceChat(Activity activity, Listener listener) {
         this.activity = activity;
@@ -61,23 +73,26 @@ public final class LocalVoiceChat implements AutoCloseable {
             ttsReady = true;
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String utteranceId) {
-                    if (closed) return;
-                    speaking = true;
-                    listener.onStatus("Speaking with the installed offline voice. Microphone is off.");
+                    activity.runOnUiThread(() -> {
+                        if (closed || !isCurrentUtterance(utteranceId)) return;
+                        speaking = true;
+                        listener.onStatus("Speaking with the installed offline voice. Microphone is off.");
+                    });
                 }
 
                 @Override public void onDone(String utteranceId) {
-                    finishSpeechTurn();
+                    finishSpeechTurn(utteranceId);
                 }
 
                 @Override public void onError(String utteranceId) {
-                    if (closed) return;
-                    listener.onStatus("Offline speech output failed. The reply remains available as text.");
-                    finishSpeechTurn();
+                    if (isCurrentUtterance(utteranceId)) {
+                        listener.onStatus("Offline speech output failed. The reply remains available as text.");
+                    }
+                    finishSpeechTurn(utteranceId);
                 }
 
                 @Override public void onStop(String utteranceId, boolean interrupted) {
-                    finishSpeechTurn();
+                    finishSpeechTurn(utteranceId);
                 }
             });
 
@@ -131,33 +146,34 @@ public final class LocalVoiceChat implements AutoCloseable {
 
         stopRecognizer();
         try {
-            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity);
-            recognizer.setRecognitionListener(new RecognitionListener() {
+            SpeechRecognizer created = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity);
+            RecognitionTurn turn = new RecognitionTurn(created);
+            activeTurn = turn;
+            created.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
-                    if (!closed) listener.onStatus("Listening now · on-device · tap Mute to pause.");
+                    if (isCurrentTurn(turn)) listener.onStatus("Listening now · on-device · tap Mute to pause.");
                 }
                 @Override public void onBeginningOfSpeech() { }
                 @Override public void onRmsChanged(float rmsdB) { }
                 @Override public void onBufferReceived(byte[] buffer) { }
                 @Override public void onEndOfSpeech() {
-                    if (!closed) listener.onStatus("Finishing on-device transcription… Microphone is off.");
+                    if (isCurrentTurn(turn)) listener.onStatus("Finishing on-device transcription… Microphone is off.");
                 }
                 @Override public void onError(int error) {
-                    releaseRecognizer(false);
-                    if (!closed) {
-                        listener.onStatus("Offline recognition paused (code " + error + "). Tap Listen again to retry; no online fallback was used.");
-                    }
+                    if (!finishRecognitionTurn(turn, false)) return;
+                    if (!closed) listener.onRecognitionError(error);
                 }
                 @Override public void onResults(Bundle results) {
                     String text = "";
                     if (results != null) {
-                        java.util.ArrayList<String> choices = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        java.util.ArrayList<String> choices = results.getStringArrayList(
+                                SpeechRecognizer.RESULTS_RECOGNITION);
                         if (choices != null && !choices.isEmpty()) text = choices.get(0);
                     }
-                    releaseRecognizer(false);
-                    if (closed) return;
-                    if (text.trim().isEmpty()) listener.onStatus("No speech was recognized. Tap Listen again to retry.");
-                    else listener.onTranscript(text.trim());
+                    if (!finishRecognitionTurn(turn, false) || closed) return;
+                    String transcript = text.trim();
+                    if (transcript.isEmpty()) listener.onRecognitionError(SpeechRecognizer.ERROR_NO_MATCH);
+                    else listener.onTranscript(transcript);
                 }
                 @Override public void onPartialResults(Bundle partialResults) { }
                 @Override public void onEvent(int eventType, Bundle params) { }
@@ -167,11 +183,13 @@ public final class LocalVoiceChat implements AutoCloseable {
             request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
             request.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             request.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-            recognizer.startListening(request);
+            created.startListening(request);
             listener.onStatus("Starting on-device recognizer…");
         } catch (Throwable error) {
             stopRecognizer();
-            listener.onStatus("Could not start the on-device recognizer: " + error.getMessage());
+            String message = error.getMessage();
+            listener.onStatus("Could not start the on-device recognizer" +
+                    (message == null || message.trim().isEmpty() ? "." : ": " + message));
         }
     }
 
@@ -183,14 +201,21 @@ public final class LocalVoiceChat implements AutoCloseable {
             return;
         }
         if (offlineVoice == null || tts == null) {
+            pendingSpeech = null;
+            activeUtteranceId = null;
+            speaking = false;
             listener.onStatus("No offline voice is installed. Reply is available as text only; no network voice is used.");
             listener.onSpeechCompleted();
             return;
         }
 
         String spoken = text.length() > 2400 ? text.substring(0, 2390) + "…" : text;
-        int result = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "dcode-reply");
-        if (result == TextToSpeech.ERROR) {
+        String utteranceId = "dcode-reply-" + (++speechGeneration);
+        activeUtteranceId = utteranceId;
+        int result = tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, utteranceId);
+        if (result == TextToSpeech.ERROR && isCurrentUtterance(utteranceId)) {
+            activeUtteranceId = null;
+            speaking = false;
             listener.onStatus("Offline speech output failed. The reply remains available as text.");
             listener.onSpeechCompleted();
         }
@@ -205,10 +230,43 @@ public final class LocalVoiceChat implements AutoCloseable {
         stopRecognizer();
     }
 
-    private void finishSpeechTurn() {
-        if (closed) return;
+    /** Stops any active or pending local voice output without ending the call. */
+    public void stopSpeech() {
+        pendingSpeech = null;
+        activeUtteranceId = null;
+        speechGeneration++;
         speaking = false;
-        listener.onSpeechCompleted();
+        if (tts != null) {
+            try { tts.stop(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private boolean isCurrentTurn(RecognitionTurn turn) {
+        return !closed && activeTurn == turn && !turn.finished;
+    }
+
+    private boolean finishRecognitionTurn(RecognitionTurn turn, boolean cancel) {
+        if (activeTurn != turn || turn.finished) return false;
+        turn.finished = true;
+        activeTurn = null;
+        if (cancel) {
+            try { turn.recognizer.cancel(); } catch (Throwable ignored) { }
+        }
+        try { turn.recognizer.destroy(); } catch (Throwable ignored) { }
+        return true;
+    }
+
+    private boolean isCurrentUtterance(String utteranceId) {
+        return !closed && utteranceId != null && utteranceId.equals(activeUtteranceId);
+    }
+
+    private void finishSpeechTurn(String utteranceId) {
+        activity.runOnUiThread(() -> {
+            if (!isCurrentUtterance(utteranceId)) return;
+            activeUtteranceId = null;
+            speaking = false;
+            listener.onSpeechCompleted();
+        });
     }
 
     private void completePendingWithoutAudio() {
@@ -218,15 +276,8 @@ public final class LocalVoiceChat implements AutoCloseable {
     }
 
     private void stopRecognizer() {
-        releaseRecognizer(true);
-    }
-
-    private void releaseRecognizer(boolean cancel) {
-        if (recognizer != null) {
-            if (cancel) try { recognizer.cancel(); } catch (Throwable ignored) { }
-            try { recognizer.destroy(); } catch (Throwable ignored) { }
-            recognizer = null;
-        }
+        RecognitionTurn turn = activeTurn;
+        if (turn != null) finishRecognitionTurn(turn, true);
     }
 
     @Override
@@ -234,12 +285,14 @@ public final class LocalVoiceChat implements AutoCloseable {
         if (closed) return;
         closed = true;
         stopRecognizer();
+        pendingSpeech = null;
+        activeUtteranceId = null;
+        speechGeneration++;
         if (tts != null) {
             try { tts.stop(); } catch (Throwable ignored) { }
             try { tts.shutdown(); } catch (Throwable ignored) { }
             tts = null;
         }
-        pendingSpeech = null;
         ttsReady = false;
         speaking = false;
         offlineVoice = null;

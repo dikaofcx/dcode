@@ -43,7 +43,7 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.5-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.5-universal-debug.apk), version code 8. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It is debug-signed, not production-signed or a GitHub Release asset. The static UI concept [`dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png) is an earlier illustration, not a beta.5 device screenshot.
+The beta APK is [`dcode-0.4.0-beta.6-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.6-universal-debug.apk), version code 9. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains all four listed ABIs. It retains beta.5's UI and signer, so beta.5 installations can update in place. It is debug-signed, not production-signed or a GitHub Release asset. The static UI concept [`dcode-0.4.0-beta.4-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.4-home-preview.png) is an earlier illustration, not a captured device screenshot.
 
 The app keeps its active workspace in private app storage. A folder selected
 through Android's Storage Access Framework is streamed file by file into a
@@ -69,13 +69,12 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.5 APK uses the same debug signer as beta.1 through beta.4, but differs
-from the previous `0.3.0` beta signer. Before moving from the old APK, export
-the workspace ZIP, uninstall the old app, then install beta.5; unexported
-app-private data may be lost. Version code 8 allows beta.5 to update beta.1
-through beta.4 in place without clearing app data.
-No persistent production signing key is configured for this debug workflow, so a
-later beta build may use another signer and require the same fresh-install migration.
+The beta.6 APK retains the beta.5 debug signer and raises the version code to 9,
+so beta.1 through beta.5 can update in place without clearing app data. The
+older `0.3.0` beta uses a different signer; export its workspace ZIP and
+uninstall that older app before installing beta.6, or its private app data may
+be lost. This is still a locally debug-signed review build, not production
+signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android

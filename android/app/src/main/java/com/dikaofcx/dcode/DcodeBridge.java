@@ -9,6 +9,7 @@ public final class DcodeBridge {
     public static final int VOICE_EVENT_UNMUTE = 6;
     public static final int VOICE_EVENT_END = 7;
     public static final int VOICE_EVENT_READY = 8;
+    public static final int VOICE_EVENT_RETRY = 9;
 
     static {
         System.loadLibrary("dcode_android");
@@ -30,6 +31,8 @@ public final class DcodeBridge {
     public static native void nativeCloseSession(long sessionId);
 
     public static native int nativeVoiceCallTransition(int event);
+
+    public static native long nativeVoiceCallNoMatchRetryDelayMs();
 
     public static native String nativeResumeSession(long sessionId, String savedSessionId);
 
