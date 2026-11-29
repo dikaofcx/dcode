@@ -535,11 +535,11 @@
 
       <figure class="window shot reveal">
         <div class="window-bar" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="window-title">dcode · /help</span></div>
-        <a class="shot-link" href="site-assets/dcode-tui-help.png" target="_blank" rel="noopener" aria-label="Open the full-size TUI screenshot (opens in a new tab)">
-          <img src="site-assets/dcode-tui-help.png" width="1324" height="820" loading="lazy" decoding="async" alt="dcode TUI on Linux showing the /help command list: model, sessions, tools, review, test, config, undo and approval commands.">
+          <a class="shot-link" href="site-assets/dcode-tui-current.png" target="_blank" rel="noopener" aria-label="Open the full-size current TUI screenshot (opens in a new tab)">
+          <img src="site-assets/dcode-tui-current.png" width="1200" height="900" loading="lazy" decoding="async" alt="Current DCode TUI captured from the running app, showing its compact D mark, slash-command help, composer and ready status.">
         </a>
       </figure>
-      <p class="caption reveal">Captured from the dcode TUI on Linux. The same TUI runs locally; nothing is hosted. <a class="text-link" href="site-assets/dcode-tui-help.png" target="_blank" rel="noopener" aria-label="Full image (opens in a new tab)">Full image ↗</a></p>
+      <p class="caption reveal">Captured from the rebuilt DCode TUI running locally in an X11 terminal. The D mark, current slash-command help, composer and ready status are from the application itself. <a class="text-link" href="site-assets/dcode-tui-current.png" target="_blank" rel="noopener" aria-label="Full image (opens in a new tab)">Full image ↗</a></p>
     </div>
   </section>
 
@@ -562,7 +562,7 @@
         <div class="feature">
           <div class="n">02</div>
           <h3>Sandbox on request</h3>
-          <p>Command sandboxing is opt-in with <code>--sandbox</code> (or the <code>sandbox_commands</code> setting) and uses bubblewrap when available; commands are not sandboxed by default. Workspace path guards, permission rules, approvals and a deny list still apply.</p>
+          <p>Sandboxing <code>run_command</code> and <code>run_background</code> is opt-in with <code>--sandbox</code> (or <code>sandbox_commands</code>), Linux-only, and requires <code>/usr/bin/bwrap</code>; if unavailable, these tools refuse to run rather than fall back. Commands are not sandboxed by default, and checks, tests, hooks and MCP/LSP subprocesses are not covered by this option.</p>
         </div>
         <div class="feature">
           <div class="n">03</div>
@@ -577,7 +577,7 @@
         <div class="feature">
           <div class="n">05</div>
           <h3>Use the stack you already run</h3>
-          <p>Git, shell, web, headless Chrome, MCP servers and LSP servers share one registry. The same tools are available to the TUI, the daemon and the SDK.</p>
+          <p>Git, shell, web, MCP servers and LSP servers share one registry. The same tools are available to the TUI, the daemon and the SDK subject to policy; browser execution is currently disabled.</p>
         </div>
       </div>
     </div>
@@ -589,12 +589,12 @@
         <p class="index">03 / tools</p>
         <div>
           <h2 id="tools-title">Everything is a tool call.</h2>
-          <p class="section-sub">No hidden I/O path. Every side effect goes through the same registry, the same validation and the same audit trail.</p>
+          <p class="section-sub">The agent can request registered tools through a common policy and approval path. Network tools need host permission, and browser execution is currently disabled.</p>
         </div>
       </div>
 
       <div class="section-body">
-        <p class="tool-total reveal"><b>{{stats.tools}}</b> workspace-confined tools</p>
+        <p class="tool-total reveal"><b>{{stats.tools}}</b> registered built-in tools (including disabled browser)</p>
         <div class="tool-grid reveal">
           <details data-tool-group="files">
             <summary><span>Files</span><b>{{stats.tool_group_files}}</b></summary>
@@ -619,6 +619,10 @@
           <details data-tool-group="agent">
             <summary><span>Agent</span><b>{{stats.tool_group_agent}}</b></summary>
             <p>delegate · parallel · todo · remember</p>
+          </details>
+          <details data-tool-group="skills">
+            <summary><span>Skills</span><b>{{stats.tool_group_skills}}</b></summary>
+            <p>list_skills · read_skill</p>
           </details>
           <details data-tool-group="verify">
             <summary><span>Verify</span><b>{{stats.tool_group_verify}}</b></summary>
@@ -675,7 +679,7 @@
         <div class="feature">
           <div class="n">03</div>
           <h3>Instructions live with the repo</h3>
-          <p><code>dcode init</code> writes <code>AGENTS.md</code>. Skills load explicitly with <code>/skill</code>, durable facts live in <code>.dcode/memory.md</code> via <code>remember</code>, and plugin manifests sit beside MCP and LSP configuration.</p>
+          <p><code>dcode init</code> writes <code>AGENTS.md</code>. Load skills with <code>/skill</code>, or let the agent discover and read workspace skills through its tools. Durable facts live in <code>.dcode/memory.md</code> via <code>remember</code>; plugin manifests sit beside MCP and LSP configuration.</p>
         </div>
         <div class="feature">
           <div class="n">04</div>
@@ -749,7 +753,7 @@
         <p class="index">07 / install</p>
         <div>
           <h2 id="install-title">Build it once. Then update it.</h2>
-          <p class="section-sub">Native binaries with multiple entry points and no installer daemon. The updater verifies the release SHA-256 before replacing a binary.</p>
+          <p class="section-sub">Build native binaries from source. The published release and SHA-256-verified self-updater currently support Linux x86_64 only; source installers are available for other platforms.</p>
         </div>
       </div>
 
@@ -757,10 +761,9 @@
         <div class="install-grid reveal">
           <div class="cmd-block">
             <div class="cmd-head"><span>from source</span><button class="copy" type="button" data-copy="#build-cmd">copy</button></div>
-            <pre id="build-cmd"><span class="comment"># Rust stable, git, Linux x86_64</span>
+            <pre id="build-cmd"><span class="comment"># Rust stable, git, Linux/macOS/Termux source install</span>
 git clone https://github.com/dikaofcx/dcode
 cd dcode
-cargo build --release --workspace
 ./packaging/install.sh</pre>
           </div>
           <div class="cmd-block">
@@ -771,10 +774,13 @@ dcode "summarize this repository"
 dcode update --check</pre>
           </div>
         </div>
+        <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
 
         <div class="install-links reveal">
           <a href="https://github.com/dikaofcx/dcode/releases/latest">Linux x86_64 release</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/docs/UPDATING.md">Updating</a>
+          <a href="https://github.com/dikaofcx/dcode/blob/main/docs/CONFIGURATION.md">Configuration</a>
+          <a href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">Platform support</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/docs/DAEMON.md">Daemon protocol</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/sdk/python/README.md">Python SDK</a>
         </div>

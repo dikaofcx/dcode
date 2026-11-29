@@ -11,12 +11,18 @@ dcode update --tag v0.2.16   # pin a release
 The updater:
 
 1. reads the GitHub release metadata;
-2. downloads the archive for the current platform;
+2. downloads the archive for the current platform (currently published only for
+   Linux x86_64);
 3. verifies the published SHA-256;
 4. extracts to a temporary directory;
 5. runs the downloaded binary with `--version`;
 6. atomically renames it over the current binary and updates `dcode-daemon`
    alongside it.
+
+The self-updater currently supports Linux x86_64 only. `dcode update --check`
+and `dcode update` are not supported on Windows, macOS, Linux ARM64, or
+Android/Termux. Those platforms have no published release asset yet; use the
+source-install instructions in [`PLATFORMS.md`](PLATFORMS.md) instead.
 
 No update is installed when the checksum or version does not match. A failed
 download never leaves a half-written binary.

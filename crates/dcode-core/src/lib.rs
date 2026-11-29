@@ -2,7 +2,7 @@ pub mod opencode;
 pub mod rewind;
 pub mod settings;
 
-pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule};
+pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule, ResolvedModel};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,7 @@ pub struct Config {
     pub web_allow_hosts: Vec<String>,
     pub summarize: bool,
     pub protocol: String,
+    pub vision_model: Option<ResolvedModel>,
     pub plan_mode: bool,
     pub sandbox_commands: bool,
 }
@@ -60,6 +61,7 @@ impl Default for Config {
             web_allow_hosts: Vec::new(),
             summarize: true,
             protocol: "openai".into(),
+            vision_model: None,
             plan_mode: false,
             sandbox_commands: false,
         }

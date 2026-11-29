@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
-use dcode_client::{ApiProtocol, HttpTransport, Transport};
+use dcode_client::{transport_from_config, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, Config, Risk, ToolCall, Usage};
-use dcode_tools::ToolRegistry;
+use dcode_tools::{shell_command, ToolRegistry};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -11,7 +11,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command as TokioCommand;
 use tokio::sync::mpsc;
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
@@ -155,7 +154,9 @@ impl Agent {
                     .unwrap_or("");
                 system.push_str(&format!("- {name}: {}\n", cap(summary, 160)));
             }
-            system.push_str("Use /skill <name> to load the full workflow before the task.");
+            system.push_str(
+                "Use list_skills and read_skill to load relevant workflows before taking action.",
+            );
         }
         let memory = load_memory(&config.workspace);
         if !memory.is_empty() {
@@ -342,7 +343,14 @@ impl Agent {
                     Ok(lock) => lock,
                     Err(error) => return Handled(format!("cannot resume session: {error}")),
                 };
-                let path = self.session_dir().join(&session_file);
+                let dir = match Self::checked_session_dir(&self.config.workspace, false) {
+                    Ok(Some(dir)) => dir,
+                    Ok(None) => return Handled("session directory is unavailable".into()),
+                    Err(error) => {
+                        return Handled(format!("cannot resume session: {error}"));
+                    }
+                };
+                let path = dir.join(&session_file);
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     return Handled(format!("session not found: {arg}"));
                 };
@@ -691,8 +699,23 @@ impl Agent {
         }
         self.last_prompt = prompt.to_string();
         let content = self.user_content(prompt);
+        let prepared = tokio::select! {
+            _ = cancel_rx.changed() => return self.cancelled(prompt).await,
+            result = self.transport.prepare_user_content(&content) => result,
+        };
+        let (content, preprocessing_usage) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let _ = self.events.send(AgentEvent::Error(error.to_string()));
+                return Err(error);
+            }
+        };
         self.history
             .push(json!({"role": "user", "content": content}));
+        if let Some(usage) = preprocessing_usage {
+            self.usage.add(&usage);
+            let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
+        }
         self.hook("user_prompt", &json!({"prompt": prompt})).await;
         self.checkpoint_session(prompt, "").await;
         self.rewind = Some(dcode_core::rewind::Turn::new(
@@ -733,9 +756,21 @@ impl Agent {
                 .and_then(Value::as_str)
                 .unwrap_or(SYSTEM)
                 .to_string();
+            let plan_instruction = "Return a short numbered plan only.";
+            let plan_content = match &content {
+                Value::Array(parts) => {
+                    let mut parts = parts.clone();
+                    parts.push(json!({"type": "text", "text": plan_instruction}));
+                    Value::Array(parts)
+                }
+                Value::String(text) => {
+                    json!(format!("Task: {text}\n\n{plan_instruction}"))
+                }
+                other => json!({"task": other, "instruction": plan_instruction}),
+            };
             let plan_messages = vec![
                 json!({"role": "system", "content": format!("{system}\nPlan first. Never call tools while planning.")}),
-                json!({"role": "user", "content": format!("Task: {prompt}\n\nReturn a short numbered plan only.")}),
+                json!({"role": "user", "content": plan_content}),
             ];
             let result = tokio::select! {
                 response = self.transport.chat(&plan_messages, &[], &self.events) => match response {
@@ -1089,16 +1124,7 @@ impl Agent {
         child_config
             .denied
             .extend(denied.into_iter().map(str::to_string));
-        let protocol = child_config
-            .protocol
-            .parse::<ApiProtocol>()
-            .unwrap_or_default();
-        let transport = Box::new(HttpTransport::with_protocol(
-            child_config.base_url.clone(),
-            child_config.api_key.clone(),
-            child_config.model.clone(),
-            protocol,
-        ));
+        let transport = transport_from_config(&child_config);
         let (tx, _rx) = mpsc::unbounded_channel();
         let mut child = Agent::new(child_config, transport, self.approver.clone(), tx);
         child.parent_cancel = Some(self.cancel.subscribe());
@@ -1564,9 +1590,7 @@ impl Agent {
         let mut allowed = true;
         for hook in self.config.hooks.iter().filter(|h| h.event == event) {
             let timeout = Duration::from_secs(hook.timeout_secs.unwrap_or(10).max(1));
-            let mut child = match TokioCommand::new("sh")
-                .arg("-c")
-                .arg(&hook.command)
+            let mut child = match shell_command(&hook.command)
                 .current_dir(&self.config.workspace)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -1788,11 +1812,45 @@ impl Agent {
         }
     }
 
+    fn checked_child_directory(parent: &Path, name: &str, create: bool) -> Result<Option<PathBuf>> {
+        let path = parent.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(anyhow!("{} is not a real directory", path.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+                std::fs::create_dir(&path)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let canonical = path.canonicalize()?;
+        if !canonical.starts_with(parent) {
+            return Err(anyhow!(
+                "{} resolves outside its parent directory",
+                path.display()
+            ));
+        }
+        Ok(Some(canonical))
+    }
+
+    fn checked_session_dir(workspace: &Path, create: bool) -> Result<Option<PathBuf>> {
+        let root = workspace.canonicalize()?;
+        let Some(dcode) = Self::checked_child_directory(&root, ".dcode", create)? else {
+            return Ok(None);
+        };
+        Self::checked_child_directory(&dcode, "sessions", create)
+    }
+
+    #[cfg(test)]
     fn session_dir(&self) -> PathBuf {
         self.config.workspace.join(".dcode").join("sessions")
     }
 
     fn acquire_session_lock(&self, id: &str) -> Result<Option<SessionLock>> {
+        let dir = Self::checked_session_dir(&self.config.workspace, true)?
+            .ok_or_else(|| anyhow!("session directory is unavailable"))?;
         if self
             .session_lock
             .lock()
@@ -1802,10 +1860,7 @@ impl Agent {
         {
             return Ok(None);
         }
-        let path = self.session_dir().join(format!("{id}.lock"));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let path = dir.join(format!("{id}.lock"));
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1852,7 +1907,8 @@ impl Agent {
     }
 
     fn latest_session(workspace: &Path) -> Option<String> {
-        std::fs::read_dir(workspace.join(".dcode").join("sessions"))
+        let dir = Self::checked_session_dir(workspace, false).ok().flatten()?;
+        std::fs::read_dir(dir)
             .ok()?
             .filter_map(|entry| entry.ok())
             .filter_map(|entry| {
@@ -1876,14 +1932,14 @@ impl Agent {
             .map(|(_, name)| name)
     }
 
-    fn current_or_latest_session(&self) -> PathBuf {
-        let own = self.session_dir().join(format!("{}.json", self.session_id));
+    fn current_or_latest_session(&self, dir: &Path) -> PathBuf {
+        let own = dir.join(format!("{}.json", self.session_id));
         if own.exists() {
             return own;
         }
         Self::list_sessions(&self.config.workspace)
             .ok()
-            .and_then(|names| names.last().map(|name| self.session_dir().join(name)))
+            .and_then(|names| names.last().map(|name| dir.join(name)))
             .unwrap_or(own)
     }
 
@@ -1891,8 +1947,13 @@ impl Agent {
         let Some(target) = Self::session_name(name) else {
             return "invalid session name".into();
         };
-        let from = self.current_or_latest_session();
-        let to = self.session_dir().join(&target);
+        let dir = match Self::checked_session_dir(&self.config.workspace, false) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return "no session file to rename yet".into(),
+            Err(error) => return format!("rename failed: {error}"),
+        };
+        let from = self.current_or_latest_session(&dir);
+        let to = dir.join(&target);
         if !from.exists() {
             return "no session file to rename yet".into();
         }
@@ -1930,8 +1991,13 @@ impl Agent {
         let Some(target) = Self::session_name(name) else {
             return "invalid session name".into();
         };
-        let from = self.current_or_latest_session();
-        let to = self.session_dir().join(&target);
+        let dir = match Self::checked_session_dir(&self.config.workspace, false) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return "no session file to fork yet".into(),
+            Err(error) => return format!("fork failed: {error}"),
+        };
+        let from = self.current_or_latest_session(&dir);
+        let to = dir.join(&target);
         let Some(source_id) = from.file_stem().and_then(|name| name.to_str()) else {
             return "fork failed: invalid source session name".into();
         };
@@ -1979,15 +2045,20 @@ impl Agent {
             Ok(lock) => lock,
             Err(error) => return format!("remove failed: {error}"),
         };
-        match std::fs::remove_file(self.session_dir().join(target)) {
+        let dir = match Self::checked_session_dir(&self.config.workspace, false) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return "remove failed: session directory is unavailable".into(),
+            Err(error) => return format!("remove failed: {error}"),
+        };
+        match std::fs::remove_file(dir.join(target)) {
             Ok(()) => "session removed".into(),
             Err(e) => format!("remove failed: {e}"),
         }
     }
 
     async fn save_session(&self, prompt: &str, final_text: &str) -> Result<()> {
-        let dir = self.config.workspace.join(".dcode").join("sessions");
-        tokio::fs::create_dir_all(&dir).await?;
+        let dir = Self::checked_session_dir(&self.config.workspace, true)?
+            .ok_or_else(|| anyhow!("session directory is unavailable"))?;
         self.ensure_session_lock(&self.session_id)?;
         let record = json!({
             "id": self.session_id,
@@ -2014,10 +2085,9 @@ impl Agent {
     }
 
     pub fn list_sessions(workspace: &std::path::Path) -> Result<Vec<String>> {
-        let dir = workspace.join(".dcode").join("sessions");
-        if !dir.exists() {
+        let Some(dir) = Self::checked_session_dir(workspace, false)? else {
             return Ok(Vec::new());
-        }
+        };
         let mut names: Vec<String> = std::fs::read_dir(dir)?
             .flatten()
             .filter_map(|e| {
@@ -2039,27 +2109,7 @@ impl Agent {
 }
 
 fn load_skills(workspace: &Path) -> Vec<(String, String)> {
-    let mut skills = Vec::new();
-    let dir = workspace.join(".dcode").join("skills");
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let name = path
-                .file_stem()
-                .and_then(|n| n.to_str())
-                .unwrap_or("skill")
-                .to_string();
-            skills.push((name, text.trim().to_string()));
-        }
-    }
-    skills.sort_by(|a, b| a.0.cmp(&b.0));
-    skills
+    dcode_tools::load_workspace_skills(workspace)
 }
 
 fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
@@ -2375,7 +2425,7 @@ mod tests {
     #![allow(clippy::field_reassign_with_default)]
 
     use super::*;
-    use dcode_client::ScriptedTransport;
+    use dcode_client::{HttpTransport, ScriptedTransport};
     use dcode_core::AutoApprover;
 
     fn session_test_agent(root: &Path) -> Agent {
@@ -2516,6 +2566,39 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_persistence_rejects_symlinked_directories_before_lock_or_checkpoint() {
+        use std::os::unix::fs::symlink;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_symlink_{stamp}"));
+        let outside = std::env::temp_dir().join(format!("dcode_session_outside_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let agent = session_test_agent(&root);
+
+        symlink(&outside, root.join(".dcode")).unwrap();
+        assert!(agent.save_session("prompt", "checkpoint").await.is_err());
+        assert!(agent.acquire_session_lock(agent.session_id()).is_err());
+        assert!(Agent::list_sessions(&root).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+        std::fs::remove_file(root.join(".dcode")).unwrap();
+        std::fs::create_dir(root.join(".dcode")).unwrap();
+        symlink(&outside, root.join(".dcode/sessions")).unwrap();
+        assert!(agent.save_session("prompt", "checkpoint").await.is_err());
+        assert!(agent.acquire_session_lock(agent.session_id()).is_err());
+        assert!(Agent::list_sessions(&root).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
     #[test]
     fn session_listing_ignores_directories_and_invalid_json() {
         let stamp = SystemTime::now()
@@ -2573,6 +2656,154 @@ mod tests {
             let _ = self.started.send(());
             std::future::pending().await
         }
+    }
+
+    struct PreparingTransport {
+        seen_messages: Arc<std::sync::Mutex<Vec<Vec<Value>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for PreparingTransport {
+        async fn chat(
+            &self,
+            messages: &[Value],
+            _tools: &[Value],
+            _events: &UnboundedSender<AgentEvent>,
+        ) -> Result<dcode_core::StreamResult> {
+            self.seen_messages.lock().unwrap().push(messages.to_vec());
+            Ok(dcode_core::StreamResult {
+                text: "done".into(),
+                prompt_tokens: 5,
+                ..dcode_core::StreamResult::default()
+            })
+        }
+
+        async fn prepare_user_content(
+            &self,
+            content: &Value,
+        ) -> Result<(Value, Option<dcode_core::StreamResult>)> {
+            assert!(content.to_string().contains("data:image/png;base64,"));
+            Ok((
+                json!("prepared image summary"),
+                Some(dcode_core::StreamResult {
+                    prompt_tokens: 3,
+                    ..dcode_core::StreamResult::default()
+                }),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn image_preprocessing_precedes_primary_chat_and_counts_usage() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode_vision_run_loop_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("screen.png"), b"png test bytes").unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        config.plan_mode = true;
+        let seen_messages = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(PreparingTransport {
+                seen_messages: seen_messages.clone(),
+            }),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        assert_eq!(agent.run("@screen.png summarize").await.unwrap(), "done");
+        assert_eq!(agent.usage.prompt_tokens, 8);
+        assert_eq!(agent.usage.calls, 2);
+        let messages = seen_messages.lock().unwrap();
+        let planning_user_content = messages[0]
+            .iter()
+            .find(|message| message["role"] == "user")
+            .and_then(|message| message.get("content"))
+            .unwrap();
+        assert!(planning_user_content
+            .as_str()
+            .unwrap()
+            .contains("prepared image summary"));
+        assert!(planning_user_content
+            .as_str()
+            .unwrap()
+            .contains("Return a short numbered plan only."));
+        let user_content = messages[1]
+            .iter()
+            .find(|message| message["role"] == "user")
+            .and_then(|message| message.get("content"))
+            .unwrap();
+        assert_eq!(user_content, "prepared image summary");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    struct NativeImageTransport {
+        seen_messages: Arc<std::sync::Mutex<Vec<Vec<Value>>>>,
+    }
+    #[async_trait::async_trait]
+    impl Transport for NativeImageTransport {
+        async fn chat(
+            &self,
+            messages: &[Value],
+            _tools: &[Value],
+            _events: &UnboundedSender<AgentEvent>,
+        ) -> Result<dcode_core::StreamResult> {
+            self.seen_messages.lock().unwrap().push(messages.to_vec());
+            Ok(dcode_core::StreamResult {
+                text: "done".into(),
+                ..dcode_core::StreamResult::default()
+            })
+        }
+    }
+    #[tokio::test]
+    async fn plan_mode_preserves_native_image_content() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode_native_image_plan_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("screen.png"), b"native image bytes").unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        config.plan_mode = true;
+        let seen_messages = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(NativeImageTransport {
+                seen_messages: seen_messages.clone(),
+            }),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        assert_eq!(agent.run("@screen.png summarize").await.unwrap(), "done");
+        let messages = seen_messages.lock().unwrap();
+        let planning_content = messages[0]
+            .iter()
+            .find(|message| message["role"] == "user")
+            .and_then(|message| message.get("content"))
+            .unwrap();
+        let parts = planning_content.as_array().unwrap();
+        assert!(parts.iter().any(|part| part["type"] == "image_url"));
+        assert!(parts.iter().any(|part| {
+            part["type"] == "text" && part["text"] == "Return a short numbered plan only."
+        }));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     struct GatedTransport {

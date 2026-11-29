@@ -1,5 +1,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::event::{EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -161,11 +162,19 @@ struct App {
     show_sidebar: bool,
     welcome: bool,
     active_tool: Option<String>,
+    animation_frame: usize,
 }
 
 enum Trigger {
     Input(Option<Result<crossterm::event::Event, std::io::Error>>),
     Agent(Option<AgentEvent>),
+    Tick,
+}
+
+const ACTIVITY_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
+fn activity_frame(index: usize) -> &'static str {
+    ACTIVITY_FRAMES[index % ACTIVITY_FRAMES.len()]
 }
 
 pub async fn run(
@@ -179,7 +188,8 @@ pub async fn run(
 ) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    if let Err(error) = execute!(stdout, EnterAlternateScreen) {
+    if let Err(error) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste) {
+        let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
         let _ = disable_raw_mode();
         return Err(error.into());
     }
@@ -188,7 +198,7 @@ pub async fn run(
         Ok(terminal) => terminal,
         Err(error) => {
             let mut stdout = std::io::stdout();
-            let _ = execute!(stdout, LeaveAlternateScreen);
+            let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen);
             let _ = disable_raw_mode();
             return Err(error.into());
         }
@@ -206,10 +216,12 @@ pub async fn run(
     .await;
 
     let raw_mode = disable_raw_mode().map_err(anyhow::Error::from);
+    let paste_mode =
+        execute!(terminal.backend_mut(), DisableBracketedPaste).map_err(anyhow::Error::from);
     let alternate_screen =
         execute!(terminal.backend_mut(), LeaveAlternateScreen).map_err(anyhow::Error::from);
     let cursor = terminal.show_cursor().map_err(anyhow::Error::from);
-    let restore = raw_mode.and(alternate_screen).and(cursor);
+    let restore = raw_mode.and(paste_mode).and(alternate_screen).and(cursor);
     result.and(restore)
 }
 
@@ -253,20 +265,35 @@ async fn ui_loop(
         show_sidebar: false,
         welcome: true,
         active_tool: None,
+        animation_frame: 0,
     };
     let mut input_events = EventStream::new();
+    let mut animation = tokio::time::interval(std::time::Duration::from_millis(140));
+    animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let reduced_motion = std::env::var_os("DCODE_REDUCE_MOTION").is_some();
 
     while !app.quit {
         terminal.draw(|frame| view(&mut app, frame))?;
+        let animating = app.busy && !reduced_motion;
         let trigger = tokio::select! {
             event = input_events.next() => Trigger::Input(event),
             event = events.recv() => Trigger::Agent(event),
+            _ = async {
+                if animating {
+                    animation.tick().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => Trigger::Tick,
         };
         match trigger {
             Trigger::Input(Some(Ok(crossterm::event::Event::Key(key)))) => {
                 if key.kind != KeyEventKind::Release {
                     handle_key(&mut app, key, &commands, &approvals, &cancel);
                 }
+            }
+            Trigger::Input(Some(Ok(crossterm::event::Event::Paste(text)))) => {
+                handle_paste(&mut app, &text);
             }
             Trigger::Input(Some(Ok(_))) => {}
             Trigger::Input(Some(Err(_))) => break,
@@ -279,6 +306,7 @@ async fn ui_loop(
                 }
             }
             Trigger::Agent(None) => break,
+            Trigger::Tick => app.animation_frame = app.animation_frame.wrapping_add(1),
         }
     }
     Ok(())
@@ -309,17 +337,23 @@ fn view(app: &mut App, frame: &mut ratatui::Frame) {
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or("workspace");
-    let mut header = vec![
-        segment(" dcode ", Color::Rgb(41, 99, 181)),
-        Span::styled(format!(" {project} "), Style::new().fg(Color::Gray)),
-        segment(&format!(" {short_model} "), Color::Rgb(34, 63, 104)),
-        segment(&format!(" ctx {pct}% "), Color::Rgb(32, 91, 71)),
-    ];
-    if app.busy {
-        header.push(segment(" working ", Color::Yellow));
+    let state = if app.busy {
+        format!("{} {}", activity_frame(app.animation_frame), app.status)
     } else {
-        header.push(segment(" ready ", Color::Rgb(40, 77, 63)));
-    }
+        "ready".to_string()
+    };
+    let header = vec![
+        Span::styled(" D ", Style::new().fg(theme.accent).bold()),
+        Span::styled(
+            format!("{project} · {short_model}"),
+            Style::new().fg(Color::Gray),
+        ),
+        Span::styled(format!(" · ctx {pct}%"), Style::new().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" · {state} "),
+            Style::new().fg(if app.busy { Color::Yellow } else { theme.tool }),
+        ),
+    ];
     frame.render_widget(Paragraph::new(Line::from(header)), rows[0]);
 
     let show_sidebar = app.show_sidebar && frame.area().width >= 72;
@@ -334,6 +368,15 @@ fn view(app: &mut App, frame: &mut ratatui::Frame) {
     }
 
     let mut lines = app.transcript.clone();
+    if app.busy && app.pending_lines.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {} ", activity_frame(app.animation_frame)),
+                Style::new().fg(theme.accent).bold(),
+            ),
+            Span::styled(app.status.clone(), Style::new().fg(Color::Gray)),
+        ]));
+    }
     if !app.pending_lines.is_empty() {
         lines.extend(app.pending_lines.iter().cloned());
     }
@@ -370,15 +413,19 @@ fn view(app: &mut App, frame: &mut ratatui::Frame) {
                     Style::new().fg(Color::Gray),
                 )),
             ],
-            " APPROVAL REQUIRED ",
+            " APPROVAL REQUIRED ".to_string(),
             Color::Yellow,
         ),
         None => (
             render_input(app, theme),
             if app.busy {
-                " DRAFT · working; Enter waits · Ctrl+C cancels "
+                format!(
+                    " {} {} · Enter waits · Ctrl+C cancels ",
+                    activity_frame(app.animation_frame),
+                    truncate(&app.status, 28)
+                )
             } else {
-                " MESSAGE · Enter send · Shift+Enter newline · / commands "
+                " MESSAGE · Enter send · Shift+Enter newline · / commands ".to_string()
             },
             theme.accent,
         ),
@@ -510,7 +557,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
         }
     }
     lines.push(Line::from(""));
-    lines.push(styled(" tools  54 ", theme.accent, Modifier::BOLD));
+    lines.push(styled(" tools  57 ", theme.accent, Modifier::BOLD));
     lines.push(styled(
         &format!(" model  {}", truncate(&shorten_model(&app.model), 24)),
         Color::Gray,
@@ -770,8 +817,7 @@ fn handle_key(
                 || key.modifiers.contains(KeyModifiers::ALT)
             {
                 if app.waiting.is_none() {
-                    app.input.insert(app.input_cursor, '\n');
-                    app.input_cursor += 1;
+                    insert_input(app, "\n");
                 }
                 return;
             }
@@ -841,10 +887,80 @@ fn handle_key(
                 && !key.modifiers.contains(KeyModifiers::ALT)
                 && app.waiting.is_none() =>
         {
-            app.input.insert(app.input_cursor, c);
-            app.input_cursor += c.len_utf8();
+            insert_input(app, &c.to_string());
         }
         _ => {}
+    }
+}
+
+const MAX_PASTE_BYTES: usize = 1_048_576;
+
+fn insert_input(app: &mut App, text: &str) {
+    if app.input.len().saturating_add(text.len()) > MAX_PASTE_BYTES {
+        app.status = "input limit reached · 1 MiB".into();
+        return;
+    }
+    app.input.insert_str(app.input_cursor, text);
+    app.input_cursor += text.len();
+}
+
+fn normalize_paste(text: &str) -> (String, bool) {
+    let mut normalized = String::with_capacity(text.len().min(MAX_PASTE_BYTES));
+    let mut chars = text.chars().peekable();
+    let mut truncated = false;
+    while let Some(ch) = chars.next() {
+        let segment = match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                "\n"
+            }
+            '\n' => "\n",
+            '\t' => "    ",
+            control if control.is_control() => continue,
+            printable => {
+                let mut encoded = [0; 4];
+                let segment = printable.encode_utf8(&mut encoded);
+                if normalized.len() + segment.len() > MAX_PASTE_BYTES {
+                    truncated = true;
+                    break;
+                }
+                normalized.push_str(segment);
+                continue;
+            }
+        };
+        if normalized.len() + segment.len() > MAX_PASTE_BYTES {
+            truncated = true;
+            break;
+        }
+        normalized.push_str(segment);
+    }
+    (normalized, truncated)
+}
+
+fn handle_paste(app: &mut App, text: &str) {
+    if app.waiting.is_some() {
+        return;
+    }
+    let (mut paste, mut truncated) = normalize_paste(text);
+    let available = MAX_PASTE_BYTES.saturating_sub(app.input.len());
+    let mut accepted = 0;
+    for (offset, ch) in paste.char_indices() {
+        let end = offset + ch.len_utf8();
+        if end > available {
+            break;
+        }
+        accepted = end;
+    }
+    if accepted < paste.len() {
+        paste.truncate(accepted);
+        truncated = true;
+    }
+    app.input.insert_str(app.input_cursor, &paste);
+    app.input_cursor += paste.len();
+    if truncated {
+        app.status = "paste capped · 1 MiB total input".into();
     }
 }
 
@@ -995,13 +1111,6 @@ fn styled(text: &str, color: Color, modifier: Modifier) -> Line<'static> {
     ))
 }
 
-fn segment(text: &str, bg: Color) -> Span<'static> {
-    Span::styled(
-        text.to_string(),
-        Style::new().bg(bg).fg(Color::Black).bold(),
-    )
-}
-
 fn shorten_model(model: &str) -> String {
     let mut parts: Vec<&str> = model.split('/').collect();
     if parts.len() > 2 {
@@ -1034,8 +1143,9 @@ fn context_pct(usage: &Usage) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::{
-        handle_agent_event, handle_key, matching_commands, next_char_boundary,
-        previous_char_boundary, scroll_offset, short_session, view, App,
+        activity_frame, handle_agent_event, handle_key, handle_paste, matching_commands,
+        next_char_boundary, previous_char_boundary, scroll_offset, short_session, view, App,
+        MAX_PASTE_BYTES,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dcode_core::{AgentEvent, Usage};
@@ -1068,6 +1178,7 @@ mod tests {
             show_sidebar: true,
             welcome: false,
             active_tool: Some("run_tests".into()),
+            animation_frame: 0,
         }
     }
 
@@ -1077,6 +1188,54 @@ mod tests {
         assert_eq!(previous_char_boundary(text, 5), 1);
         assert_eq!(next_char_boundary(text, 1), 5);
         assert_eq!(next_char_boundary(text, 5), 6);
+    }
+
+    #[test]
+    fn activity_indicator_has_multiple_frames_for_live_state() {
+        assert_ne!(activity_frame(0), activity_frame(1));
+        assert_eq!(activity_frame(0), activity_frame(4));
+    }
+
+    #[test]
+    fn bracketed_paste_normalizes_newlines_and_inserts_unicode_at_cursor() {
+        let mut app = sample_app();
+        app.input = "leftRIGHT".into();
+        app.input_cursor = 4;
+        handle_paste(&mut app, "café\r\n漢\rX\u{1b}Y");
+
+        assert_eq!(app.input, "leftcafé\n漢\nXYRIGHT");
+        assert_eq!(app.input_cursor, "leftcafé\n漢\nXY".len());
+    }
+
+    #[test]
+    fn long_unicode_paste_is_preserved_without_truncation() {
+        let mut app = sample_app();
+        app.input.clear();
+        app.input_cursor = 0;
+        let pasted = "界🌱café".repeat(2_000);
+        handle_paste(&mut app, &pasted);
+
+        assert_eq!(app.input, pasted);
+        assert_eq!(app.input_cursor, app.input.len());
+        assert_eq!(app.status, "working");
+    }
+
+    #[test]
+    fn paste_limit_applies_to_total_draft_and_preserves_utf8_boundaries() {
+        let mut app = sample_app();
+        app.input = "x".repeat(MAX_PASTE_BYTES - 1);
+        app.input_cursor = app.input.len();
+        handle_paste(&mut app, "🌱");
+        assert_eq!(app.input.len(), MAX_PASTE_BYTES - 1);
+        assert_eq!(app.input_cursor, app.input.len());
+        assert!(app.input.is_char_boundary(app.input_cursor));
+        assert!(app.status.contains("1 MiB total input"));
+
+        app.input.clear();
+        app.input_cursor = 0;
+        handle_paste(&mut app, &"a".repeat(MAX_PASTE_BYTES + 1));
+        assert_eq!(app.input.len(), MAX_PASTE_BYTES);
+        assert!(app.status.contains("1 MiB total input"));
     }
 
     #[test]
@@ -1153,5 +1312,24 @@ mod tests {
         );
         assert!(app.input.is_empty());
         assert!(!app.quit);
+    }
+
+    #[test]
+    fn typed_input_cannot_exceed_the_one_mib_draft_limit() {
+        let mut app = sample_app();
+        app.input = "x".repeat(MAX_PASTE_BYTES);
+        app.input_cursor = app.input.len();
+        let (commands, _command_rx) = mpsc::unbounded_channel();
+        let (approvals, _approval_rx) = mpsc::unbounded_channel();
+        let (cancel, _cancel_rx) = watch::channel(false);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            &commands,
+            &approvals,
+            &cancel,
+        );
+        assert_eq!(app.input.len(), MAX_PASTE_BYTES);
+        assert!(app.status.contains("input limit"));
     }
 }

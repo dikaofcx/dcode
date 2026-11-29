@@ -46,4 +46,37 @@ test ! -e "$tmp/not-termux-legacy/bin/dcode"
 case_env=(TERMUX_VERSION=0.119 TERMUX__PREFIX= PREFIX=)
 run_case termux-no-prefix "$tmp/fallback-home" "$tmp/fallback-home/.local/bin"
 grep -F "Warning: $tmp/fallback-home/.local/bin is not on PATH." "$tmp/termux-no-prefix.err" >/dev/null
-printf 'installer destination tests passed (modern Termux, legacy Termux, non-Termux)\n'
+
+root="$tmp/termux-preflight"
+make_fixture "$root"
+cat > "$root/bin/rustc" <<'MOCK_RUSTC'
+#!/usr/bin/env bash
+case "$1" in
+    --version) printf 'rustc 1.100.0 (mock)\n' ;;
+    -vV) printf 'host: aarch64-linux-android\n' ;;
+    *) exit 1 ;;
+esac
+MOCK_RUSTC
+cat > "$root/bin/dpkg-query" <<'MOCK_DPKG'
+#!/usr/bin/env bash
+test "$3" = rust-std-aarch64-linux-android
+if [[ -n "${MOCK_STD_VERSION:-}" ]]; then printf '%s' "$MOCK_STD_VERSION"; else exit 1; fi
+MOCK_DPKG
+chmod +x "$root/bin/rustc" "$root/bin/dpkg-query"
+preflight() {
+    env HOME="$tmp/preflight-home" PATH="$root/bin:$PATH" TERMUX_VERSION=0.119 \
+        TERMUX__PREFIX="$tmp/preflight-prefix" MOCK_STD_VERSION="$1" \
+        "$root/packaging/install.sh" > "$tmp/preflight.log" 2> "$tmp/preflight.err"
+}
+preflight 1.100.0-1
+test -x "$tmp/preflight-prefix/bin/dcode"
+rm -rf "$root/target" "$tmp/preflight-prefix"
+if preflight 1.99.0-1; then
+    echo 'Expected Termux mismatched toolchain to fail before building' >&2
+    exit 1
+fi
+grep -F 'Termux Rust toolchain mismatch: rustc 1.100.0, rust-std-aarch64-linux-android package 1.99.0-1.' "$tmp/preflight.err" >/dev/null
+test ! -e "$root/target" && test ! -e "$tmp/preflight-prefix"
+preflight ''
+test -x "$tmp/preflight-prefix/bin/dcode"
+printf 'installer destination and Termux preflight mock tests passed\n'

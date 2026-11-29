@@ -53,11 +53,12 @@ pub fn current_version() -> &'static str {
 }
 
 pub fn target_triple() -> Result<&'static str> {
-    match (std::env::consts::ARCH, std::env::consts::OS) {
+    target_triple_for(std::env::consts::ARCH, std::env::consts::OS)
+}
+
+fn target_triple_for(arch: &str, os: &str) -> Result<&'static str> {
+    match (arch, os) {
         ("x86_64", "linux") => Ok("x86_64-unknown-linux-gnu"),
-        ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
-        ("x86_64", "macos") => Ok("x86_64-apple-darwin"),
-        ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
         (arch, os) => Err(anyhow!("unsupported platform: {arch}-{os}")),
     }
 }
@@ -573,6 +574,22 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Cursor;
+
+    #[test]
+    fn updater_only_advertises_targets_published_by_the_release_workflow() {
+        assert_eq!(
+            target_triple_for("x86_64", "linux").unwrap(),
+            "x86_64-unknown-linux-gnu"
+        );
+        for (arch, os) in [
+            ("aarch64", "linux"),
+            ("x86_64", "macos"),
+            ("aarch64", "macos"),
+            ("x86_64", "windows"),
+        ] {
+            assert!(target_triple_for(arch, os).is_err(), "{arch}-{os}");
+        }
+    }
 
     fn gzip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let encoder = GzEncoder::new(Vec::new(), Compression::default());

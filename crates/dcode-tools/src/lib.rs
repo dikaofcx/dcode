@@ -11,6 +11,66 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
 
+/// Construct the host shell invocation used by command tools and hooks.
+pub fn shell_command(script: &str) -> tokio::process::Command {
+    let mut command = if cfg!(windows) {
+        tokio::process::Command::new("cmd.exe")
+    } else {
+        tokio::process::Command::new("sh")
+    };
+    command
+        .arg(if cfg!(windows) { "/C" } else { "-c" })
+        .arg(script);
+    command
+}
+
+fn require_command_sandbox() -> Result<()> {
+    validate_command_sandbox(
+        cfg!(target_os = "linux"),
+        Path::new("/usr/bin/bwrap").is_file(),
+    )
+}
+
+fn validate_command_sandbox(is_linux: bool, bwrap_available: bool) -> Result<()> {
+    if !is_linux {
+        return Err(anyhow!(
+            "command sandboxing requires Linux with bubblewrap; refusing to run unsandboxed"
+        ));
+    }
+    if !bwrap_available {
+        return Err(anyhow!(
+            "command sandbox requested, but /usr/bin/bwrap is unavailable; refusing to run unsandboxed"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod shell_platform_tests {
+    use super::shell_command;
+
+    #[test]
+    fn shell_command_uses_the_host_interpreter() {
+        let command = shell_command("echo dcode");
+        let std_command = command.as_std();
+        let expected_program = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        let expected_flag = if cfg!(windows) { "/C" } else { "-c" };
+        assert_eq!(std_command.get_program(), expected_program);
+        let args = std_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args, [expected_flag, "echo dcode"]);
+    }
+
+    #[test]
+    fn requested_sandbox_fails_closed_without_linux_bubblewrap() {
+        assert!(super::validate_command_sandbox(false, true).is_err());
+        assert!(super::validate_command_sandbox(true, false).is_err());
+        assert!(super::validate_command_sandbox(true, true).is_ok());
+    }
+}
+
 pub fn search_workspace(root: &Path, query: &str, limit: usize) -> String {
     let terms: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -99,6 +159,89 @@ pub fn render_todos(items: &[Value]) -> String {
         out.push_str(&format!("- [{mark}] {content}\n"));
     }
     out.trim_end().to_string()
+}
+
+const MAX_WORKSPACE_SKILL_BYTES: u64 = 32 * 1024;
+
+fn real_skill_directory(parent: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let path = parent.join(name);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(anyhow!("{} is not a real directory", path.display()));
+    }
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(parent) {
+        return Err(anyhow!("{} resolves outside its parent", path.display()));
+    }
+    Ok(Some(canonical))
+}
+
+fn workspace_skill_directory(workspace: &Path) -> Result<Option<PathBuf>> {
+    let root = workspace.canonicalize()?;
+    let Some(dcode) = real_skill_directory(&root, ".dcode")? else {
+        return Ok(None);
+    };
+    real_skill_directory(&dcode, "skills")
+}
+
+/// Load small, regular Markdown workflows from the workspace's `.dcode/skills` directory.
+pub fn load_workspace_skills(workspace: &Path) -> Vec<(String, String)> {
+    let Some(dir) = workspace_skill_directory(workspace).ok().flatten() else {
+        return Vec::new();
+    };
+    let mut skills = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_file()
+                || entry.path().extension().and_then(|ext| ext.to_str()) != Some("md")
+                || entry.metadata().ok()?.len() > MAX_WORKSPACE_SKILL_BYTES
+            {
+                return None;
+            }
+            let text = std::fs::read_to_string(entry.path()).ok()?;
+            let name = entry.path().file_stem()?.to_str()?.to_string();
+            Some((name, text.trim().to_string()))
+        })
+        .collect::<Vec<_>>();
+    skills.sort_by(|left, right| left.0.cmp(&right.0));
+    skills
+}
+
+/// Read one named workspace workflow without following symlinks or leaving the skills directory.
+pub fn read_workspace_skill(workspace: &Path, name: &str) -> Result<String> {
+    let name_path = Path::new(name);
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(char::is_control)
+        || name_path.components().count() != 1
+        || name_path.file_name().and_then(|value| value.to_str()) != Some(name)
+    {
+        return Err(anyhow!(
+            "invalid skill name; use list_skills to discover names"
+        ));
+    }
+    let dir = workspace_skill_directory(workspace)?
+        .ok_or_else(|| anyhow!("no workspace skills directory"))?;
+    let path = dir.join(format!("{name}.md"));
+    let metadata = std::fs::symlink_metadata(&path)?;
+    if !metadata.file_type().is_file() {
+        return Err(anyhow!("skill is not a regular file"));
+    }
+    if metadata.len() > MAX_WORKSPACE_SKILL_BYTES {
+        return Err(anyhow!("skill exceeds {MAX_WORKSPACE_SKILL_BYTES} bytes"));
+    }
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(&dir) {
+        return Err(anyhow!("skill path resolves outside the skills directory"));
+    }
+    Ok(std::fs::read_to_string(canonical)?)
 }
 
 struct Background {
@@ -305,6 +448,8 @@ impl ToolRegistry {
             name,
             "read_file"
                 | "read_many"
+                | "list_skills"
+                | "read_skill"
                 | "list_files"
                 | "search"
                 | "file_info"
@@ -324,6 +469,18 @@ impl ToolRegistry {
                 "Read a UTF-8 text file in the workspace.",
                 p(&[("path", "string")]),
                 &["path"],
+            ),
+            tool(
+                "list_skills",
+                "List workspace Markdown workflow skills and their opening summaries.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "read_skill",
+                "Read a relevant workspace workflow by its name without the .md suffix.",
+                p(&[("name", "string")]),
+                &["name"],
             ),
             tool(
                 "read_many",
@@ -695,6 +852,28 @@ impl ToolRegistry {
                 .await;
         }
         match name {
+            "list_skills" => {
+                let skills = load_workspace_skills(&self.workspace);
+                if skills.is_empty() {
+                    Ok("no workspace skills found".into())
+                } else {
+                    Ok(skills
+                        .iter()
+                        .map(|(name, body)| {
+                            let summary = body
+                                .lines()
+                                .find(|line| !line.trim().is_empty())
+                                .unwrap_or("");
+                            format!("{name}: {}", cap(summary, 240))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"))
+                }
+            }
+            "read_skill" => Ok(read_workspace_skill(
+                &self.workspace,
+                str_arg(args, "name")?,
+            )?),
             "read_file" => {
                 let path = self.safe_path(str_arg(args, "path")?)?;
                 Ok(cap(&tokio::fs::read_to_string(&path).await?, 20000))
@@ -813,9 +992,12 @@ impl ToolRegistry {
             "run_command" => {
                 let cmd = str_arg(args, "command")?;
                 let timeout = Duration::from_secs(self.config.command_timeout_secs.max(1));
-                let mut command = tokio::process::Command::new("sh");
-                command.arg("-c").arg(cmd).current_dir(&self.workspace);
-                if self.config.sandbox_commands && std::path::Path::new("/usr/bin/bwrap").exists() {
+                if self.config.sandbox_commands {
+                    require_command_sandbox()?;
+                }
+                let mut command = shell_command(cmd);
+                command.current_dir(&self.workspace);
+                if self.config.sandbox_commands {
                     let ws = &self.workspace;
                     command = tokio::process::Command::new("/usr/bin/bwrap");
                     command
@@ -892,12 +1074,8 @@ impl ToolRegistry {
                 }
                 let mut reports = Vec::new();
                 for (name, command) in steps {
-                    let mut process = tokio::process::Command::new("sh");
-                    process
-                        .arg("-c")
-                        .arg(command)
-                        .current_dir(&self.workspace)
-                        .stdin(Stdio::null());
+                    let mut process = shell_command(command);
+                    process.current_dir(&self.workspace).stdin(Stdio::null());
                     let out = output_with_timeout(
                         &mut process,
                         Duration::from_secs(300),
@@ -941,12 +1119,8 @@ impl ToolRegistry {
                     .and_then(Value::as_u64)
                     .unwrap_or(180)
                     .clamp(5, 900);
-                let mut process = tokio::process::Command::new("sh");
-                process
-                    .arg("-c")
-                    .arg(&command)
-                    .current_dir(&self.workspace)
-                    .stdin(Stdio::null());
+                let mut process = shell_command(&command);
+                process.current_dir(&self.workspace).stdin(Stdio::null());
                 let out = output_with_timeout(
                     &mut process,
                     Duration::from_secs(timeout),
@@ -1081,15 +1255,16 @@ impl ToolRegistry {
                 let log = dir.join(format!("{id}.log"));
                 let file = std::fs::File::create(&log)?;
                 let err = file.try_clone()?;
-                let mut command = tokio::process::Command::new("sh");
+                if self.config.sandbox_commands {
+                    require_command_sandbox()?;
+                }
+                let mut command = shell_command(cmd);
                 command
-                    .arg("-c")
-                    .arg(cmd)
                     .current_dir(&self.workspace)
                     .stdin(Stdio::null())
                     .stdout(Stdio::from(file))
                     .stderr(Stdio::from(err));
-                if self.config.sandbox_commands && Path::new("/usr/bin/bwrap").exists() {
+                if self.config.sandbox_commands {
                     let ws = &self.workspace;
                     command = tokio::process::Command::new("/usr/bin/bwrap");
                     command
@@ -1848,6 +2023,57 @@ mod tests {
         assert_eq!(parameters["required"], json!(["id"]));
         assert_eq!(parameters["properties"]["tail"]["minimum"], 0);
         assert_eq!(parameters["properties"]["tail"]["maximum"], 50_000);
+    }
+
+    #[tokio::test]
+    async fn workspace_skills_are_model_readable_without_following_file_symlinks() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_skill_tool_{stamp}"));
+        let skills = workspace.join(".dcode/skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(
+            skills.join("review café.md"),
+            "Check every diff.\nInspect tests.",
+        )
+        .unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+
+        assert!(registry.is_parallel_safe("list_skills"));
+        assert!(registry.is_parallel_safe("read_skill"));
+        assert!(!registry.may_modify_workspace("read_skill", &json!({"name": "review café"})));
+        let listed = registry.execute("list_skills", &json!({})).await.unwrap();
+        assert!(listed.contains("review café: Check every diff."));
+        let body = registry
+            .execute("read_skill", &json!({"name": "review café"}))
+            .await
+            .unwrap();
+        assert!(body.contains("Inspect tests."));
+        assert!(registry
+            .execute("read_skill", &json!({"name": "../outside"}))
+            .await
+            .is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let external = workspace.join("external.md");
+            std::fs::write(&external, "outside content").unwrap();
+            symlink(&external, skills.join("linked.md")).unwrap();
+            assert!(registry
+                .execute("read_skill", &json!({"name": "linked"}))
+                .await
+                .is_err());
+            assert!(!registry
+                .execute("list_skills", &json!({}))
+                .await
+                .unwrap()
+                .contains("linked"));
+        }
+
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[tokio::test]

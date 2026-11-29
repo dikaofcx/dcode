@@ -2,7 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser, Subcommand};
 use dcode_agent::{Agent, SlashOutcome};
-use dcode_client::{ApiProtocol, HttpTransport};
+use dcode_client::{transport_from_config, ApiProtocol};
 use dcode_core::{AgentEvent, Approval, Approver, Config};
 use dcode_tools::ToolRegistry;
 use sha2::{Digest, Sha256};
@@ -687,6 +687,60 @@ fn run_init(workspace: &std::path::Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+fn resolve_vision_model(
+    settings: &dcode_core::settings::Settings,
+    primary_provider: Option<&str>,
+    primary_base_url: &str,
+    primary_protocol: &str,
+    primary_api_key: &str,
+) -> Result<Option<dcode_core::settings::ResolvedModel>> {
+    let Some(reference) = settings.vision_model.as_deref() else {
+        return Ok(None);
+    };
+    let mut vision = settings.resolve_model(reference);
+    let vision_protocol = vision
+        .protocol
+        .clone()
+        .unwrap_or_else(|| primary_protocol.to_string());
+    vision_protocol.parse::<ApiProtocol>().map_err(|error| {
+        anyhow::anyhow!("invalid vision API protocol '{vision_protocol}': {error}")
+    })?;
+    let same_provider = match (vision.provider.as_deref(), primary_provider) {
+        (Some(vision_provider), Some(primary_provider)) => {
+            vision_provider.eq_ignore_ascii_case(primary_provider)
+        }
+        (None, _) => true,
+        _ => false,
+    };
+    if !same_provider {
+        let provider_name = vision.provider.as_deref().unwrap_or_default();
+        let provider_url = settings
+            .providers
+            .get(provider_name)
+            .and_then(|provider| provider.base_url.as_ref())
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("vision provider '{provider_name}' requires its own base_url")
+            })?;
+        vision.base_url = Some(provider_url.clone());
+    } else if vision.base_url.is_none() {
+        vision.base_url = Some(primary_base_url.to_string());
+    }
+    if vision.provider.is_none() || same_provider {
+        vision.api_key = Some(primary_api_key.to_string());
+    } else if let Some(provider_name) = vision.provider.as_deref() {
+        let has_provider_credentials = settings
+            .providers
+            .get(provider_name)
+            .is_some_and(|provider| provider.api_key.is_some() || provider.api_key_env.is_some());
+        if !has_provider_credentials {
+            vision.api_key = Some(String::new());
+        }
+    }
+    vision.protocol = Some(vision_protocol);
+    Ok(Some(vision))
+}
+
 fn make_config(
     args: &Args,
     workspace: PathBuf,
@@ -699,6 +753,7 @@ fn make_config(
         .or(settings.model.clone())
         .unwrap_or_else(|| "openai/gpt-4o-mini".into());
     let resolved = settings.resolve_model(&reference);
+    let primary_provider = resolved.provider.clone();
     let model = resolved.model;
     let base_url = args
         .base_url
@@ -718,6 +773,13 @@ fn make_config(
         resolved.api_key,
         &protocol,
     );
+    let vision_model = resolve_vision_model(
+        &settings,
+        primary_provider.as_deref(),
+        &base_url,
+        &protocol,
+        &api_key,
+    )?;
     let mut instructions = settings.instructions.join("\n\n");
     let project = dcode_core::settings::project_instructions(&workspace);
     if !project.is_empty() {
@@ -746,6 +808,7 @@ fn make_config(
         web_allow_hosts: settings.web_allow_hosts,
         summarize: settings.summarize.unwrap_or(true),
         protocol,
+        vision_model,
         plan_mode: args.plan || settings.plan_mode.unwrap_or(false),
         sandbox_commands: args.sandbox || settings.sandbox_commands.unwrap_or(false),
     })
@@ -793,6 +856,160 @@ mod provider_key_tests {
         assert_eq!(
             choose_api_key(None, None, Some("global-openai".into()), None, "openai"),
             "global-openai"
+        );
+    }
+}
+
+#[cfg(test)]
+mod vision_model_config_tests {
+    use super::resolve_vision_model;
+    use dcode_core::settings::{ProviderConfig, Settings};
+
+    #[test]
+    fn vision_model_resolves_its_own_provider_settings() {
+        let mut settings = Settings {
+            vision_model: Some("vision/gemini-fast".into()),
+            ..Settings::default()
+        };
+        settings.providers.insert(
+            "vision".into(),
+            ProviderConfig {
+                base_url: Some("https://vision.example/v1".into()),
+                api_key: Some("vision-key".into()),
+                protocol: Some("google".into()),
+                ..ProviderConfig::default()
+            },
+        );
+
+        let vision = resolve_vision_model(
+            &settings,
+            Some("openai"),
+            "https://primary.example/v1",
+            "openai",
+            "primary-key",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(vision.model, "gemini-fast");
+        assert_eq!(vision.provider.as_deref(), Some("vision"));
+        assert_eq!(
+            vision.base_url.as_deref(),
+            Some("https://vision.example/v1")
+        );
+        assert_eq!(vision.api_key.as_deref(), Some("vision-key"));
+        assert_eq!(vision.protocol.as_deref(), Some("google"));
+    }
+
+    #[test]
+    fn cross_provider_vision_does_not_inherit_primary_or_global_keys() {
+        let mut settings = Settings {
+            vision_model: Some("vision/model".into()),
+            api_key: Some("global-key".into()),
+            ..Settings::default()
+        };
+        settings.providers.insert(
+            "vision".into(),
+            ProviderConfig {
+                protocol: Some("anthropic".into()),
+                base_url: Some("https://vision.example/v1".into()),
+                ..ProviderConfig::default()
+            },
+        );
+
+        let vision = resolve_vision_model(
+            &settings,
+            Some("openai"),
+            "https://primary.example/v1",
+            "openai",
+            "primary-key",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(vision.api_key.as_deref(), Some(""));
+        assert_eq!(
+            vision.base_url.as_deref(),
+            Some("https://vision.example/v1")
+        );
+    }
+
+    #[test]
+    fn cross_provider_vision_requires_its_own_endpoint() {
+        let mut settings = Settings {
+            vision_model: Some("vision/model".into()),
+            base_url: Some("https://global-primary.example/v1".into()),
+            ..Settings::default()
+        };
+        settings.providers.insert(
+            "vision".into(),
+            ProviderConfig {
+                api_key: Some("vision-secret".into()),
+                ..ProviderConfig::default()
+            },
+        );
+        let error = resolve_vision_model(
+            &settings,
+            Some("primary"),
+            "https://primary.example/v1",
+            "openai",
+            "primary-key",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("requires its own base_url"));
+        assert!(!error.to_string().contains("vision-secret"));
+    }
+
+    #[test]
+    fn same_provider_vision_model_uses_primary_credentials_and_fallback_url() {
+        let mut settings = Settings {
+            vision_model: Some("openai/vision-model".into()),
+            ..Settings::default()
+        };
+        settings.providers.insert(
+            "openai".into(),
+            ProviderConfig {
+                api_key: Some("configured-key".into()),
+                ..ProviderConfig::default()
+            },
+        );
+
+        let vision = resolve_vision_model(
+            &settings,
+            Some("openai"),
+            "https://primary.example/v1",
+            "openai",
+            "primary-key",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(vision.api_key.as_deref(), Some("primary-key"));
+        assert_eq!(
+            vision.base_url.as_deref(),
+            Some("https://primary.example/v1")
+        );
+    }
+
+    #[test]
+    fn invalid_vision_protocol_is_rejected_and_unset_vision_stays_opt_in() {
+        let mut settings = Settings::default();
+        assert!(
+            resolve_vision_model(&settings, None, "https://primary.example", "openai", "")
+                .unwrap()
+                .is_none()
+        );
+
+        settings.vision_model = Some("vision/model".into());
+        settings.providers.insert(
+            "vision".into(),
+            ProviderConfig {
+                protocol: Some("not-a-protocol".into()),
+                ..ProviderConfig::default()
+            },
+        );
+        assert!(
+            resolve_vision_model(&settings, None, "https://primary.example", "openai", "").is_err()
         );
     }
 }
@@ -1302,13 +1519,7 @@ fn validate_batch_state(
 }
 
 fn cli_agent(config: Config) -> Agent {
-    let protocol = config.protocol.parse::<ApiProtocol>().unwrap_or_default();
-    let transport = Box::new(HttpTransport::with_protocol(
-        config.base_url.clone(),
-        config.api_key.clone(),
-        config.model.clone(),
-        protocol,
-    ));
+    let transport = transport_from_config(&config);
     let (tx, _rx) = mpsc::unbounded_channel();
     Agent::new(config, transport, Arc::new(CliApprover), tx)
 }
@@ -1349,13 +1560,7 @@ async fn run_cli(
 ) -> Result<()> {
     let base = config.clone();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let protocol = config.protocol.parse::<ApiProtocol>().unwrap_or_default();
-    let transport = Box::new(HttpTransport::with_protocol(
-        config.base_url.clone(),
-        config.api_key.clone(),
-        config.model.clone(),
-        protocol,
-    ));
+    let transport = transport_from_config(&config);
     let mut agent = Agent::new(config, transport, Arc::new(CliApprover), tx);
     agent.set_models(settings.model_names());
     let printer = tokio::spawn(async move {
@@ -1543,13 +1748,7 @@ async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Re
     let (tx, rx) = mpsc::unbounded_channel();
     let (approval_tx, approval_rx) = mpsc::unbounded_channel();
     let approver = Arc::new(dcode_tui::TuiApprover::new(tx.clone(), approval_rx));
-    let protocol = config.protocol.parse::<ApiProtocol>().unwrap_or_default();
-    let transport = Box::new(HttpTransport::with_protocol(
-        config.base_url.clone(),
-        config.api_key.clone(),
-        config.model.clone(),
-        protocol,
-    ));
+    let transport = transport_from_config(&config);
     let agent = Agent::new(config, transport, approver, tx.clone());
     let cancel = agent.canceller();
     let (command_tx, mut command_rx) = mpsc::unbounded_channel::<String>();

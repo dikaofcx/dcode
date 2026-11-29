@@ -10,6 +10,22 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 static NEXT_WORKSPACE_EDIT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
+const MAX_HTTP_RESPONSE_BYTES: usize = 200_000;
+
+async fn read_response_prefix(mut response: reqwest::Response) -> Result<(Vec<u8>, bool)> {
+    let mut body = Vec::with_capacity(MAX_HTTP_RESPONSE_BYTES);
+    loop {
+        let Some(chunk) = response.chunk().await? else {
+            return Ok((body, false));
+        };
+        let remaining = MAX_HTTP_RESPONSE_BYTES.saturating_sub(body.len());
+        if chunk.len() > remaining {
+            body.extend_from_slice(&chunk[..remaining]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+}
 
 pub struct Integrations {
     http: reqwest::Client,
@@ -514,9 +530,8 @@ impl Integrations {
         }
         let resp = req.send().await?;
         let status = resp.status();
-        let bytes = resp.bytes().await?;
-        let bytes = &bytes[..bytes.len().min(200_000)];
-        let text = String::from_utf8_lossy(bytes);
+        let (bytes, _) = read_response_prefix(resp).await?;
+        let text = String::from_utf8_lossy(&bytes);
         Ok(format!("status: {status}\n{}", cap(&text, 20_000)))
     }
 
@@ -534,13 +549,8 @@ impl Integrations {
         let client = checked_http_client(url, &config.web_allow_hosts).await?;
         let resp = client.get(url).send().await?;
         let status = resp.status();
-        let bytes = resp.bytes().await?;
-        let bytes = if bytes.len() > 200_000 {
-            &bytes[..200_000]
-        } else {
-            &bytes
-        };
-        let text = String::from_utf8_lossy(bytes);
+        let (bytes, _) = read_response_prefix(resp).await?;
+        let text = String::from_utf8_lossy(&bytes);
         let text = if status.as_u16() == 200 {
             strip_html(&text)
         } else {
@@ -568,7 +578,13 @@ impl Integrations {
             urlencoding(query)
         );
         let resp = self.http.get(url).send().await?;
-        let value: Value = resp.json().await?;
+        let (body, truncated) = read_response_prefix(resp).await?;
+        if truncated {
+            return Err(anyhow!(
+                "web search response exceeds {MAX_HTTP_RESPONSE_BYTES} bytes"
+            ));
+        }
+        let value: Value = serde_json::from_slice(&body)?;
         let mut lines = Vec::new();
         if let Some(text) = value.get("AbstractText").and_then(Value::as_str) {
             if !text.is_empty() {
@@ -1565,6 +1581,37 @@ mod tests {
         let mut request = [0u8; 1024];
         let _ = stream.read(&mut request).await.unwrap();
         stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_http_response_is_read_only_to_the_output_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = vec![b'x'; MAX_HTTP_RESPONSE_BYTES * 4];
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+        });
+
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}/large"))
+            .send()
+            .await
+            .unwrap();
+        let (prefix, truncated) = read_response_prefix(response).await.unwrap();
+        assert_eq!(prefix.len(), MAX_HTTP_RESPONSE_BYTES);
+        assert!(truncated);
+        assert!(prefix.iter().all(|byte| *byte == b'x'));
+        server.await.unwrap();
     }
 
     #[tokio::test]
