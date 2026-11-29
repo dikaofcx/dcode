@@ -22,6 +22,7 @@ import java.util.Set;
 public final class LocalVoiceChat implements AutoCloseable {
     public interface Listener {
         void onStatus(String status);
+        void onAudioLevel(float rmsdB);
         void onTranscript(String text);
         void onRecognitionError(int error);
         void onSpeechCompleted();
@@ -118,7 +119,12 @@ public final class LocalVoiceChat implements AutoCloseable {
             }
 
             if (offlineVoice != null) {
-                tts.setVoice(offlineVoice);
+                if (tts.setVoice(offlineVoice) != TextToSpeech.SUCCESS) {
+                    offlineVoice = null;
+                }
+            }
+
+            if (offlineVoice != null) {
                 listener.onStatus("Offline voice output is ready.");
                 if (pendingSpeech != null) {
                     String text = pendingSpeech;
@@ -154,7 +160,9 @@ public final class LocalVoiceChat implements AutoCloseable {
                     if (isCurrentTurn(turn)) listener.onStatus("Listening now · on-device · tap Mute to pause.");
                 }
                 @Override public void onBeginningOfSpeech() { }
-                @Override public void onRmsChanged(float rmsdB) { }
+                @Override public void onRmsChanged(float rmsdB) {
+                    if (isCurrentTurn(turn)) listener.onAudioLevel(rmsdB);
+                }
                 @Override public void onBufferReceived(byte[] buffer) { }
                 @Override public void onEndOfSpeech() {
                     if (isCurrentTurn(turn)) listener.onStatus("Finishing on-device transcription… Microphone is off.");

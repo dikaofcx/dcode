@@ -19,25 +19,29 @@ use tokio::sync::{mpsc, oneshot};
 fn config_from_env() -> Config {
     let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let loaded = settings::load(&workspace).unwrap_or_default();
-    let persist_sessions = loaded.save_sessions.unwrap_or(true);
+    let model_override = std::env::var("DCODE_MODEL").ok();
     let mut config = Config {
         workspace,
-        instructions: loaded.instructions.join("\n\n"),
-        auto_approve: std::env::var("DCODE_AUTO_APPROVE")
-            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-            .unwrap_or(false),
-        persist_sessions,
         ..Config::default()
     };
-    if let Ok(Some(oc)) = opencode::load() {
-        let reference = std::env::var("DCODE_MODEL").unwrap_or_else(|_| oc.default_model.clone());
-        let (model, base_url, api_key) = oc.resolve(&reference);
-        config.model = model;
-        config.base_url = base_url;
-        config.api_key = api_key;
+    apply_saved_settings(&mut config, &loaded);
+    let saved_model_config = apply_saved_model(&mut config, &loaded, model_override.as_deref());
+    if !saved_model_config {
+        if let Ok(Some(oc)) = opencode::load() {
+            let reference = model_override
+                .as_deref()
+                .unwrap_or(oc.default_model.as_str());
+            let (model, base_url, api_key) = oc.resolve(reference);
+            config.model = model;
+            config.base_url = base_url;
+            config.api_key = api_key;
+        }
+        if let Some(model) = model_override {
+            config.model = model;
+        }
     }
-    if let Ok(model) = std::env::var("DCODE_MODEL") {
-        config.model = model;
+    if let Ok(value) = std::env::var("DCODE_AUTO_APPROVE") {
+        config.auto_approve = value == "1" || value.eq_ignore_ascii_case("true");
     }
     if let Ok(base) = std::env::var("DCODE_BASE_URL") {
         config.base_url = base;
@@ -45,7 +49,71 @@ fn config_from_env() -> Config {
     if let Ok(key) = std::env::var("DCODE_API_KEY") {
         config.api_key = key;
     }
+    if let Ok(protocol) = std::env::var("DCODE_PROTOCOL") {
+        apply_protocol_override(&mut config, Some(&protocol));
+    }
     config
+}
+
+fn apply_saved_settings(config: &mut Config, loaded: &settings::Settings) {
+    config.instructions = loaded.instructions.join("\n\n");
+    config.auto_approve = loaded.auto_approve.unwrap_or(config.auto_approve);
+    config.persist_sessions = loaded.save_sessions.unwrap_or(config.persist_sessions);
+    config.max_steps = loaded.max_steps.unwrap_or(config.max_steps);
+    config.max_chars = loaded.max_chars.unwrap_or(config.max_chars);
+    config.command_timeout_secs = loaded
+        .command_timeout_secs
+        .unwrap_or(config.command_timeout_secs);
+    config.allow_commands.clone_from(&loaded.allow_commands);
+    config.mcp_servers.clone_from(&loaded.mcp_servers);
+    config.lsp_servers.clone_from(&loaded.lsp_servers);
+    config.permissions.clone_from(&loaded.permissions);
+    config.hooks.clone_from(&loaded.hooks);
+    config.web_allow_hosts.clone_from(&loaded.web_allow_hosts);
+    config.summarize = loaded.summarize.unwrap_or(config.summarize);
+    config.plan_mode = loaded.plan_mode.unwrap_or(config.plan_mode);
+    config.sandbox_commands = loaded.sandbox_commands.unwrap_or(config.sandbox_commands);
+}
+
+fn apply_saved_model(
+    config: &mut Config,
+    loaded: &settings::Settings,
+    model_override: Option<&str>,
+) -> bool {
+    let has_saved_model_config = loaded.model.is_some()
+        || loaded.default_provider.is_some()
+        || loaded.base_url.is_some()
+        || loaded.api_key.is_some()
+        || loaded.api_key_env.is_some()
+        || loaded.protocol.is_some()
+        || !loaded.providers.is_empty();
+    if !has_saved_model_config {
+        return false;
+    }
+    let reference = model_override
+        .or(loaded.model.as_deref())
+        .unwrap_or(&config.model);
+    let resolved = loaded.resolve_model(reference);
+    config.model = resolved.model;
+    if let Some(base_url) = resolved.base_url {
+        config.base_url = base_url;
+    }
+    if let Some(api_key) = resolved.api_key {
+        config.api_key = api_key;
+    }
+    if let Some(protocol) = resolved.protocol {
+        config.protocol = protocol;
+    }
+    true
+}
+
+fn apply_protocol_override(config: &mut Config, protocol: Option<&str>) {
+    if let Some(protocol) = protocol
+        .map(str::trim)
+        .filter(|protocol| !protocol.is_empty())
+    {
+        config.protocol = protocol.to_string();
+    }
 }
 
 struct ApprovalRequest {
@@ -532,6 +600,57 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_applies_saved_provider_settings_and_protocol_environment_override() {
+        let loaded: settings::Settings = serde_json::from_value(json!({
+            "model": "acme/agent-small",
+            "providers": {
+                "acme": {
+                    "base_url": "https://provider.example/v1",
+                    "api_key": "test-key",
+                    "protocol": "anthropic",
+                    "models": ["agent-small"]
+                }
+            },
+            "auto_approve": true,
+            "max_steps": 7,
+            "save_sessions": false,
+            "summarize": false,
+            "sandbox_commands": true,
+            "allow_commands": ["cargo test"],
+            "permissions": [{"action": "deny", "tool": "run_command"}]
+        }))
+        .unwrap();
+        let mut config = Config::default();
+
+        apply_saved_settings(&mut config, &loaded);
+        assert!(apply_saved_model(&mut config, &loaded, None));
+        assert_eq!(config.model, "agent-small");
+        assert_eq!(config.base_url, "https://provider.example/v1");
+        assert_eq!(config.api_key, "test-key");
+        assert_eq!(config.protocol, "anthropic");
+        assert!(config.auto_approve);
+        assert_eq!(config.max_steps, 7);
+        assert!(!config.persist_sessions);
+        assert!(!config.summarize);
+        assert!(config.sandbox_commands);
+        assert_eq!(config.allow_commands, vec!["cargo test"]);
+        assert_eq!(config.permissions.len(), 1);
+
+        apply_protocol_override(&mut config, Some("openai"));
+        assert_eq!(config.protocol, "openai");
+    }
+
+    #[test]
+    fn empty_saved_settings_leave_open_code_fallback_available() {
+        let loaded = settings::Settings::default();
+        let mut config = Config::default();
+        apply_saved_settings(&mut config, &loaded);
+        assert!(!apply_saved_model(&mut config, &loaded, None));
+        assert_eq!(config.model, "gpt-4o-mini");
+        assert_eq!(config.protocol, "openai");
+    }
 
     #[tokio::test]
     async fn daemon_approver_denies_by_default_and_can_resolve_once() {

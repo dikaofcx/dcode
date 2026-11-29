@@ -693,6 +693,7 @@ impl Agent {
     }
 
     async fn run_inner(&mut self, prompt: &str) -> Result<String> {
+        self.recent_calls.clear();
         let mut cancel_rx = self.cancel.subscribe();
         if *cancel_rx.borrow() {
             return self.cancelled(prompt).await;
@@ -3004,6 +3005,53 @@ mod tests {
             .count();
         assert_eq!(user_count, 3);
         assert_eq!(saved["prompt"], "third prompt");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn repeated_tool_calls_across_prompts_do_not_trigger_loop_guard() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_loop_runs_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("same.txt"), "readable").unwrap();
+        let read_file = || dcode_core::ToolCall {
+            id: "same-tool-call-id".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "same.txt"}).to_string(),
+        };
+        let scripted = [
+            (Some(read_file()), ""),
+            (None, "first done"),
+            (Some(read_file()), ""),
+            (None, "second done"),
+            (Some(read_file()), ""),
+            (None, "third done"),
+        ]
+        .into_iter()
+        .map(|(call, text)| dcode_core::StreamResult {
+            text: text.into(),
+            tool_calls: call.into_iter().collect(),
+            ..Default::default()
+        })
+        .collect();
+        let config = Config {
+            workspace: root.clone(),
+            ..Config::default()
+        };
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(scripted)),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        assert_eq!(agent.run("first prompt").await.unwrap(), "first done");
+        assert_eq!(agent.run("second prompt").await.unwrap(), "second done");
+        assert_eq!(agent.run("third prompt").await.unwrap(), "third done");
         std::fs::remove_dir_all(root).unwrap();
     }
 

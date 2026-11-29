@@ -14,6 +14,7 @@ import android.provider.Settings;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.animation.ObjectAnimator;
 import android.content.Intent;
 import android.graphics.Color;
@@ -32,6 +33,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.speech.SpeechRecognizer;
 import android.text.InputType;
@@ -153,8 +155,10 @@ public final class MainActivity extends Activity {
     private EditText promptInput;
     private TextView sendButton;
     private TextView voiceStateLabel;
+    private TextView voiceCallTimer;
     private TextView voiceMuteButton;
     private TextView voiceRetryButton;
+    private VoiceWaveformView voiceWaveform;
     private File workspace;
     private long sessionId;
     private String projectName = "On-device project";
@@ -180,8 +184,12 @@ public final class MainActivity extends Activity {
     private ObjectAnimator updateDotsAnimator;
     private final Handler updateProgressHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceRetryHandler = new Handler(Looper.getMainLooper());
+    private final Handler voiceTimerHandler = new Handler(Looper.getMainLooper());
     private Runnable updateProgressPoller;
     private Runnable voiceRetryRunnable;
+    private Runnable voiceTimerRunnable;
+    private Dialog attachmentSheet;
+    private long voiceCallStartedAtElapsedMs;
     private boolean updateOperationActive;
     private String currentPage = "chat";
     private String previousPage = "chat";
@@ -780,38 +788,69 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildVoicePage() {
         LinearLayout page = createPageShell("Voice call");
+        page.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                darkPalette
+                        ? new int[]{COLOR_BG, COLOR_SURFACE_2}
+                        : new int[]{Color.rgb(247, 248, 252), Color.rgb(234, 246, 235)}));
         LinearLayout content = pageContent;
         content.setGravity(Gravity.CENTER_HORIZONTAL);
-        content.setPadding(dp(screenMargin()), dp(UiTokens.SPACE_12),
-                dp(screenMargin()), dp(UiTokens.SPACE_20));
+        content.setPadding(dp(screenMargin()), dp(UiTokens.SPACE_4),
+                dp(screenMargin()), dp(UiTokens.SPACE_12));
 
-        TextView avatar = text("D", 48, COLOR_ACCENT, true);
+        if (voiceModeActive) {
+            voiceCallTimer = text(formatVoiceDuration(), 14, COLOR_MUTED, false);
+            voiceCallTimer.setGravity(Gravity.CENTER);
+            voiceCallTimer.setContentDescription("Voice call duration");
+            content.addView(voiceCallTimer, new LinearLayout.LayoutParams(-1, dp(28)));
+        }
+
+        TextView avatar = text("D", 38, COLOR_ACCENT, true);
         avatar.setGravity(Gravity.CENTER);
-        avatar.setBackground(round(COLOR_SURFACE_2, 64));
-        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(116), dp(116));
-        avatarParams.topMargin = dp(20);
-        avatarParams.bottomMargin = dp(16);
+        GradientDrawable avatarSurface = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{withAlpha(COLOR_ACCENT, darkPalette ? 48 : 58), COLOR_SURFACE});
+        avatarSurface.setShape(GradientDrawable.OVAL);
+        avatarSurface.setStroke(dp(1), withAlpha(COLOR_TEXT, darkPalette ? 36 : 48));
+        avatar.setBackground(avatarSurface);
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(88), dp(88));
+        avatarParams.topMargin = dp(voiceModeActive ? 4 : 8);
+        avatarParams.bottomMargin = dp(12);
+        avatar.setElevation(dp(4));
         content.addView(avatar, avatarParams);
 
-        TextView agent = text("Dcode", 22, COLOR_TEXT, true);
+        TextView agent = text("Dcode", 21, COLOR_TEXT, true);
         agent.setGravity(Gravity.CENTER);
         content.addView(agent, new LinearLayout.LayoutParams(-1, -2));
-        TextView subtitle = text("Voice conversation", 13, COLOR_MUTED, false);
+        TextView subtitle = text("Voice call · private, on-device speech", 13, COLOR_MUTED, false);
         subtitle.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-1, -2);
         subtitleParams.topMargin = dp(4);
         content.addView(subtitle, subtitleParams);
 
+        if (voiceModeActive) {
+            voiceWaveform = new VoiceWaveformView(this);
+            voiceWaveform.setContentDescription("Microphone audio level, active only while listening");
+            LinearLayout.LayoutParams waveformParams = new LinearLayout.LayoutParams(dp(144), dp(26));
+            waveformParams.topMargin = dp(8);
+            waveformParams.bottomMargin = dp(2);
+            content.addView(voiceWaveform, waveformParams);
+        }
+
         if (voiceOfflineUnavailable) {
             voiceStateLabel = text("Offline speech unavailable", 17, COLOR_TEXT, true);
             voiceStateLabel.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
-            stateParams.topMargin = dp(22);
+            stateParams.topMargin = dp(18);
             content.addView(voiceStateLabel, stateParams);
             voiceStatus = text("This device does not provide Android on-device speech recognition. No online speech service was used. You can continue by typing in chat.", 14, COLOR_MUTED, false);
             voiceStatus.setGravity(Gravity.CENTER);
-            voiceStatus.setPadding(dp(8), dp(10), dp(8), dp(16));
-            content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+            voiceStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
+            voiceStatus.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_LG));
+            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+            statusParams.topMargin = dp(12);
+            statusParams.bottomMargin = dp(14);
+            content.addView(voiceStatus, statusParams);
             addPageButton(content, "Return to text chat", () -> {
                 voiceOfflineUnavailable = false;
                 renderPage("chat");
@@ -822,14 +861,18 @@ public final class MainActivity extends Activity {
         voiceStateLabel = text(voiceModeActive ? "Connecting…" : "Call ended", 18, COLOR_ACCENT, true);
         voiceStateLabel.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
-        stateParams.topMargin = dp(22);
+        stateParams.topMargin = dp(18);
         content.addView(voiceStateLabel, stateParams);
         voiceStatus = text(voiceModeActive
                 ? "On-device speech only · microphone activates during listening turns."
                 : "The microphone is off. Start a new call from the chat composer.", 14, COLOR_MUTED, false);
         voiceStatus.setGravity(Gravity.CENTER);
-        voiceStatus.setPadding(dp(8), dp(10), dp(8), dp(16));
-        content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+        voiceStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
+        voiceStatus.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_LG));
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+        statusParams.topMargin = dp(12);
+        statusParams.bottomMargin = dp(16);
+        content.addView(voiceStatus, statusParams);
 
         if (!voiceModeActive) {
             addPageButton(content, "Return to text chat", () -> renderPage("chat"));
@@ -840,22 +883,38 @@ public final class MainActivity extends Activity {
         controls.setGravity(Gravity.CENTER);
         voiceMuteButton = actionButton(voiceMuted ? "Unmute mic" : "Mute mic", COLOR_SURFACE_2, COLOR_TEXT);
         voiceMuteButton.setContentDescription(voiceMuted ? "Unmute microphone" : "Mute microphone");
-        voiceMuteButton.setOnClickListener(v -> toggleVoiceMute());
+        voiceMuteButton.setMinHeight(dp(UiTokens.TOUCH_TARGET));
+        voiceMuteButton.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            toggleVoiceMute();
+        });
         LinearLayout.LayoutParams muteParams = new LinearLayout.LayoutParams(0, dp(54), 1);
         muteParams.rightMargin = dp(8);
         controls.addView(voiceMuteButton, muteParams);
         TextView end = actionButton("End call", Color.rgb(218, 77, 83), Color.WHITE);
         end.setContentDescription("End voice call and turn off the microphone");
         end.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             finishVoiceConversation();
             renderPage("chat");
         });
+        end.setMinHeight(dp(UiTokens.TOUCH_TARGET));
         controls.addView(end, new LinearLayout.LayoutParams(0, dp(54), 1));
-        content.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-1, -2);
+        controlsParams.topMargin = dp(4);
+        content.addView(controls, controlsParams);
 
         voiceRetryButton = addPageButton(content, "Listen again", this::retryVoiceListening);
         voiceRetryButton.setVisibility(View.GONE);
-        addPageNote(content, "Speech input and voice output use installed on-device Android services only. No cloud speech fallback is used. Only the recognized text is sent to your configured model endpoint.");
+        TextView privacyNote = text(
+                "Speech stays on this device. Only recognized text is sent to your configured model.",
+                12, COLOR_MUTED, false);
+        privacyNote.setGravity(Gravity.CENTER);
+        privacyNote.setPadding(dp(14), dp(12), dp(14), dp(12));
+        privacyNote.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_MD));
+        LinearLayout.LayoutParams privacyParams = new LinearLayout.LayoutParams(-1, -2);
+        privacyParams.topMargin = dp(10);
+        content.addView(privacyNote, privacyParams);
         return page;
     }
 
@@ -1022,6 +1081,42 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private final class VoiceWaveformView extends View {
+        private final Paint waveformPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float level;
+
+        VoiceWaveformView(Context context) {
+            super(context);
+            waveformPaint.setStyle(Paint.Style.FILL);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void setLevel(float nextLevel) {
+            level = Math.max(0f, Math.min(1f, nextLevel));
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            float barWidth = 3f * density;
+            float gap = 4f * density;
+            float[] profile = {0.30f, 0.48f, 0.68f, 0.86f, 1f, 0.86f, 0.68f, 0.48f, 0.30f};
+            float totalWidth = profile.length * barWidth + (profile.length - 1) * gap;
+            float left = (getWidth() - totalWidth) / 2f;
+            float centerY = getHeight() / 2f;
+            float maxHeight = getHeight() * 0.9f;
+            waveformPaint.setColor(withAlpha(COLOR_ACCENT, level > 0.02f ? 255 : 105));
+            for (int i = 0; i < profile.length; i++) {
+                float height = Math.max(2f * density, maxHeight * profile[i] * (0.12f + 0.88f * level));
+                float x = left + i * (barWidth + gap);
+                canvas.drawRoundRect(x, centerY - height / 2f, x + barWidth, centerY + height / 2f,
+                        barWidth / 2f, barWidth / 2f, waveformPaint);
+            }
+        }
+    }
+
     private static final class LineIconView extends View {
         private final String name;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1084,6 +1179,14 @@ public final class MainActivity extends Activity {
                     canvas.drawLine(8, 13, 12, 13, paint);
                     canvas.drawLine(12, 18, 20, 10, paint);
                     canvas.drawLine(18, 8, 21, 11, paint);
+                    break;
+                case "image":
+                    canvas.drawRoundRect(new RectF(3, 4, 21, 20), 3, 3, paint);
+                    canvas.drawCircle(15.5f, 9, 1.8f, paint);
+                    canvas.drawLine(5, 17, 10, 12, paint);
+                    canvas.drawLine(10, 12, 14, 16, paint);
+                    canvas.drawLine(14, 16, 17, 13, paint);
+                    canvas.drawLine(17, 13, 20, 16, paint);
                     break;
                 case "attach": {
                     Path clip = new Path();
@@ -1386,14 +1489,24 @@ public final class MainActivity extends Activity {
         voiceOfflineUnavailable = false;
         voiceModeActive = true;
         voiceMuted = false;
+        voiceCallStartedAtElapsedMs = SystemClock.elapsedRealtime();
         final long activeVoiceCall = ++voiceCallGeneration;
         voiceCurrentEvent = DcodeBridge.VOICE_EVENT_START;
         DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_START);
         navigateToPage("voice");
+        startVoiceTimer();
         localVoiceChat = new LocalVoiceChat(this, new LocalVoiceChat.Listener() {
             @Override public void onStatus(String message) {
                 runOnUiThread(() -> {
                     if (voiceCallGeneration == activeVoiceCall) handleLocalVoiceStatus(message);
+                });
+            }
+            @Override public void onAudioLevel(float rmsdB) {
+                runOnUiThread(() -> {
+                    if (voiceCallGeneration != activeVoiceCall || !voiceModeActive || voiceMuted) return;
+                    if (voiceWaveform != null && voiceCurrentEvent == DcodeBridge.VOICE_EVENT_LISTEN) {
+                        voiceWaveform.setLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 14f)));
+                    }
                 });
             }
             @Override public void onTranscript(String transcript) {
@@ -1482,10 +1595,32 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String formatVoiceDuration() {
+        long elapsedSeconds = Math.max(0, SystemClock.elapsedRealtime() - voiceCallStartedAtElapsedMs) / 1000;
+        long minutes = elapsedSeconds / 60;
+        long seconds = elapsedSeconds % 60;
+        return String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds);
+    }
+
+    private void startVoiceTimer() {
+        if (voiceTimerRunnable != null) voiceTimerHandler.removeCallbacks(voiceTimerRunnable);
+        voiceTimerRunnable = new Runnable() {
+            @Override public void run() {
+                if (!voiceModeActive) return;
+                if (voiceCallTimer != null) voiceCallTimer.setText(formatVoiceDuration());
+                voiceTimerHandler.postDelayed(this, 1000);
+            }
+        };
+        voiceTimerRunnable.run();
+    }
+
     private void setVoiceStage(int event, String title, String detail) {
         if (!voiceModeActive) return;
         voiceCurrentEvent = event;
         DcodeBridge.nativeVoiceCallTransition(event);
+        if (event != DcodeBridge.VOICE_EVENT_LISTEN && voiceWaveform != null) {
+            voiceWaveform.setLevel(0f);
+        }
         if (voiceStateLabel != null) voiceStateLabel.setText(title);
         if (voiceStatus != null) voiceStatus.setText(detail);
         if (voiceRetryButton != null) {
@@ -1528,6 +1663,7 @@ public final class MainActivity extends Activity {
         }
         if (voiceMuted) {
             cancelVoiceRetry();
+            if (voiceWaveform != null) voiceWaveform.setLevel(0f);
             DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_MUTE);
             if (localVoiceChat != null) {
                 localVoiceChat.stopListening();
@@ -1549,6 +1685,10 @@ public final class MainActivity extends Activity {
 
     private void finishVoiceConversation() {
         cancelVoiceRetry();
+        if (voiceTimerRunnable != null) {
+            voiceTimerHandler.removeCallbacks(voiceTimerRunnable);
+            voiceTimerRunnable = null;
+        }
         if (voiceModeActive) DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_END);
         voiceCallGeneration++;
         voiceModeActive = false;
@@ -1561,8 +1701,10 @@ public final class MainActivity extends Activity {
         }
         voiceStatus = null;
         voiceStateLabel = null;
+        voiceCallTimer = null;
         voiceMuteButton = null;
         voiceRetryButton = null;
+        voiceWaveform = null;
         voiceDialog = null;
     }
 
@@ -1765,22 +1907,22 @@ public final class MainActivity extends Activity {
             while (headingLevel < trimmed.length() && trimmed.charAt(headingLevel) == '#') headingLevel++;
             if (headingLevel > 0 && headingLevel <= 6 && headingLevel < trimmed.length() && trimmed.charAt(headingLevel) == ' ') {
                 flushMarkdownParagraph(container, paragraph, user);
-                addMarkdownText(container, trimmed.substring(headingLevel + 1), headingLevel <= 2 ? 17 : 15, COLOR_TEXT, true);
+                addMarkdownTextWithImages(container, trimmed.substring(headingLevel + 1), headingLevel <= 2 ? 17 : 15, COLOR_TEXT, true);
                 continue;
             }
             if (trimmed.startsWith(">")) {
                 flushMarkdownParagraph(container, paragraph, user);
-                addMarkdownText(container, "┃ " + trimmed.substring(1).trim(), 13, COLOR_MUTED, false);
+                addMarkdownTextWithImages(container, "┃ " + trimmed.substring(1).trim(), 13, COLOR_MUTED, false);
                 continue;
             }
             if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ")) {
                 flushMarkdownParagraph(container, paragraph, user);
-                addMarkdownText(container, "•  " + trimmed.substring(2), 14, COLOR_TEXT, false);
+                addMarkdownTextWithImages(container, "•  " + trimmed.substring(2), 14, COLOR_TEXT, false);
                 continue;
             }
             if (trimmed.matches("^\\d+\\.\\s+.*")) {
                 flushMarkdownParagraph(container, paragraph, user);
-                addMarkdownText(container, trimmed, 14, COLOR_TEXT, false);
+                addMarkdownTextWithImages(container, trimmed, 14, COLOR_TEXT, false);
                 continue;
             }
             if (paragraph.length() > 0) paragraph.append('\n');
@@ -1792,13 +1934,17 @@ public final class MainActivity extends Activity {
 
     private void flushMarkdownParagraph(LinearLayout container, StringBuilder paragraph, boolean user) {
         if (paragraph.length() == 0) return;
-        String value = paragraph.toString();
+        addMarkdownTextWithImages(container, paragraph.toString(), 14, COLOR_TEXT, false);
+        paragraph.setLength(0);
+    }
+
+    private void addMarkdownTextWithImages(LinearLayout container, String value, float size, int color, boolean bold) {
         Matcher images = Pattern.compile("!\\[([^\\]]*)\\]\\(([^\\s)]+)\\)").matcher(value);
         int cursor = 0;
         boolean foundImage = false;
         while (images.find()) {
             foundImage = true;
-            if (images.start() > cursor) addMarkdownText(container, value.substring(cursor, images.start()), 14, COLOR_TEXT, false);
+            if (images.start() > cursor) addMarkdownText(container, value.substring(cursor, images.start()), size, color, bold);
             String alt = images.group(1).trim();
             String source = images.group(2);
             if (source.startsWith("@attachments/")) {
@@ -1810,18 +1956,17 @@ public final class MainActivity extends Activity {
                 }
             } else if (isSafeExternalUrl(source)) {
                 String label = alt.isEmpty() ? "Open image" : alt;
-                addMarkdownText(container, "Image: [" + label + "](" + source + ")", 14, COLOR_TEXT, false);
+                addMarkdownText(container, "Image: [" + label + "](" + source + ")", size, color, bold);
             } else {
-                addMarkdownText(container, alt.isEmpty() ? "Unsupported image reference." : alt, 14, COLOR_MUTED, false);
+                addMarkdownText(container, alt.isEmpty() ? "Unsupported image reference." : alt, size, COLOR_MUTED, bold);
             }
             cursor = images.end();
         }
         if (!foundImage) {
-            addMarkdownText(container, value, 14, COLOR_TEXT, false);
+            addMarkdownText(container, value, size, color, bold);
         } else if (cursor < value.length()) {
-            addMarkdownText(container, value.substring(cursor), 14, COLOR_TEXT, false);
+            addMarkdownText(container, value.substring(cursor), size, color, bold);
         }
-        paragraph.setLength(0);
     }
 
     private void addMarkdownText(LinearLayout container, String value, float size, int color, boolean bold) {
@@ -2609,7 +2754,94 @@ public final class MainActivity extends Activity {
             toast("Wait for the current task to finish first.");
             return;
         }
-        navigateToPage("attachments");
+        if (attachmentSheet != null && attachmentSheet.isShowing()) return;
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        int surface = darkPalette ? COLOR_SURFACE : Color.WHITE;
+        GradientDrawable sheetBackground = round(surface, UiTokens.RADIUS_XL);
+        sheetBackground.setStroke(dp(1), withAlpha(COLOR_TEXT, darkPalette ? 30 : 38));
+        sheet.setBackground(sheetBackground);
+        sheet.setPadding(dp(20), dp(10), dp(20), dp(24));
+
+        View handle = new View(this);
+        handle.setBackground(round(withAlpha(COLOR_MUTED, darkPalette ? 150 : 110), UiTokens.RADIUS_CAPSULE));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(38), dp(4));
+        handleParams.gravity = Gravity.CENTER_HORIZONTAL;
+        handleParams.bottomMargin = dp(16);
+        sheet.addView(handle, handleParams);
+
+        TextView title = text("Add to prompt", 20, COLOR_TEXT, true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        sheet.addView(title, new LinearLayout.LayoutParams(-1, -2));
+        TextView note = text("Choose something Dcode can attach here.", 13, COLOR_MUTED, false);
+        LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(-1, -2);
+        noteParams.topMargin = dp(4);
+        noteParams.bottomMargin = dp(12);
+        sheet.addView(note, noteParams);
+
+        addAttachmentSheetAction(sheet, dialog, "image", "Photo or image",
+                "PNG, JPEG, GIF, or WebP · up to 4 MB", this::chooseImageAttachment);
+        addAttachmentSheetAction(sheet, dialog, "attach", "Text file",
+                "TXT, Markdown, CSV, JSON, YAML, XML, or log · up to 48 KB", this::chooseTextAttachment);
+
+        dialog.setContentView(sheet);
+        dialog.setCanceledOnTouchOutside(true);
+        dialog.setOnDismissListener(ignored -> {
+            if (attachmentSheet == dialog) attachmentSheet = null;
+        });
+        attachmentSheet = dialog;
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            android.view.WindowManager.LayoutParams params = window.getAttributes();
+            params.dimAmount = 0.26f;
+            window.setAttributes(params);
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+    }
+
+    private void addAttachmentSheetAction(LinearLayout sheet, Dialog dialog, String iconName,
+            String title, String detail, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(8), dp(4), dp(8));
+        row.setMinimumHeight(dp(72));
+        row.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 24), UiTokens.RADIUS_LG));
+        row.setFocusable(true);
+        row.setClickable(true);
+        row.setContentDescription(title + ". " + detail);
+
+        FrameLayout iconSurface = new FrameLayout(this);
+        iconSurface.setBackground(round(darkPalette ? COLOR_SURFACE_2 : Color.rgb(241, 242, 246),
+                UiTokens.RADIUS_CAPSULE));
+        LineIconView icon = new LineIconView(this, iconName);
+        icon.setTint(COLOR_TEXT);
+        iconSurface.addView(icon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        LinearLayout.LayoutParams iconParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+        iconParams.setMarginEnd(dp(16));
+        row.addView(iconSurface, iconParams);
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        TextView name = text(title, 16, COLOR_TEXT, true);
+        labels.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        TextView description = text(detail, 12, COLOR_MUTED, false);
+        description.setMaxLines(2);
+        labels.addView(description, new LinearLayout.LayoutParams(-1, -2));
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
+        row.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            dialog.dismiss();
+            action.run();
+        });
+        sheet.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void chooseImageAttachment() {

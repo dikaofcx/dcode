@@ -7,6 +7,8 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,6 +33,8 @@ pub struct Entry {
     pub existed: bool,
     #[serde(default)]
     pub blob: Option<String>,
+    #[serde(default)]
+    pub mode: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,10 +180,17 @@ impl Turn {
         let symlink = fs::symlink_metadata(&full)
             .map(|m| m.file_type().is_symlink())
             .unwrap_or(false);
+        #[cfg(unix)]
+        let mode = fs::metadata(&full)
+            .ok()
+            .map(|metadata| metadata.permissions().mode() & 0o777);
+        #[cfg(not(unix))]
+        let mode = None;
         let mut entry = Entry {
             path: reference.to_string(),
             existed,
             blob: None,
+            mode,
         };
         if oversize || symlink {
             self.manifest.complete = false;
@@ -271,6 +282,12 @@ fn checked(workspace: &Path, reference: &str) -> Result<PathBuf> {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     crate::atomic_write_file(path, bytes).with_context(|| format!("replace {}", path.display()))
+}
+
+#[cfg(unix)]
+fn write_atomic_with_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    crate::atomic_write_file_with_mode(path, bytes, mode)
+        .with_context(|| format!("replace {}", path.display()))
 }
 
 fn prune(workspace: &Path) {
@@ -436,6 +453,22 @@ pub fn restore(workspace: &Path, id: &str) -> Result<RestoreReport> {
     for (entry, (full, bytes)) in manifest.files.iter().zip(validated) {
         if entry.existed {
             let bytes = bytes.expect("prevalidated existing entry has data");
+            #[cfg(unix)]
+            {
+                // Older manifests lack mode metadata; preserve the current mode rather than
+                // silently replacing it with the temporary file's umask-derived mode.
+                let mode = entry.mode.or_else(|| {
+                    fs::metadata(&full)
+                        .ok()
+                        .map(|metadata| metadata.permissions().mode() & 0o777)
+                });
+                if let Some(mode) = mode {
+                    write_atomic_with_mode(&full, &bytes, mode)?;
+                } else {
+                    write_atomic(&full, &bytes)?;
+                }
+            }
+            #[cfg(not(unix))]
             write_atomic(&full, &bytes)?;
             report.restored += 1;
         } else {
@@ -488,6 +521,36 @@ mod tests {
         assert_eq!(undo.removed, 0);
         assert_eq!(fs::read(dir.join("old.txt")).unwrap(), b"after");
         assert_eq!(fs::read(dir.join("new.txt")).unwrap(), b"created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_recovers_file_mode_and_safety_rewind_recovers_current_mode() {
+        let dir = scratch();
+        let path = dir.join("script.sh");
+        fs::write(&path, b"before").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut turn = Turn::new(&dir, "change script");
+        turn.record("script.sh", Some(b"before"), true).unwrap();
+        let id = turn.id().to_string();
+        drop(turn);
+
+        fs::write(&path, b"after").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let report = restore(&dir, &id).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"before");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
+        restore(&dir, report.safety.as_deref().unwrap()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

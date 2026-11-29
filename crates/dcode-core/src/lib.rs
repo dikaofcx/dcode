@@ -153,6 +153,19 @@ pub fn acquire_file_lock(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Replace a file through a unique sibling temporary file.
 pub fn atomic_write_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    atomic_write_file_inner(path, contents, None)
+}
+
+#[cfg(unix)]
+pub(crate) fn atomic_write_file_with_mode(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+) -> std::io::Result<()> {
+    atomic_write_file_inner(path, contents, Some(mode))
+}
+
+fn atomic_write_file_inner(path: &Path, contents: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let name = path
@@ -174,6 +187,11 @@ pub fn atomic_write_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     };
     let result = (|| {
         file.write_all(contents)?;
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode & 0o777))?;
+        }
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary, path)

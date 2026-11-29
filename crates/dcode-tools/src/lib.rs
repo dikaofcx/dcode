@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
@@ -257,6 +258,13 @@ fn tail_text(text: &str, max_bytes: usize) -> String {
         start -= 1;
     }
     text[start..].to_string()
+}
+
+static BACKGROUND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn background_id_at(millis: u128) -> String {
+    let sequence = BACKGROUND_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("bg-{}-{millis}-{sequence}", std::process::id())
 }
 
 async fn output_with_timeout(
@@ -1376,14 +1384,11 @@ impl ToolRegistry {
                 let cmd = str_arg(args, "command")?;
                 let dir = self.workspace.join(".dcode").join("processes");
                 tokio::fs::create_dir_all(&dir).await?;
-                let id = format!(
-                    "bg-{}-{}",
-                    std::process::id(),
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                );
+                let millis = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis())
+                    .unwrap_or(0);
+                let id = background_id_at(millis);
                 let log = dir.join(format!("{id}.log"));
                 let file = std::fs::File::create(&log)?;
                 let err = file.try_clone()?;
@@ -3303,6 +3308,13 @@ mod tests {
         assert!(output.contains("hello"), "output: {output}");
         assert!(output.contains("exited"), "output: {output}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn background_ids_are_unique_within_the_same_millisecond() {
+        let first = background_id_at(1234);
+        let second = background_id_at(1234);
+        assert_ne!(first, second);
     }
 
     #[tokio::test]

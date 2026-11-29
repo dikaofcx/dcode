@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Fixed Android Markdown image rendering in headings, quotes, and list items so attached images are no longer lost in those contexts.
+- Fixed updater download retries using colliding temporary paths; each attempt now gets a unique temporary file.
+- Fixed the agent loop guard carrying tool-call history across separate prompts and falsely flagging a legitimate repeated call.
+- Fixed rewind restoring file contents without restoring the original permission mode; safety rewinds now retain the current mode too.
+- Fixed the daemon ignoring saved provider/protocol settings and protocol overrides while preserving the OpenCode fallback when settings are empty.
+- Fixed indexed snippet reads trusting tampered paths; indexed paths are checked to remain within the workspace.
+- Fixed background process IDs colliding when multiple processes start in the same millisecond.
+- Fixed TUI Markdown emphasis parsing consuming unmatched `**` as italic markers and dropping literal characters.
+- Fixed the doctor writable-workspace probe testing the wrong directory and risking deterministic probe-name collisions.
+- Fixed offline TTS selection continuing with a default voice after `setVoice` failed; Dcode now keeps the reply as text rather than falling back to an online voice.
+- Refined the Android voice-call screen with an elapsed timer, a microphone waveform driven by on-device RMS input, clearer status, accessible mute/end controls, and haptic feedback. The composer `+` now opens an in-place sheet for supported image and text-file attachments only; unsupported camera, plugin, and deep-reasoning actions are not shown.
+- Prepared the universal Android `0.4.0-beta.11` (version code 14) debug-signed review APK for four ABIs and updated its updater manifest and public download metadata. It retains beta.10's signing certificate; no Android device or emulator runtime test was performed.
+
 - Published the universal standalone Android beta APK as `0.4.0-beta.2` (version code 5), packaging `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. The build uses Android 17 API 37.0 with AGP 9.5.0/Gradle 9.6.0 while targeting API 36 to avoid requiring the not-yet-implemented Android 17 local-network permission flow. Provider protocol settings, image attachments and optional vision-model support, on-device speech recognition where available, and the updater's APK size/SHA-256 checks are included. Host-side Rust tests exercise loopback server health/auth/status; Android UI/JNI and public-tunnel runtime remain untested, and no Android device/emulator test was run. The debug signer differs from the previous `0.3.0` beta; see `android/README.md` for the required export/uninstall/install migration and data-loss warning.
 
 ## 0.3.0

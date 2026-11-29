@@ -110,34 +110,51 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
 fn inline(text: &str) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut buffer = String::new();
-    let mut style = Style::new();
+    let mut bold = false;
+    let mut italic = false;
+    let mut code = false;
     let bytes = text.as_bytes();
     let mut i = 0;
 
     while i < bytes.len() {
+        if code {
+            if bytes[i] == b'`' {
+                flush(&mut spans, &mut buffer, inline_style(bold, italic, true));
+                code = false;
+                i += 1;
+                continue;
+            }
+            let ch = text[i..].chars().next().unwrap();
+            buffer.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+
         if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'*') {
-            if let Some(_end) = text[i + 2..].find("**") {
-                flush(&mut spans, &mut buffer, style);
-                style = style.add_modifier(Modifier::BOLD);
+            if bold || text[i + 2..].contains("**") {
+                flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
+                bold = !bold;
                 i += 2;
                 continue;
             }
+            buffer.push_str("**");
+            i += 2;
+            continue;
         }
-        if bytes[i] == b'*' {
-            if let Some(_end) = text[i + 1..].find('*') {
-                flush(&mut spans, &mut buffer, style);
-                style = style.add_modifier(Modifier::ITALIC);
-                i += 1;
-                continue;
-            }
+        if bytes[i] == b'*'
+            && bytes.get(i + 1) != Some(&b'*')
+            && (italic || text[i + 1..].contains('*'))
+        {
+            flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
+            italic = !italic;
+            i += 1;
+            continue;
         }
-        if bytes[i] == b'`' {
-            if let Some(_end) = text[i + 1..].find('`') {
-                flush(&mut spans, &mut buffer, style);
-                style = Style::new().fg(Color::Yellow).bg(Color::Rgb(40, 38, 30));
-                i += 1;
-                continue;
-            }
+        if bytes[i] == b'`' && text[i + 1..].contains('`') {
+            flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
+            code = true;
+            i += 1;
+            continue;
         }
         if bytes[i] == b'[' {
             if let Some(close) = text[i + 1..].find("](") {
@@ -145,7 +162,7 @@ fn inline(text: &str) -> Vec<Span<'static>> {
                 let label_end = i + 1 + close;
                 let url_start = label_end + 2;
                 if let Some(end) = text[url_start..].find(')') {
-                    flush(&mut spans, &mut buffer, style);
+                    flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
                     spans.push(Span::styled(
                         text[label_start..label_end].to_string(),
                         Style::new().fg(Color::LightBlue).underlined(),
@@ -156,14 +173,8 @@ fn inline(text: &str) -> Vec<Span<'static>> {
             }
         }
         if bytes[i] == b'|' {
-            flush(&mut spans, &mut buffer, style);
+            flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
             spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
-            i += 1;
-            continue;
-        }
-        if matches!(bytes[i], b'*' | b'`') && style != Style::new() {
-            flush(&mut spans, &mut buffer, style);
-            style = Style::new();
             i += 1;
             continue;
         }
@@ -172,12 +183,58 @@ fn inline(text: &str) -> Vec<Span<'static>> {
         buffer.push(ch);
         i += ch.len_utf8();
     }
-    flush(&mut spans, &mut buffer, style);
+    flush(&mut spans, &mut buffer, inline_style(bold, italic, code));
     spans
+}
+
+fn inline_style(bold: bool, italic: bool, code: bool) -> Style {
+    let mut style = Style::new();
+    if code {
+        style = style.fg(Color::Yellow).bg(Color::Rgb(40, 38, 30));
+    }
+    if bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if italic {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    style
 }
 
 fn flush(spans: &mut Vec<Span<'static>>, buffer: &mut String, style: Style) {
     if !buffer.is_empty() {
         spans.push(Span::styled(std::mem::take(buffer), style));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inline;
+    use ratatui::prelude::Modifier;
+
+    fn text(spans: &[ratatui::text::Span<'static>]) -> String {
+        spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    }
+
+    #[test]
+    fn bold_and_italic_close_without_leaking_styles() {
+        let spans = inline("**bold** and *italic*");
+        assert_eq!(text(&spans), "bold and italic");
+        assert!(spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert!(!spans[0].style.add_modifier.contains(Modifier::ITALIC));
+        assert_eq!(spans[1].content, " and ");
+        assert!(!spans[1].style.add_modifier.contains(Modifier::BOLD));
+        assert!(!spans[1].style.add_modifier.contains(Modifier::ITALIC));
+        assert!(spans[2].style.add_modifier.contains(Modifier::ITALIC));
+        assert!(!spans[2].style.add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn unmatched_emphasis_markers_remain_visible() {
+        let spans = inline("**unclosed and *literal");
+        assert_eq!(text(&spans), "**unclosed and *literal");
     }
 }

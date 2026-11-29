@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json";
@@ -16,6 +17,22 @@ const EXPECTED_CHANNEL: &str = "beta";
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_APK_BYTES: u64 = 100 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temporary_apk_path(cache_dir: &Path, version_code: u32) -> PathBuf {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let attempt = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    cache_dir.join(format!(
+        "dcode-beta-{}-{}-{}-{}.apk.part",
+        version_code,
+        std::process::id(),
+        timestamp,
+        attempt
+    ))
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct UpdateManifest {
@@ -124,7 +141,7 @@ pub fn download_update(manifest: &UpdateManifest, cache_dir: &Path) -> Result<Pa
     manifest.validate()?;
     fs::create_dir_all(cache_dir).context("Could not create update cache directory")?;
     let final_path = cache_dir.join(format!("dcode-beta-{}.apk", manifest.version_code));
-    let part_path = cache_dir.join(format!("dcode-beta-{}.apk.part", manifest.version_code));
+    let part_path = temporary_apk_path(cache_dir, manifest.version_code);
     let result = (|| -> Result<()> {
         let client = Client::builder()
             .timeout(REQUEST_TIMEOUT)
@@ -268,5 +285,14 @@ mod tests {
         );
         let expected = digest.to_ascii_uppercase();
         assert!(digest.eq_ignore_ascii_case(&expected));
+    }
+
+    #[test]
+    fn temporary_download_paths_are_unique_for_same_version() {
+        let cache_dir = Path::new("/tmp/dcode-update-test");
+        let first = temporary_apk_path(cache_dir, 12);
+        let second = temporary_apk_path(cache_dir, 12);
+        assert_ne!(first, second);
+        assert_ne!(first, cache_dir.join("dcode-beta-12.apk.part"));
     }
 }

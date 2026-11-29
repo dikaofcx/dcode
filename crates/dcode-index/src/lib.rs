@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -94,6 +94,34 @@ fn mtime(meta: &std::fs::Metadata) -> u64 {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64)
         .unwrap_or(0)
+}
+
+fn safe_indexed_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    let relative_path = Path::new(relative);
+    if relative_path.as_os_str().is_empty()
+        || relative_path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    let canonical_root = root.canonicalize().ok()?;
+    let mut candidate = canonical_root.clone();
+    for component in relative_path.components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        candidate.push(name);
+        let metadata = std::fs::symlink_metadata(&candidate).ok()?;
+        if metadata.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let canonical_file = candidate.canonicalize().ok()?;
+    if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
+        return None;
+    }
+    Some(canonical_file)
 }
 
 fn terms(text: &str) -> BTreeMap<String, u32> {
@@ -286,11 +314,12 @@ impl WorkspaceIndex {
         if terms.is_empty() {
             return Vec::new();
         }
-        let mut hits: Vec<Hit> = self
+        let mut hits: Vec<(Hit, PathBuf)> = self
             .data
             .files
             .iter()
             .filter_map(|entry| {
+                let file = safe_indexed_file(&self.root, &entry.path)?;
                 let mut score = 0usize;
                 for term in &terms {
                     score += entry.terms.get(term).copied().unwrap_or(0) as usize;
@@ -304,17 +333,23 @@ impl WorkspaceIndex {
                         score += 2;
                     }
                 }
-                Some(Hit {
-                    score,
-                    path: entry.path.clone(),
-                    snippet: String::new(),
-                })
+                Some((
+                    Hit {
+                        score,
+                        path: entry.path.clone(),
+                        snippet: String::new(),
+                    },
+                    file,
+                ))
             })
             .collect();
-        hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+        hits.sort_by(|a, b| {
+            b.0.score
+                .cmp(&a.0.score)
+                .then_with(|| a.0.path.cmp(&b.0.path))
+        });
         hits.truncate(limit);
-        for hit in &mut hits {
-            let path = self.root.join(&hit.path);
+        for (hit, path) in &mut hits {
             if let Ok(text) = std::fs::read_to_string(path) {
                 hit.snippet = text
                     .lines()
@@ -330,7 +365,7 @@ impl WorkspaceIndex {
                     .collect();
             }
         }
-        hits
+        hits.into_iter().map(|(hit, _)| hit).collect()
     }
 }
 
@@ -373,6 +408,34 @@ mod tests {
         assert!(search_text(&root, "needle", 5)
             .unwrap()
             .contains("src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_ignores_tampered_index_paths_outside_workspace() {
+        let root = workspace("tampered_path");
+        let outside = root
+            .parent()
+            .unwrap()
+            .join(format!("dcode_index_secret_{}.txt", std::process::id()));
+        let secret = "uniqueexternalneedle";
+        std::fs::write(&outside, secret).unwrap();
+        let relative = format!("../{}", outside.file_name().unwrap().to_string_lossy());
+        let index = WorkspaceIndex {
+            root: root.clone(),
+            data: IndexFile {
+                version: VERSION,
+                files: vec![FileEntry {
+                    path: relative,
+                    size: secret.len() as u64,
+                    mtime: 0,
+                    terms: terms(secret),
+                }],
+            },
+        };
+
+        assert!(index.search(secret, 5).is_empty());
+        std::fs::remove_file(outside).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

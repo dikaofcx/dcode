@@ -4,6 +4,9 @@
 use dcode_telemetry::TelemetryReport;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize)]
 pub struct DoctorReport {
@@ -43,20 +46,32 @@ fn present(binary: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn workspace_probe_path(workspace: &Path, sequence: u64) -> PathBuf {
+    workspace.join(format!(".dcode-doctor-{}-{sequence}", std::process::id()))
+}
+
+fn workspace_is_writable(workspace: &Path) -> bool {
+    if !workspace.is_dir() {
+        return false;
+    }
+    let sequence = PROBE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let probe = workspace_probe_path(workspace, sequence);
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    else {
+        return false;
+    };
+    use std::io::Write;
+    let writable = file.write_all(b"ok").is_ok();
+    drop(file);
+    let _ = std::fs::remove_file(probe);
+    writable
+}
+
 pub fn check(workspace: &Path) -> DoctorReport {
-    let dcode_dir = workspace.join(".dcode");
-    let dir_existed = dcode_dir.exists();
-    let probe = dcode_dir.join(format!(".doctor-{}", std::process::id()));
-    let probe_created = !probe.exists()
-        && std::fs::create_dir_all(&dcode_dir).is_ok()
-        && std::fs::write(&probe, b"ok").is_ok();
-    let writable = probe_created;
-    if probe_created {
-        let _ = std::fs::remove_file(&probe);
-    }
-    if !dir_existed {
-        let _ = std::fs::remove_dir(&dcode_dir);
-    }
+    let writable = workspace_is_writable(workspace);
     let telemetry =
         dcode_telemetry::summarize(workspace).unwrap_or_else(|_| TelemetryReport::default());
     DoctorReport {
@@ -100,6 +115,15 @@ mod tests {
         assert!(report.writable);
         assert!(!workspace.join(".dcode").exists());
         std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn writable_probe_targets_workspace_root() {
+        let workspace = Path::new("sample-workspace");
+        let probe = workspace_probe_path(workspace, 1);
+        let dcode = workspace.join(".dcode");
+        assert_eq!(probe.parent(), Some(workspace));
+        assert_ne!(probe.parent(), Some(dcode.as_path()));
     }
 
     #[cfg(unix)]
