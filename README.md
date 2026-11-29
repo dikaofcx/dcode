@@ -52,7 +52,8 @@ not a dependency on or execution of OpenCode. Dcode's own configuration is
 
 ## Workspace
 
-Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client:
+Thirteen listed workspace member crates plus the root `dcode` package, two binaries
+(`dcode`, `dcode-daemon`), and a Python SDK client:
 
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
@@ -176,9 +177,10 @@ and `dcode-daemon.exe` for manual extraction and installation.
 - Rust stable (edition 2021) — only for building from source
 - Source installers exist for Linux, macOS, Windows and Termux; platform
   verification and limitations are described in [platform notes](docs/PLATFORMS.md)
-- Linux: `bwrap` sandbox (sandbox requests fail rather than silently running
-  unsandboxed when bubblewrap is unavailable) and headless Chrome paths
-- Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers
+- Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers.
+  Linux `bwrap` is required only when command sandboxing is requested; DCode
+  refuses those commands if the requested sandbox is unavailable. Chrome is
+  checked by `dcode doctor`, but browser execution is disabled.
 
 Run `dcode doctor` to see what is available.
 
@@ -397,7 +399,7 @@ Python client: [`sdk/python`](sdk/python/). Details: [`docs/DAEMON.md`](docs/DAE
 ```bash
 dcode update --check   # check GitHub releases, no download
 dcode update           # install latest release (SHA-256 verified)
-dcode update --force   # reinstall current release
+dcode update --force   # reinstall selected release, even if older
 dcode init             # create user dcode.json and scaffold project settings, memory, skills, AGENTS.md
 dcode completions bash # bash | zsh | fish | powershell
 ```
@@ -503,7 +505,7 @@ dcode bench --sessions 5 --runs 10
 python3 bench/compare.py
 ```
 
-Example development-machine result for cold `--version`:
+Example development-machine result for fresh-process `--version` (OS cache state not controlled):
 
 | Agent | Time | Peak RSS |
 |---|---:|---:|
@@ -511,22 +513,26 @@ Example development-machine result for cold `--version`:
 | Claude Code 2.1.318 | 62.9 ms | 20.1 MB |
 | Codex CLI 0.166.0 | 70.7 ms | 58.9 MB |
 
-Startup only. `bench/compare.py` can include any other agent with
-`DCODE_BENCH_EXTRA='name=command'`.
+Startup only, not agent quality. `bench/compare.py` requires POSIX Python and can
+include another executable on `PATH` with `DCODE_BENCH_EXTRA='name=command'`;
+arguments are split on whitespace, not parsed by a shell.
 
 ## Security
 
-- Credentials are never printed; config and environment secrets are redacted.
+- CLI config output redacts secret values. Avoid passing secrets in shell commands
+  or exposing provider responses, tool output, or process arguments.
 - File-tool paths reject `..` and symlink escapes; concurrent filesystem races
   remain a limitation. Shell commands require sandboxing for isolation.
-- Writes are atomic (temp file + rename).
+- `write_file` and `edit_file` replace one file via temp file + rename; append is
+  in-place, and multi-file edits are a best-effort transaction with rollback.
 - `--sandbox` opts `run_command` into Linux Bubblewrap: no network, workspace-only
   writes. If Bubblewrap is unavailable or the host is unsupported, the command
   is refused rather than run unsandboxed; commands are not sandboxed by default.
   `run_background` is also covered, but `check`, `run_tests`, hooks, MCP/LSP
   servers and other subprocesses are not covered by this option.
 - Permission rules are evaluated before approval.
-- `dcode-daemon` denies write/shell tools unless explicitly enabled.
+- `dcode-daemon` denies approval-required actions by default; interactive client
+  approval and automatic approval are separate opt-ins.
 
 See [SECURITY.md](SECURITY.md).
 
@@ -546,7 +552,8 @@ dcode / dcode-daemon / TUI
         ├── dcode-daemon     JSONL integration surface
         ├── dcode-telemetry  local-only session metrics
         ├── dcode-doctor     environment diagnostics
-        └── dcode-update     GitHub release self-update
+        ├── dcode-update     GitHub release self-update
+        └── dcode-index      incremental workspace term index
 ```
 
 More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) · [`docs/PLATFORMS.md`](docs/PLATFORMS.md) · [`docs/TOOLS.md`](docs/TOOLS.md) · [`docs/DAEMON.md`](docs/DAEMON.md) · [`docs/AUTOMATION.md`](docs/AUTOMATION.md) · [`docs/UPDATING.md`](docs/UPDATING.md) · [`docs/TELEMETRY.md`](docs/TELEMETRY.md) · [`docs/DOCTOR.md`](docs/DOCTOR.md) · [`changelog/CHANGELOG.md`](changelog/CHANGELOG.md) · [`docs/`](docs/)
