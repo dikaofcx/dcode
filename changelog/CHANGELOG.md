@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a standalone arm64 Android app preview that embeds `dcode-sdk` through JNI, uses an app-private ZIP-import/export workspace, stores the provider key with Android Keystore encryption, and asks for one-time approval for sensitive actions. A debug APK is committed on `beta` for review only, not as a production build or GitHub Release. It has not been physically device-tested; see `android/README.md` and `docs/PLATFORMS.md` for limitations.
+
 ## 0.3.0
 
 - Added an opt-in `vision_model` adapter that summarizes attached images for a non-vision primary model, uses a separately resolved provider/protocol, does not pass tools to the vision model, and requires an explicit endpoint and isolates credentials for a different provider.

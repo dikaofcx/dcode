@@ -11,5 +11,9 @@
 /.dcode/processes/
 /dist
 /_site
+/android/.gradle/
+/android/local.properties
+/android/build/
+/android/app/build/
 __pycache__/
 *.pyc

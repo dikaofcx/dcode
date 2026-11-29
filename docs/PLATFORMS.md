@@ -11,7 +11,8 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android/Termux | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android release asset; updater provides source-rebuild guidance |
+| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | Review-only debug APK is committed on `beta`; no production APK or GitHub Release asset |
+| Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` gives source-rebuild guidance |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
 workflow targets Linux, macOS and Windows x86_64/ARM64; check [GitHub
@@ -24,8 +25,32 @@ The GitHub-hosted runner labels in the workflow are documented by GitHub for
 public repositories: [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 and [runner selection](https://docs.github.com/actions/using-jobs/choosing-the-runner-for-a-job).
 The native ARM/macOS checks and Windows build are compile-oriented; they are
-not full runtime test suites. Treat a platform as verified only to the extent
-the corresponding workflow has passed and the table says it covers.
+not full runtime test suites. The Android job confirms cross-compilation and APK
+assembly only. Treat a platform as verified only to the extent the corresponding
+workflow has passed and the table says it covers.
+
+## Android APK preview
+
+The standalone app links the Rust `dcode-sdk` into an Android JNI library and
+targets API 36, requires Android 8.0 (API 26) or newer, and packages
+`arm64-v8a` only. Build steps and requirements are in
+[`android/README.md`](../android/README.md). The locally debug-signed APK is
+stored on the `beta` branch for review only; it is not production-signed or a
+GitHub Release asset. Its path and SHA-256 are listed in the Android guide.
+
+The app keeps its workspace in private app storage and supports project ZIP
+import/export; it does not directly access arbitrary folders selected through
+Android's Storage Access Framework. Preview settings support HTTPS
+OpenAI-compatible endpoints only. The app does not bundle Git, language servers, compilers, test
+runners, MCP servers, or a general Linux environment. Android's app sandbox is
+not Bubblewrap; shell/deletion actions still require explicit per-action
+approval, but that approval is not a substitute for OS-level command isolation.
+The app has not yet been exercised on a physical Android device, so an APK build
+does not establish complete runtime compatibility.
+
+The app preview is separate from Termux. The source installer below still builds
+the CLI inside Termux; it is not the APK build, and `dcode update` does not
+update the Android app.
 
 ## Source installers
 

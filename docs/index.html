@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dcode — a coding agent you can audit</title>
-<meta name="description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK and daemon. Runs on your machine; no account required.">
+<meta name="description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK, daemon, and an arm64 Android app preview. Review-only debug APK on beta; no production release.">
 <meta name="author" content="dikaofcx">
 <meta name="application-name" content="dcode">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0b0c0b" media="(prefers-color-scheme: dark)">
 <meta property="og:title" content="dcode — a coding agent you can audit">
-<meta property="og:description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK and daemon. Runs on your machine; no account required.">
+<meta property="og:description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK, daemon, and an arm64 Android app preview. Review-only debug APK on beta; no production release.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://dikaofcx.github.io/dcode/">
 <meta property="og:site_name" content="dcode">
@@ -23,7 +23,7 @@
 <meta property="og:image:alt" content="dcode: a local-first Rust coding agent you can audit, with its distinctive D mark.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="dcode — a coding agent you can audit">
-<meta name="twitter:description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK and daemon. Runs on your machine; no account required.">
+<meta name="twitter:description" content="dcode is a local-first coding agent in Rust: {{stats.tools}} tools, {{stats.providers}} provider protocols, MCP and LSP, TUI, SDK, daemon, and an arm64 Android app preview. Review-only debug APK on beta; no production release.">
 <meta name="twitter:image" content="https://dikaofcx.github.io/dcode/site-assets/social-card.png">
 <meta name="twitter:image:alt" content="dcode: a local-first Rust coding agent you can audit, with its distinctive D mark.">
 <link rel="canonical" href="https://dikaofcx.github.io/dcode/">
@@ -494,26 +494,26 @@
             <use href="#dmark-shape" x="7" y="7"/>
             <use href="#dmark-shape" x="4" y="4"/>
           </g>
-          <use href="#dmark-shape" fill="url(#dmark-dots)"/>
-        </svg>
-      </div>
-      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>main source v{{stats.version}} · Rust · local-first · MIT</p>
+            <use href="#dmark-shape" fill="url(#dmark-dots)"/>
+          </svg>
+        </div>
+      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>beta preview v{{stats.version}} · Rust · local-first · MIT</p>
       <h1 id="hero-title">A coding agent<br><span class="soft">you can audit.</span></h1>
-      <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} built-in tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an embeddable SDK and a headless daemon. dcode runs locally, but prompts and relevant context are sent to your configured LLM provider; this is separate from telemetry, which is local-only.</p>
+      <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} built-in tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an arm64 Android app preview, an embeddable SDK and a headless daemon. dcode runs locally, but prompts and relevant context are sent to your configured LLM provider; this is separate from telemetry, which is local-only.</p>
 
       <div class="install-bar">
         <code id="install-cmd"><span class="sign">$</span> curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh</code>
         <button class="copy" type="button" data-copy="#install-cmd">copy</button>
       </div>
-      <p class="setup-note windows-note" style="margin-top:.5rem">The latest release currently has a Linux x86_64 asset only. Windows and macOS release installers require matching future assets; Termux uses the source installer. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform notes</a>.</p>
+      <p class="setup-note windows-note" style="margin-top:.5rem">The latest release currently has a Linux x86_64 asset only. A debug-signed Android arm64 APK is stored on the <code>beta</code> branch for review only; it is not a production build or GitHub Release asset. Termux uses the separate CLI source installer. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/docs/PLATFORMS.md">platform notes</a> and <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/android/README.md">Android build guide</a>.</p>
 
       <div class="hero-actions">
         <a class="btn primary" href="https://github.com/dikaofcx/dcode/releases/latest">Download release <span class="arrow" aria-hidden="true">↓</span></a>
-        <a class="btn" href="https://github.com/dikaofcx/dcode">Read the source <span class="arrow" aria-hidden="true">↗</span></a>
+        <a class="btn" href="https://github.com/dikaofcx/dcode/tree/beta">Read the beta source <span class="arrow" aria-hidden="true">↗</span></a>
         <a class="btn" href="#how">How it works</a>
         <button class="btn share" id="share-page" type="button">Share this page</button>
       </div>
-      <p class="setup-note">The latest published download may be older than the source on <code>main</code>. Provider settings live in <code>~/.config/dcode/dcode.json</code> by default; <code>DCODE_HOME</code> or <code>XDG_CONFIG_HOME</code> can change the directory. <a href="https://github.com/dikaofcx/dcode/blob/main/docs/CONFIGURATION.md">See config paths and examples</a>.</p>
+      <p class="setup-note">The latest published download may not include the Android beta preview. Provider settings live in <code>~/.config/dcode/dcode.json</code> by default; <code>DCODE_HOME</code> or <code>XDG_CONFIG_HOME</code> can change the directory. <a href="https://github.com/dikaofcx/dcode/blob/beta/docs/CONFIGURATION.md">See config paths and examples</a>.</p>
 
       <ul class="chips" aria-label="Project facts">
         <li class="chip live">Linux x86_64</li>
@@ -756,7 +756,7 @@
         <p class="index">07 / install</p>
         <div>
           <h2 id="install-title">Build it once. Then update it.</h2>
-          <p class="section-sub">Build native binaries from source. Release assets vary by version; check GitHub Releases for available targets. Newer platform runtime and update paths are not verified end-to-end.</p>
+          <p class="section-sub">Build native binaries from source. An arm64 Android app preview can also be assembled locally; it is not a published APK release and is not yet device-tested.</p>
         </div>
       </div>
 
@@ -776,8 +776,14 @@ dcode doctor
 dcode "summarize this repository"
 dcode update --check</pre>
           </div>
+          <div class="cmd-block">
+            <div class="cmd-head"><span>Android arm64 preview</span><button class="copy" type="button" data-copy="#android-build-cmd">copy</button></div>
+            <pre id="android-build-cmd">cd android
+./gradlew assembleDebug</pre>
+            <p class="setup-note">Requires Android SDK/NDK and Rust; output is a locally debug-signed APK. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/android/README.md">build guide</a>.</p>
+          </div>
         </div>
-        <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
+        <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. The Android app uses private workspace storage with ZIP import/export and is arm64-only. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
 
         <div class="install-links reveal">
           <a href="https://github.com/dikaofcx/dcode/releases/latest">Published releases</a>
