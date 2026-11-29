@@ -12,6 +12,7 @@
 - Limited Termux source builds to two Cargo jobs by default to reduce peak memory use; `DCODE_BUILD_JOBS` accepts an override from 1 to 64. Installer tests are mocked and do not verify a real Android device build.
 - Improved `dcode update` on Android/Termux to explain the source rebuild path before making a release request; GitHub HTTP errors now report available response and rate-limit details without assuming why a request failed. Android release binaries are not available.
 - Made Unix release checksum generation compatible with macOS, and limited release notes to the exact version's approved changelog section; the six-target release workflow remains unverified end-to-end.
+- Added a versioned `examples/dcode.json` starter config used by `dcode init`, with clearer README guidance for config path overrides, project settings, and environment-based API keys.
 
 ## 0.2.18
 
