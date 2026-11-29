@@ -1,0 +1,21 @@
+[package]
+name = "dcode-android-bridge"
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "dcode_android"
+crate-type = ["cdylib"]
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+anyhow = "1"
+dcode-core = { path = "../../crates/dcode-core" }
+dcode-sdk = { path = "../../crates/dcode-sdk" }
+jni = "0.21.1"
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "process", "time", "fs", "io-util"] }

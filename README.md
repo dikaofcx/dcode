@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
+TUI · Android arm64 app preview · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -144,6 +144,17 @@ two Cargo build jobs. Override this with `DCODE_BUILD_JOBS=1` (or another intege
 from 1 to 64) before running the installer. This setting is only applied on
 Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
 a mock build and do not establish that a real-device Termux build succeeds.
+
+### Android app (arm64 preview)
+
+A standalone arm64 APK can be built from `android/`; it is a separate app from
+the Termux CLI and is not a published release download. It uses an app-private
+workspace with ZIP import/export, supports HTTPS OpenAI-compatible endpoints in
+this preview, and does not bundle Git, language servers, compilers, MCP servers or
+other developer tools. The API key is encrypted with Android Keystore. To build
+the locally debug-signed APK, follow [`android/README.md`](android/README.md);
+the output is `android/app/build/outputs/apk/debug/app-debug.apk`. The app has
+not yet been tested on a physical Android device.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 
