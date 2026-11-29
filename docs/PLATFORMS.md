@@ -51,4 +51,8 @@ The source installer compares `rustc`'s version with the installed
 stops without changing packages and suggests reviewing pending updates. The
 non-destructive package-manager repair path is `pkg upgrade`, which updates all
 installed Termux packages; check `pkg list-upgradable` first. This preflight
-does not claim that a real Termux build has passed.
+does not claim that a real Termux build has passed. To reduce peak memory use,
+the installer limits Termux builds to two Cargo jobs by default; set
+`DCODE_BUILD_JOBS` to an integer from 1 to 64 to override it. This limit does not
+change Linux or macOS builds. CI uses mocked installer tests, so a successful
+test is not evidence of a successful build on a physical Android device.
