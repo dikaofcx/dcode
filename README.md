@@ -278,6 +278,10 @@ Standalone `models.json` discovery is not supported.
 - **Agent (4):** `delegate`, `parallel`, `todo`, `remember`
 - **Skills (2):** `list_skills`, `read_skill`
 
+For focused inspection, `read_file` can return numbered line ranges, and
+`git_diff` can show a bounded unified diff for staged or unstaged changes
+instead of its default summary. See [tool options](docs/TOOLS.md).
+
 File-tool paths reject traversal and symlink escapes, but path-based checks are
 not a defense against all concurrent filesystem races. Shell commands are not
 confined by those file-tool checks and are unsandboxed unless requested.
