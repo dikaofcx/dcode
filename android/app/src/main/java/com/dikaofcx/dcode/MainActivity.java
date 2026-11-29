@@ -15,7 +15,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import android.app.AlertDialog;
 import android.app.Dialog;
-import android.animation.ObjectAnimator;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Bitmap;
@@ -23,7 +22,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -159,6 +160,8 @@ public final class MainActivity extends Activity {
     private TextView voiceMuteButton;
     private TextView voiceRetryButton;
     private VoiceWaveformView voiceWaveform;
+    private AnimatedOrbView voiceOrb;
+    private View thinkingIndicator;
     private File workspace;
     private long sessionId;
     private String projectName = "On-device project";
@@ -173,15 +176,15 @@ public final class MainActivity extends Activity {
     private int pendingProjectTreeFlags;
     private Uri pendingProjectZip;
     private String projectRestoreMessage = "";
+    private String projectSyncIssue = "";
     private TextView projectPageStatus;
     private TextView serverResult;
     private EditText serverPasswordInput;
     private EditText serverPortInput;
     private AlertDialog updateProgressDialog;
     private TextView updateProgressSubtitle;
-    private TextView updateProgressDots;
+    private AnimatedDotsView updateProgressDots;
     private ProgressBar updateProgressBar;
-    private ObjectAnimator updateDotsAnimator;
     private final Handler updateProgressHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceRetryHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceTimerHandler = new Handler(Looper.getMainLooper());
@@ -255,6 +258,7 @@ public final class MainActivity extends Activity {
         restoreProjectTree();
         buildUi();
         createSession();
+        syncPendingProjectChangesOnLaunch();
         if (Build.VERSION.SDK_INT >= 33) {
             android.window.OnBackInvokedCallback callback = this::handleSystemBack;
             backCallback = callback;
@@ -328,6 +332,30 @@ public final class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return "selected folder";
+    }
+
+    private void syncPendingProjectChangesOnLaunch() {
+        Uri selectedTree = projectTree;
+        if (selectedTree == null) return;
+        projectOperation = true;
+        promptInput.setEnabled(false);
+        sendButton.setEnabled(false);
+        status.setText("CHECKING SELECTED PROJECT…");
+        worker.execute(() -> {
+            ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                projectSyncIssue = result.success ? "" : projectSyncWarning(selectedTree, result);
+                projectOperation = false;
+                promptInput.setEnabled(true);
+                sendButton.setEnabled(true);
+                status.setText(readyStatusText());
+                if (projectPageStatus != null && "project".equals(currentPage)) {
+                    projectPageStatus.setText(projectPageStatusText());
+                }
+                if (!result.success) toast(projectSyncNotice(selectedTree, result));
+            });
+        });
     }
 
     private void buildUi() {
@@ -514,6 +542,17 @@ public final class MainActivity extends Activity {
     private LinearLayout buildEmptyState() {
         LinearLayout suggestions = new LinearLayout(this);
         suggestions.setOrientation(LinearLayout.VERTICAL);
+        AnimatedOrbView orb = new AnimatedOrbView(this);
+        orb.setState(DcodeBridge.VOICE_EVENT_READY, 0f);
+        LinearLayout.LayoutParams orbParams = new LinearLayout.LayoutParams(dp(104), dp(104));
+        orbParams.gravity = Gravity.CENTER_HORIZONTAL;
+        orbParams.topMargin = dp(26);
+        orbParams.bottomMargin = dp(10);
+        suggestions.addView(orb, orbParams);
+        TextView greeting = text("Hey! What can I help you with today?", 21, COLOR_TEXT, true);
+        greeting.setGravity(Gravity.CENTER);
+        greeting.setPadding(dp(8), 0, dp(8), dp(14));
+        suggestions.addView(greeting, new LinearLayout.LayoutParams(-1, -2));
         TextView heading = text("Start with", 13, COLOR_MUTED, true);
         heading.setPadding(dp(4), 0, 0, dp(8));
         suggestions.addView(heading, new LinearLayout.LayoutParams(-1, -2));
@@ -646,6 +685,7 @@ public final class MainActivity extends Activity {
         }
         pageHost.removeAllViews();
         pageHost.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        animateUnscaledTransition(screen, 420, 0f, dp(14), 0.985f);
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         pageHost.addView(bottomNavigation, dockParams);
         currentPage = page;
@@ -716,16 +756,16 @@ public final class MainActivity extends Activity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         content.addView(name, new LinearLayout.LayoutParams(-1, -2));
         boolean linked = projectTree != null;
-        String rootDescription = "Rust engine working directory:\n" + workspace.getAbsolutePath()
+        String rootDescription = "Rust engine working directory (app-private edit copy):\n" + workspace.getAbsolutePath()
                 + (linked
-                ? "\n\nActive folder: " + folderDisplayName(projectTree) + ". Its contents are imported here; Rust edits this private working copy. `pwd` is expected to show this app-private path. Tap Sync to write changed/new files back through Android's document provider."
-                : "\n\nThe engine edits this app-private working copy. Choose a folder, then tap Import & use this folder to copy its contents here. Rust's `pwd` will still show this private path; explicit sync writes changed/new files back through Android's document provider.");
+                ? "\n\nSelected output folder: " + folderDisplayName(projectTree) + ". Android's document provider does not expose a normal filesystem path to Rust, so Dcode edits this private copy and automatically copies changed/new files to the selected folder after each completed reply and when the app opens. If the selected folder changed outside Dcode, syncing pauses before writing; existing files are never deleted."
+                : "\n\nNo external output folder is selected, so changes stay only in this app-private workspace. Choose a folder and import it to make that folder the auto-sync destination.");
         addPageNote(content, rootDescription);
         if (!projectRestoreMessage.isEmpty()) addPageNote(content, projectRestoreMessage);
-        projectPageStatus = text(pendingProjectTree != null || pendingProjectZip != null
-                ? "Folder selected, not active yet. Tap “Import & use this folder” below to make its contents the active project."
-                : linked ? "Active project: " + folderDisplayName(projectTree) + " · imported local copy."
-                : "No external folder connected · this app workspace is active.",
+        if (!projectSyncIssue.isEmpty()) {
+            addPageNote(content, projectSyncIssue + " Dcode keeps the edit copy locally; export it before re-importing or reconciling files.");
+        }
+        projectPageStatus = text(projectPageStatusText(),
                 12, COLOR_ACCENT, true);
         projectPageStatus.setPadding(dp(2), dp(6), dp(2), dp(12));
         content.addView(projectPageStatus, new LinearLayout.LayoutParams(-1, -2));
@@ -753,13 +793,15 @@ public final class MainActivity extends Activity {
 
         addPageButton(content, "Choose or change folder…", this::chooseProjectTree);
         addPageButton(content, "Import project ZIP…", this::chooseProjectZip);
-        TextView sync = addPageButton(content, linked ? "Sync changes to connected folder" : "Sync to folder (choose a folder first)", linked ? this::syncBack : null);
+        TextView sync = addPageButton(content, linked ? "Sync now to selected folder" : "Sync to folder (choose a folder first)", linked ? this::syncBack : null);
         if (!linked) {
             sync.setEnabled(false);
             sync.setAlpha(0.55f);
         }
         addPageButton(content, "Export project ZIP…", this::chooseExportLocation);
-        addPageNote(content, "Sync is explicit: it checks for outside edits and stops on conflicts. It copies changed or new files and does not delete files from the selected folder.");
+        addPageNote(content, linked
+                ? "Auto-sync runs after each completed reply and when the app opens. It checks the selected folder for outside edits before writing; on conflict, Dcode pauses rather than overwrite external changes. It copies changed/new files and never deletes files there. “Sync now” retries after temporary provider errors. For conflicts, export the private edit copy before re-importing or reconciling files."
+                : "Without a selected folder, generated files stay only in the app-private workspace. Choose and import a folder to enable auto-sync.");
         return page;
     }
 
@@ -805,18 +847,14 @@ public final class MainActivity extends Activity {
             content.addView(voiceCallTimer, new LinearLayout.LayoutParams(-1, dp(28)));
         }
 
-        TextView avatar = text("D", 38, COLOR_ACCENT, true);
-        avatar.setGravity(Gravity.CENTER);
-        GradientDrawable avatarSurface = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{withAlpha(COLOR_ACCENT, darkPalette ? 48 : 58), COLOR_SURFACE});
-        avatarSurface.setShape(GradientDrawable.OVAL);
-        avatarSurface.setStroke(dp(1), withAlpha(COLOR_TEXT, darkPalette ? 36 : 48));
-        avatar.setBackground(avatarSurface);
-        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(88), dp(88));
+        AnimatedOrbView avatar = new AnimatedOrbView(this);
+        avatar.setContentDescription("Dcode voice assistant status orb");
+        avatar.setState(voiceMuted ? DcodeBridge.VOICE_EVENT_MUTE : voiceCurrentEvent, 0f);
+        voiceOrb = avatar;
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(116), dp(116));
+        avatarParams.gravity = Gravity.CENTER_HORIZONTAL;
         avatarParams.topMargin = dp(voiceModeActive ? 4 : 8);
         avatarParams.bottomMargin = dp(12);
-        avatar.setElevation(dp(4));
         content.addView(avatar, avatarParams);
 
         TextView agent = text("Dcode", 21, COLOR_TEXT, true);
@@ -1413,14 +1451,14 @@ public final class MainActivity extends Activity {
         }
         promptInput.setText("");
         appendMessage("YOU", prompt, true);
+        showThinkingIndicator();
         busy = true;
         promptInput.setEnabled(false);
-        sendButton.setText("…");
         sendButton.setContentDescription("Waiting for response");
         sendButton.setAlpha(0.65f);
-        status.setText("THINKING…");
         long activeSession = sessionId;
         long submittedVoiceCall = voiceCallGeneration;
+        Uri selectedProjectTree = projectTree;
         worker.execute(() -> {
             String response;
             try {
@@ -1431,12 +1469,28 @@ public final class MainActivity extends Activity {
             } catch (Throwable error) {
                 response = "Dcode error: " + error.getMessage();
             }
+            ProjectWorkspaceManager.OperationResult syncResult = null;
+            if (selectedProjectTree != null) {
+                runOnUiThread(() -> {
+                    if (!isFinishing()) status.setText("SAVING TO SELECTED PROJECT…");
+                });
+                syncResult = workspaceManager.syncBack(selectedProjectTree, workspace, null);
+            }
+            ProjectWorkspaceManager.OperationResult finalSyncResult = syncResult;
             String finalResponse = response;
             runOnUiThread(() -> {
                 if (isFinishing()) {
                     return;
                 }
+                removeThinkingIndicator();
                 appendMessage("DCODE", finalResponse, false);
+                if (finalSyncResult != null) {
+                    projectSyncIssue = finalSyncResult.success ? "" : projectSyncWarning(selectedProjectTree, finalSyncResult);
+                    if (!finalSyncResult.success) appendMessage("SAVE STATUS", projectSyncNotice(selectedProjectTree, finalSyncResult), false);
+                    if (projectPageStatus != null && "project".equals(currentPage)) {
+                        projectPageStatus.setText(projectPageStatusText());
+                    }
+                }
                 busy = false;
                 promptInput.setEnabled(true);
                 sendButton.setText("↑");
@@ -1505,7 +1559,9 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (voiceCallGeneration != activeVoiceCall || !voiceModeActive || voiceMuted) return;
                     if (voiceWaveform != null && voiceCurrentEvent == DcodeBridge.VOICE_EVENT_LISTEN) {
-                        voiceWaveform.setLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 14f)));
+                        float level = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 14f));
+                        voiceWaveform.setLevel(level);
+                        if (voiceOrb != null) voiceOrb.setAudioLevel(level);
                     }
                 });
             }
@@ -1621,6 +1677,7 @@ public final class MainActivity extends Activity {
         if (event != DcodeBridge.VOICE_EVENT_LISTEN && voiceWaveform != null) {
             voiceWaveform.setLevel(0f);
         }
+        if (voiceOrb != null) voiceOrb.setState(event, 0f);
         if (voiceStateLabel != null) voiceStateLabel.setText(title);
         if (voiceStatus != null) voiceStatus.setText(detail);
         if (voiceRetryButton != null) {
@@ -1664,6 +1721,7 @@ public final class MainActivity extends Activity {
         if (voiceMuted) {
             cancelVoiceRetry();
             if (voiceWaveform != null) voiceWaveform.setLevel(0f);
+            if (voiceOrb != null) voiceOrb.setState(DcodeBridge.VOICE_EVENT_MUTE, 0f);
             DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_MUTE);
             if (localVoiceChat != null) {
                 localVoiceChat.stopListening();
@@ -1705,6 +1763,7 @@ public final class MainActivity extends Activity {
         voiceMuteButton = null;
         voiceRetryButton = null;
         voiceWaveform = null;
+        voiceOrb = null;
         voiceDialog = null;
     }
 
@@ -1720,6 +1779,247 @@ public final class MainActivity extends Activity {
                 toast("Microphone permission was not granted. Dcode did not start listening.");
             }
         }
+    }
+
+    private void showThinkingIndicator() {
+        if (messages == null || thinkingIndicator != null) return;
+        if (emptyState != null && emptyState.getParent() == messages) messages.removeView(emptyState);
+        messages.setGravity(Gravity.TOP);
+        LinearLayout entry = new LinearLayout(this);
+        entry.setOrientation(LinearLayout.VERTICAL);
+        entry.setContentDescription("Dcode is preparing a response");
+        entry.setFocusable(true);
+        entry.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        TextView label = text("DCODE", 10, COLOR_MUTED, true);
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        entry.addView(label, new LinearLayout.LayoutParams(-1, dp(28)));
+        LinearLayout bubble = new LinearLayout(this);
+        bubble.setOrientation(LinearLayout.HORIZONTAL);
+        bubble.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
+        bubble.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_MD));
+        AnimatedOrbView orb = new AnimatedOrbView(this);
+        orb.setState(DcodeBridge.VOICE_EVENT_THINK, 0f);
+        bubble.addView(orb, new LinearLayout.LayoutParams(dp(54), dp(54)));
+        TextView working = text("Working on your reply…", 14, COLOR_TEXT, false);
+        working.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams workingParams = new LinearLayout.LayoutParams(-2, -2);
+        workingParams.leftMargin = dp(10);
+        bubble.addView(working, workingParams);
+        entry.addView(bubble, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(10);
+        messages.addView(entry, params);
+        thinkingIndicator = entry;
+        animateUnscaledTransition(entry, 300, 0f, dp(10), 0.98f);
+        scrollChatToBottom();
+    }
+
+    private void removeThinkingIndicator() {
+        if (thinkingIndicator == null) return;
+        View indicator = thinkingIndicator;
+        thinkingIndicator = null;
+        if (messages != null && indicator.getParent() == messages) messages.removeView(indicator);
+    }
+
+    private final class AnimatedDotsView extends View {
+        private final Paint dotsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        AnimatedDotsView(Context context) {
+            super(context);
+            dotsPaint.setColor(COLOR_ACCENT);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            float spacing = 14f * density;
+            float baseRadius = 3f * density;
+            float firstX = (getWidth() - spacing * 2f) / 2f;
+            float centerY = getHeight() / 2f;
+            float cycle = (SystemClock.uptimeMillis() % 1050L) / 1050f;
+            for (int i = 0; i < 3; i++) {
+                float pulse = (float) ((Math.sin((cycle * Math.PI * 2d) - i * 1.45d) + 1d) / 2d);
+                dotsPaint.setAlpha((int) (100 + 155 * pulse));
+                float radius = baseRadius * (0.78f + 0.42f * pulse);
+                canvas.drawCircle(firstX + i * spacing, centerY, radius, dotsPaint);
+            }
+            if (isAttachedToWindow()) postInvalidateOnAnimation();
+        }
+    }
+
+    private final class AnimatedOrbView extends View {
+        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint corePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint particlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint letterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int state = DcodeBridge.VOICE_EVENT_READY;
+        private int orbColor = COLOR_ACCENT;
+        private float audioLevel;
+        private RadialGradient glowGradient;
+        private RadialGradient coreGradient;
+
+        AnimatedOrbView(Context context) {
+            super(context);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeCap(Paint.Cap.ROUND);
+            letterPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            letterPaint.setTextAlign(Paint.Align.CENTER);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void setState(int nextState, float level) {
+            state = nextState;
+            audioLevel = Math.max(0f, Math.min(1f, level));
+            if (state == DcodeBridge.VOICE_EVENT_LISTEN) orbColor = Color.rgb(89, 220, 225);
+            else if (state == DcodeBridge.VOICE_EVENT_THINK) orbColor = Color.rgb(174, 137, 255);
+            else if (state == DcodeBridge.VOICE_EVENT_SPEAK) orbColor = Color.rgb(182, 243, 106);
+            else orbColor = COLOR_ACCENT;
+            updateGradients();
+            invalidate();
+        }
+
+        void setAudioLevel(float level) {
+            audioLevel = Math.max(0f, Math.min(1f, level));
+            invalidate();
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            super.onSizeChanged(width, height, oldWidth, oldHeight);
+            updateGradients();
+        }
+
+        private void updateGradients() {
+            float radius = Math.min(getWidth(), getHeight()) * 0.34f;
+            if (radius <= 0f) return;
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            glowGradient = new RadialGradient(cx, cy, radius * 1.9f,
+                    new int[]{withAlpha(orbColor, 110), withAlpha(orbColor, 34), Color.TRANSPARENT},
+                    new float[]{0f, 0.56f, 1f}, Shader.TileMode.CLAMP);
+            coreGradient = new RadialGradient(cx - radius * 0.24f, cy - radius * 0.30f, radius * 1.45f,
+                    new int[]{Color.rgb(248, 255, 235), orbColor, Color.rgb(43, 52, 69)},
+                    new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP);
+            glowPaint.setShader(glowGradient);
+            corePaint.setShader(coreGradient);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (glowGradient == null || coreGradient == null) updateGradients();
+            float density = getResources().getDisplayMetrics().density;
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            float radius = Math.min(getWidth(), getHeight()) * 0.28f;
+            float time = SystemClock.uptimeMillis() / 1000f;
+            float pulse = (float) ((Math.sin(time * (state == DcodeBridge.VOICE_EVENT_THINK ? 5.6 : 2.2)) + 1d) / 2d);
+            float scale = 1f + (state == DcodeBridge.VOICE_EVENT_LISTEN ? audioLevel * 0.12f : pulse * 0.055f);
+            float alpha = state == DcodeBridge.VOICE_EVENT_MUTE ? 0.42f : 1f;
+
+            canvas.save();
+            canvas.translate(cx, cy);
+            canvas.scale(scale, scale);
+            canvas.translate(-cx, -cy);
+            glowPaint.setAlpha((int) (255 * alpha));
+            canvas.drawCircle(cx, cy, radius * 1.85f, glowPaint);
+            corePaint.setAlpha((int) (255 * alpha));
+            canvas.drawCircle(cx, cy, radius, corePaint);
+
+            ringPaint.setStrokeWidth(1.5f * density);
+            ringPaint.setColor(withAlpha(orbColor, (int) (150 * alpha)));
+            canvas.save();
+            canvas.rotate(time * 42f, cx, cy);
+            canvas.drawArc(cx - radius * 1.24f, cy - radius * 1.24f,
+                    cx + radius * 1.24f, cy + radius * 1.24f, 205f, 110f, false, ringPaint);
+            canvas.restore();
+
+            for (int i = 0; i < 4; i++) {
+                double angle = time * (state == DcodeBridge.VOICE_EVENT_THINK ? 1.8 : 0.8) + i * Math.PI / 2d;
+                float orbit = radius * (1.38f + 0.06f * (float) Math.sin(time * 1.9f + i));
+                particlePaint.setColor(i % 2 == 0 ? withAlpha(orbColor, (int) (230 * alpha))
+                        : withAlpha(Color.rgb(108, 196, 255), (int) (200 * alpha)));
+                canvas.drawCircle(cx + (float) Math.cos(angle) * orbit,
+                        cy + (float) Math.sin(angle) * orbit, (2f + (i % 2)) * density, particlePaint);
+            }
+            letterPaint.setColor(withAlpha(Color.WHITE, (int) (235 * alpha)));
+            letterPaint.setTextSize(radius * 0.92f);
+            Paint.FontMetrics metrics = letterPaint.getFontMetrics();
+            canvas.drawText("D", cx, cy - (metrics.ascent + metrics.descent) / 2f, letterPaint);
+            canvas.restore();
+            if (isAttachedToWindow()) postInvalidateOnAnimation();
+        }
+    }
+
+    private void animateUnscaledTransition(View view, long durationMs, float startAlpha,
+            float startTranslationY, float startScale) {
+        if (view == null) return;
+        view.setAlpha(startAlpha);
+        view.setTranslationY(startTranslationY);
+        view.setScaleX(startScale);
+        view.setScaleY(startScale);
+        long startedAt = SystemClock.uptimeMillis();
+        Runnable[] frame = new Runnable[1];
+        frame[0] = () -> {
+            if (!view.isAttachedToWindow()) {
+                view.setAlpha(1f);
+                view.setTranslationY(0f);
+                view.setScaleX(1f);
+                view.setScaleY(1f);
+                return;
+            }
+            float progress = Math.min(1f, (SystemClock.uptimeMillis() - startedAt) / (float) durationMs);
+            float spring = 1f - (float) (Math.exp(-4.5f * progress) * Math.cos(10f * progress));
+            float eased = Math.max(0f, Math.min(1.08f, spring));
+            float alphaProgress = Math.max(0f, Math.min(1f, eased));
+            view.setAlpha(startAlpha + (1f - startAlpha) * alphaProgress);
+            view.setTranslationY(startTranslationY * (1f - eased));
+            view.setScaleX(startScale + (1f - startScale) * eased);
+            view.setScaleY(startScale + (1f - startScale) * eased);
+            if (progress < 1f) {
+                view.postOnAnimation(frame[0]);
+            } else {
+                view.setAlpha(1f);
+                view.setTranslationY(0f);
+                view.setScaleX(1f);
+                view.setScaleY(1f);
+            }
+        };
+        view.postOnAnimation(frame[0]);
+    }
+
+    private void preparePopup(Dialog dialog) {
+        Window window = dialog == null ? null : dialog.getWindow();
+        if (window != null) window.setWindowAnimations(0);
+    }
+
+    private void animatePopupEntrance(Dialog dialog) {
+        Window window = dialog == null ? null : dialog.getWindow();
+        if (window != null) animateUnscaledTransition(window.getDecorView(), 360, 0f, dp(18), 0.96f);
+    }
+
+    private void showAnimatedDialog(Dialog dialog) {
+        if (dialog == null) return;
+        preparePopup(dialog);
+        dialog.show();
+        animatePopupEntrance(dialog);
+    }
+
+    private void showAnimatedDialog(AlertDialog.Builder builder) {
+        showAnimatedDialog(builder.create());
+    }
+
+    private void scrollChatToBottom() {
+        if (messages == null) return;
+        messages.post(() -> {
+            if (messages.getParent() instanceof ScrollView) {
+                ((ScrollView) messages.getParent()).smoothScrollTo(0, messages.getHeight());
+            }
+        });
     }
 
     private void appendMessage(String speaker, String content, boolean user) {
@@ -1759,11 +2059,8 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams messageParams = new LinearLayout.LayoutParams(-1, -2);
         messageParams.bottomMargin = dp(10);
         messages.addView(message, messageParams);
-        messages.post(() -> {
-            if (messages.getParent() instanceof ScrollView) {
-                ((ScrollView) messages.getParent()).fullScroll(View.FOCUS_DOWN);
-            }
-        });
+        animateUnscaledTransition(message, 320, 0f, dp(12), 0.985f);
+        scrollChatToBottom();
     }
 
     private void copyTextToClipboard(String label, String value) {
@@ -2116,6 +2413,7 @@ public final class MainActivity extends Activity {
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
 
     private void resetConversation() {
+        removeThinkingIndicator();
         messages.removeAllViews();
         messages.setGravity(Gravity.BOTTOM);
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));
@@ -2187,9 +2485,10 @@ public final class MainActivity extends Activity {
         worker.execute(() -> {
             ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
             runOnUiThread(() -> {
+                projectSyncIssue = result.success ? "" : projectSyncWarning(selectedTree, result);
                 finishProjectOperation(result.message);
                 if (projectPageStatus != null && "project".equals(currentPage)) {
-                    projectPageStatus.setText(result.message + (result.conflicts.isEmpty() ? "" : " Conflicts: " + result.conflicts.size()));
+                    projectPageStatus.setText(projectPageStatusText());
                 }
             });
         });
@@ -2281,26 +2580,94 @@ public final class MainActivity extends Activity {
     private void accessibilityMenu() {
         DcodeAccessibilityService svc = DcodeAccessibilityService.getInstance();
         if (svc == null) {
-            new AlertDialog.Builder(this).setTitle("Enable accessibility actions?").setMessage("Dcode's accessibility service is currently disabled. Enable it only if you choose to; Android will show the system settings page. Dcode does not read events in the background.")
-                .setNegativeButton("Not now",null).setPositiveButton("Open accessibility settings",(d,w)->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))).show(); return;
+            showAnimatedDialog(new AlertDialog.Builder(this)
+                    .setTitle("Enable accessibility actions?")
+                    .setMessage("Dcode's accessibility service is currently disabled. Enable it only if you choose to; Android will show the system settings page. Dcode does not read events in the background.")
+                    .setNegativeButton("Not now", null)
+                    .setPositiveButton("Open accessibility settings",
+                            (dialog, which) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+            return;
         }
-        String[] acts={"Read visible text", "Tap exact visible text", "Type into focused field", "Back", "Open a launcher app…"};
-        new AlertDialog.Builder(this).setTitle("Approve one action").setMessage("No background reading. Each action needs separate approval.").setItems(acts,(d,w)->{
-            if(w==4){ showLauncherApps(); return; }
-            EditText input=new EditText(this); if(w==1)input.setHint("Exact visible text"); if(w==2)input.setHint("Text to type");
-            Runnable action=()->{ DcodeAccessibilityService current=DcodeAccessibilityService.getInstance(); if(current==null){toast("Service is disabled. Enable it in Accessibility settings.");return;}
-                if(w==0){String visible=current.readVisibleText();new AlertDialog.Builder(this).setTitle("Visible text").setMessage(visible.isEmpty()?"No readable visible text.":visible).setPositiveButton("OK",null).show();}
-                else {boolean ok=w==1?current.clickExactText(input.getText().toString()):w==2?current.typeIntoFocusedField(input.getText().toString()):current.goBack();toast(ok?"Action completed.":"Action was not possible.");}};
-            if(w==0||w==3)new AlertDialog.Builder(this).setTitle("Approve this action once?").setPositiveButton("Approve once",(x,y)->action.run()).setNegativeButton("Cancel",null).show();
-            else new AlertDialog.Builder(this).setTitle("Review action").setView(input).setPositiveButton("Review & approve",(x,y)->new AlertDialog.Builder(this).setMessage("Approve this one-time action?").setPositiveButton("Approve once",(a,b)->action.run()).setNegativeButton("Cancel",null).show()).setNegativeButton("Cancel",null).show();
-        }).setNeutralButton("Manage in Android settings",(d,w)->startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))).setNegativeButton("Close",null).show();
+        String[] actions = {"Read visible text", "Tap exact visible text", "Type into focused field", "Back", "Open a launcher app…"};
+        showAnimatedDialog(new AlertDialog.Builder(this)
+                .setTitle("Approve one action")
+                .setMessage("No background reading. Each action needs separate approval.")
+                .setItems(actions, (dialog, which) -> {
+                    if (which == 4) {
+                        showLauncherApps();
+                        return;
+                    }
+                    EditText input = new EditText(this);
+                    if (which == 1) input.setHint("Exact visible text");
+                    if (which == 2) input.setHint("Text to type");
+                    Runnable action = () -> {
+                        DcodeAccessibilityService current = DcodeAccessibilityService.getInstance();
+                        if (current == null) {
+                            toast("Service is disabled. Enable it in Accessibility settings.");
+                            return;
+                        }
+                        if (which == 0) {
+                            String visible = current.readVisibleText();
+                            showAnimatedDialog(new AlertDialog.Builder(this)
+                                    .setTitle("Visible text")
+                                    .setMessage(visible.isEmpty() ? "No readable visible text." : visible)
+                                    .setPositiveButton("OK", null));
+                        } else {
+                            boolean ok = which == 1 ? current.clickExactText(input.getText().toString())
+                                    : which == 2 ? current.typeIntoFocusedField(input.getText().toString())
+                                    : current.goBack();
+                            toast(ok ? "Action completed." : "Action was not possible.");
+                        }
+                    };
+                    if (which == 0 || which == 3) {
+                        showAnimatedDialog(new AlertDialog.Builder(this)
+                                .setTitle("Approve this action once?")
+                                .setPositiveButton("Approve once", (confirm, choice) -> action.run())
+                                .setNegativeButton("Cancel", null));
+                    } else {
+                        showAnimatedDialog(new AlertDialog.Builder(this)
+                                .setTitle("Review action")
+                                .setView(input)
+                                .setPositiveButton("Review & approve", (review, choice) ->
+                                        showAnimatedDialog(new AlertDialog.Builder(this)
+                                                .setMessage("Approve this one-time action?")
+                                                .setPositiveButton("Approve once", (confirm, approve) -> action.run())
+                                                .setNegativeButton("Cancel", null)))
+                                .setNegativeButton("Cancel", null));
+                    }
+                })
+                .setNeutralButton("Manage in Android settings",
+                        (dialog, which) -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .setNegativeButton("Close", null));
     }
 
     private void showLauncherApps() {
-        java.util.List<android.content.pm.ResolveInfo> apps=getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
-        java.util.ArrayList<android.content.pm.ResolveInfo> usable=new java.util.ArrayList<>(); for(android.content.pm.ResolveInfo r:apps) if(r.activityInfo!=null&&!getPackageName().equals(r.activityInfo.packageName))usable.add(r);
-        if(usable.isEmpty()){toast("No launchable apps found.");return;} String[] names=new String[usable.size()]; for(int i=0;i<names.length;i++)names[i]=usable.get(i).loadLabel(getPackageManager()).toString();
-        new AlertDialog.Builder(this).setTitle("Choose app to open").setItems(names,(d,w)->new AlertDialog.Builder(this).setMessage("Open "+names[w]+" now?").setPositiveButton("Open",(x,y)->{android.content.pm.ResolveInfo r=usable.get(w); Intent i=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(r.activityInfo.packageName,r.activityInfo.name);startActivity(i);}).setNegativeButton("Cancel",null).show()).setNegativeButton("Cancel",null).show();
+        java.util.List<android.content.pm.ResolveInfo> apps = getPackageManager().queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+        java.util.ArrayList<android.content.pm.ResolveInfo> usable = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo app : apps) {
+            if (app.activityInfo != null && !getPackageName().equals(app.activityInfo.packageName)) usable.add(app);
+        }
+        if (usable.isEmpty()) {
+            toast("No launchable apps found.");
+            return;
+        }
+        String[] names = new String[usable.size()];
+        for (int i = 0; i < names.length; i++) names[i] = usable.get(i).loadLabel(getPackageManager()).toString();
+        showAnimatedDialog(new AlertDialog.Builder(this)
+                .setTitle("Choose app to open")
+                .setItems(names, (dialog, which) -> {
+                    android.content.pm.ResolveInfo selected = usable.get(which);
+                    showAnimatedDialog(new AlertDialog.Builder(this)
+                            .setMessage("Open " + names[which] + " now?")
+                            .setPositiveButton("Open", (confirm, choice) -> {
+                                Intent launch = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                                        .setClassName(selected.activityInfo.packageName, selected.activityInfo.name);
+                                startActivity(launch);
+                            })
+                            .setNegativeButton("Cancel", null));
+                })
+                .setNegativeButton("Cancel", null));
     }
 
     private void checkUpdate() {
@@ -2334,9 +2701,9 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     dismissUpdateProgress();
                     updateOperationActive = false;
-                    new AlertDialog.Builder(this).setTitle("Update available").setMessage(detail)
+                    showAnimatedDialog(new AlertDialog.Builder(this).setTitle("Update available").setMessage(detail)
                             .setNegativeButton("Not now", null)
-                            .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)).show();
+                            .setPositiveButton("Download", (dialog, which) -> downloadUpdate(manifestJson)));
                 });
             } catch (Throwable error) {
                 runOnUiThread(() -> {
@@ -2423,7 +2790,7 @@ public final class MainActivity extends Activity {
         labels.addView(text("DCODE UPDATE", 10, COLOR_ACCENT, true));
         labels.addView(text("Secure in-app progress", 13, COLOR_MUTED, false));
         heading.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
-        updateProgressDots = text("●  ●  ●", 12, COLOR_ACCENT, true);
+        updateProgressDots = new AnimatedDotsView(this);
         heading.addView(updateProgressDots, new LinearLayout.LayoutParams(-2, -2));
         card.addView(heading, new LinearLayout.LayoutParams(-1, -2));
 
@@ -2452,22 +2819,15 @@ public final class MainActivity extends Activity {
         updateProgressDialog.setCancelable(false);
         updateProgressDialog.setCanceledOnTouchOutside(false);
         updateProgressDialog.setOnDismissListener(dialog -> {
-            if (updateDotsAnimator != null) updateDotsAnimator.cancel();
-            updateDotsAnimator = null;
             updateProgressDialog = null;
             updateProgressBar = null;
             updateProgressSubtitle = null;
             updateProgressDots = null;
         });
-        updateProgressDialog.show();
+        showAnimatedDialog(updateProgressDialog);
         if (updateProgressDialog.getWindow() != null) {
             updateProgressDialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
-        updateDotsAnimator = ObjectAnimator.ofFloat(updateProgressDots, View.ALPHA, 0.25f, 1f);
-        updateDotsAnimator.setDuration(700);
-        updateDotsAnimator.setRepeatMode(ObjectAnimator.REVERSE);
-        updateDotsAnimator.setRepeatCount(ObjectAnimator.INFINITE);
-        updateDotsAnimator.start();
     }
 
     private void startUpdateProgressPolling(JSONObject manifest) {
@@ -2580,14 +2940,27 @@ public final class MainActivity extends Activity {
             toast("Could not save the API key: " + error.getMessage());
             return;
         }
-        getPreferences(MODE_PRIVATE).edit()
+        android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
+        boolean committed = preferences.edit()
                 .putString("model", nextModel)
                 .putString("base_url", nextBase)
                 .putString("protocol", nextProtocol)
                 .putString("vision_model", nextVisionModel)
-                .apply();
+                .commit();
+        if (!committed
+                || !nextModel.equals(preferences.getString("model", ""))
+                || !nextBase.equals(preferences.getString("base_url", ""))
+                || !nextProtocol.equals(preferences.getString("protocol", ""))
+                || !nextVisionModel.equals(preferences.getString("vision_model", ""))) {
+            toast("Could not confirm provider settings were saved. Please try again.");
+            return;
+        }
         createSession();
-        toast("Provider settings saved.");
+        if (sessionId == 0) {
+            toast("Settings saved for " + nextModel + ", but Dcode could not start the agent. Check the model and endpoint.");
+        } else {
+            toast("Provider settings saved for " + nextModel + ".");
+        }
     }
 
     private EditText formField(String label, String initial, int inputType) {
@@ -2658,6 +3031,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
                     projectTree = selected;
+                    projectSyncIssue = "";
                     pendingProjectTree = null;
                     pendingProjectTreeFlags = 0;
                     pendingProjectZip = null;
@@ -2668,7 +3042,7 @@ public final class MainActivity extends Activity {
                     resetConversation();
                     renderPage("project");
                     createSession();
-                    finishProjectOperation("Folder imported to the active Rust working copy. Changes return to the selected folder only when you choose Sync.");
+                    finishProjectOperation("Imported " + folderDisplayName(selected) + ". Dcode edits a private copy and auto-syncs changed/new files to this folder after each reply.");
                 });
             } else {
                 final String message = result.message;
@@ -2723,7 +3097,7 @@ public final class MainActivity extends Activity {
         folderImportProgressDialog = new AlertDialog.Builder(this).setView(card).create();
         folderImportProgressDialog.setCancelable(false);
         folderImportProgressDialog.setCanceledOnTouchOutside(false);
-        folderImportProgressDialog.show();
+        showAnimatedDialog(folderImportProgressDialog);
         if (folderImportProgressDialog.getWindow() != null) {
             folderImportProgressDialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         }
@@ -2793,6 +3167,7 @@ public final class MainActivity extends Activity {
             if (attachmentSheet == dialog) attachmentSheet = null;
         });
         attachmentSheet = dialog;
+        preparePopup(dialog);
         dialog.show();
         Window window = dialog.getWindow();
         if (window != null) {
@@ -2804,6 +3179,7 @@ public final class MainActivity extends Activity {
             window.setAttributes(params);
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
+        animatePopupEntrance(dialog);
     }
 
     private void addAttachmentSheetAction(LinearLayout sheet, Dialog dialog, String iconName,
@@ -2880,7 +3256,38 @@ public final class MainActivity extends Activity {
         toast(message);
     }
     private String readyStatusText() {
-        return projectTree == null ? "READY · PRIVATE WORKSPACE" : "READY · ACTIVE FOLDER · LOCAL COPY";
+        if (projectTree == null) return "READY · PRIVATE WORKSPACE";
+        return projectSyncIssue.isEmpty()
+                ? "READY · AUTO-SYNC → " + folderDisplayName(projectTree)
+                : "SYNC PAUSED · " + folderDisplayName(projectTree);
+    }
+
+    private String projectPageStatusText() {
+        if (pendingProjectTree != null || pendingProjectZip != null) {
+            return "Folder selected, not active yet. Tap “Import & use this folder” below to make it the auto-sync destination.";
+        }
+        if (projectTree == null) return "No external folder connected · changes stay in this app-private workspace.";
+        return projectSyncIssue.isEmpty()
+                ? "Engine edits a private copy · auto-sync destination: " + folderDisplayName(projectTree)
+                : "Auto-sync paused · changes remain in the private copy · destination: " + folderDisplayName(projectTree);
+    }
+
+    private String projectSyncWarning(Uri tree, ProjectWorkspaceManager.OperationResult result) {
+        String destination = folderDisplayName(tree);
+        if (!result.conflicts.isEmpty()) {
+            return "Auto-sync to " + destination + " paused: " + result.conflicts.size()
+                    + " path(s) changed outside Dcode; nothing was written.";
+        }
+        return "Auto-sync to " + destination + " failed: " + result.message;
+    }
+
+    private String projectSyncNotice(Uri tree, ProjectWorkspaceManager.OperationResult result) {
+        String message = projectSyncWarning(tree, result)
+                + " Dcode's edits remain in its app-private workspace. Open Project and use Export project ZIP to preserve them before re-importing or reconciling the selected folder.";
+        if (result.conflicts.isEmpty()) {
+            message += " A document-provider error may have written some files before failing; retry after checking the destination.";
+        }
+        return message;
     }
 
     private boolean beginAttachmentProcessing() {
@@ -3281,7 +3688,7 @@ public final class MainActivity extends Activity {
                     })
                     .setOnCancelListener(d -> completed.countDown())
                     .create();
-            dialog.show();
+            showAnimatedDialog(dialog);
         });
         try {
             if (!completed.await(5, TimeUnit.MINUTES)) {
@@ -3301,6 +3708,7 @@ public final class MainActivity extends Activity {
                     (android.window.OnBackInvokedCallback) backCallback);
             backCallback = null;
         }
+        removeThinkingIndicator();
         finishVoiceConversation();
         closeSession();
         worker.shutdownNow();

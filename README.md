@@ -156,8 +156,8 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The standalone universal debug APK `0.4.0-beta.11` (version code 14) is available at
-[`dcode-0.4.0-beta.11-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.11-universal-debug.apk)
+The standalone universal debug APK `0.4.0-beta.12` (version code 15) is available at
+[`dcode-0.4.0-beta.12-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.12-universal-debug.apk)
 for review only; it is not a production build or GitHub Release asset. It
 compiles against Android 17 API 37.0, targets API 36, and packages `arm64-v8a`,
 `armeabi-v7a`, `x86_64`, and `x86`. Call is an icon-only handset immediately
@@ -165,8 +165,10 @@ beside the note-and-pencil control at the upper-right of the Chat header, separa
 from Send; its screen shows elapsed time and on-device microphone level while
 listening. The composer `+` opens an in-place sheet with supported image and text
 file actions only. The app is separate
-from the Termux CLI. A SAF-selected folder is imported into a private Rust working copy; changes are
-written back only through explicit sync, and ZIP import/export is also available.
+from the Termux CLI. A selected SAF folder is named as the output destination. Rust edits an
+app-private working copy because Android document providers do not expose a normal filesystem
+path; changed/new files auto-sync to that folder after every completed response and on app startup.
+External changes pause sync instead of being overwritten. ZIP import/export is also available.
 It supports HTTPS model endpoints, does not bundle Git, language servers,
 compilers, MCP servers or other developer tools, and encrypts the API key with
 Android Keystore. No physical Android device or emulator runtime test has been

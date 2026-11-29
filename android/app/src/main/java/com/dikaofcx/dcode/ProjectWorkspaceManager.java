@@ -29,7 +29,7 @@ import java.util.Set;
 
 /**
  * SAF-backed project workspace operations. Run all methods on a worker thread.
- * No operation is automatic: syncBack() must be explicitly invoked by the UI.
+ * The UI invokes syncBack() after replies and on startup, with a manual retry action.
  */
 public final class ProjectWorkspaceManager {
     public static final int MAX_ENTRIES = 10_000;
@@ -164,7 +164,7 @@ public final class ProjectWorkspaceManager {
     }
 
     /**
-     * Explicitly copy changed/new workspace files to the selected tree. Before writing anything,
+     * Copy changed/new workspace files to the selected tree. Before writing anything,
      * the current tree is fully hashed and compared with the saved baseline; additions, changes,
      * and deletions in the source tree are all conflicts. Source-tree files are never deleted.
      * Provider errors during writing may leave a partial set of already-updated files.

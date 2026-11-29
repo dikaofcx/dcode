@@ -159,6 +159,7 @@ mod tests {
     use dcode_core::{StreamResult, ToolCall};
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use tokio::sync::oneshot;
 
     struct ToolThenTextTransport(AtomicUsize);
@@ -187,6 +188,28 @@ mod tests {
                     ..StreamResult::default()
                 })
             }
+        }
+    }
+
+    struct CapturingTransport {
+        calls: AtomicUsize,
+        requests: Arc<Mutex<Vec<Vec<Value>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for CapturingTransport {
+        async fn chat(
+            &self,
+            messages: &[Value],
+            _tools: &[Value],
+            _events: &tokio::sync::mpsc::UnboundedSender<AgentEvent>,
+        ) -> anyhow::Result<StreamResult> {
+            self.requests.lock().unwrap().push(messages.to_vec());
+            let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(StreamResult {
+                text: format!("answer-{call}"),
+                ..StreamResult::default()
+            })
         }
     }
 
@@ -234,6 +257,68 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("invalid API protocol"));
+    }
+
+    #[tokio::test]
+    async fn consecutive_prompts_reuse_the_same_conversation_history() {
+        let config = Config {
+            persist_sessions: false,
+            ..Config::default()
+        };
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (agent_events, receiver) = mpsc::unbounded_channel();
+        let agent = Agent::new(
+            config,
+            Box::new(CapturingTransport {
+                calls: AtomicUsize::new(0),
+                requests: requests.clone(),
+            }),
+            Arc::new(DenyApprover),
+            agent_events,
+        );
+        let mut session = Session {
+            agent,
+            events: receiver,
+        };
+
+        assert_eq!(
+            session.prompt("Remember the color: indigo.").await.unwrap(),
+            "answer-0"
+        );
+        assert_eq!(
+            session
+                .prompt("What color did I ask you to remember?")
+                .await
+                .unwrap(),
+            "answer-1"
+        );
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one model request per simple turn");
+        let second_turn = &requests[1];
+        assert!(second_turn.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("user")
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("Remember the color: indigo."))
+        }));
+        assert!(second_turn.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("assistant")
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("answer-0"))
+        }));
+        assert!(second_turn.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("user")
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| {
+                        content.contains("What color did I ask you to remember?")
+                    })
+        }));
     }
 
     #[tokio::test]
