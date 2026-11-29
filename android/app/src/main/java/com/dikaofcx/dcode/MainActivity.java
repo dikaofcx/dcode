@@ -378,9 +378,12 @@ public final class MainActivity extends Activity {
         status.setPadding(dp(4), dp(6), dp(4), dp(4));
         root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
+        FrameLayout chatArea = new FrameLayout(this);
+        chatArea.setClipChildren(false);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
+        scroll.setPadding(0, dp(UiTokens.TOUCH_TARGET + UiTokens.SPACE_8), 0, 0);
         messages = new LinearLayout(this);
         messages.setOrientation(LinearLayout.VERTICAL);
         messages.setGravity(Gravity.BOTTOM);
@@ -388,7 +391,8 @@ public final class MainActivity extends Activity {
         emptyState = buildEmptyState();
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));
         scroll.addView(messages, new ScrollView.LayoutParams(-1, -2));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        chatArea.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(chatArea, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout composer = new LinearLayout(this);
         composer.setOrientation(LinearLayout.HORIZONTAL);
@@ -441,14 +445,19 @@ public final class MainActivity extends Activity {
         root.addView(composer, composerParams);
 
         callActionRow = new LinearLayout(this);
-        callActionRow.setGravity(Gravity.CENTER_VERTICAL);
+        callActionRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         callActionRow.setPadding(0, dp(UiTokens.SPACE_8), 0, 0);
-        voiceButton = actionButton("Call Dcode · on-device speech", COLOR_SURFACE_2, COLOR_TEXT);
+        voiceButton = actionButton("Call Dcode", COLOR_SURFACE_2, COLOR_TEXT);
         voiceButton.setGravity(Gravity.CENTER);
+        voiceButton.setBackground(new RippleDrawable(ColorStateList.valueOf(withAlpha(COLOR_TEXT, 28)),
+                glassSurface(UiTokens.RADIUS_CAPSULE), null));
+        voiceButton.setElevation(dp(UiTokens.SPACE_8));
         voiceButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
         voiceButton.setOnClickListener(v -> startVoiceConversation());
-        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(callActionRow, new LinearLayout.LayoutParams(-1, -2));
+        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-2, -2));
+        FrameLayout.LayoutParams callParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        callParams.topMargin = dp(UiTokens.SPACE_8);
+        chatArea.addView(callActionRow, callParams);
 
         appShell = new LinearLayout(this);
         appShell.setOrientation(LinearLayout.VERTICAL);

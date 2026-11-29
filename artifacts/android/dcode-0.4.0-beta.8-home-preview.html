@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dcode Android beta.8 — static home preview</title>
+<style>
+:root {
+  color-scheme: dark;
+  --base: #0b0e12;
+  --raised: #14191f;
+  --sunken: #1d232b;
+  --text: #ecefe8;
+  --muted: #95a0a9;
+  --accent: #b6f36a;
+  --on-accent: #0b0e12;
+  --line: rgba(236,239,232,.11);
+  --r-sm: 14px;
+  --r-md: 20px;
+  --r-lg: 28px;
+  --r-pill: 999px;
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  font-family: Roboto, "Arial", system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: #05070a; color: var(--text); }
+body { display: grid; justify-items: center; }
+#screen {
+  width: min(100%, 430px);
+  min-height: 100vh;
+  padding: 34px var(--space-16) 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--base);
+  overflow: hidden;
+}
+.header { display: flex; align-items: center; min-height: 52px; gap: var(--space-12); }
+.icon-button {
+  width: 48px; height: 48px; flex: 0 0 48px; display: grid; place-items: center;
+  border: 1px solid rgba(236,239,232,.08); border-radius: 20px;
+  color: var(--text); background: var(--sunken);
+}
+.icon-button svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.identity { min-width: 0; flex: 1; }
+.identity h1 { margin: 0; font-size: 20px; line-height: 26px; letter-spacing: -.25px; }
+.identity p { overflow: hidden; margin: 0; color: var(--muted); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
+.ready { padding: 9px 4px 11px; color: var(--accent); font-size: 12px; font-weight: 600; }
+.conversation { position: relative; flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding: 64px 0 18px; }
+.start-title { margin: 0 4px 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.starter {
+  display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--raised);
+}
+.starter svg { width: 24px; height: 24px; flex: 0 0 24px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.starter span { font-size: 15px; font-weight: 600; }
+.composer {
+  display: flex; align-items: center; gap: 6px; min-height: 58px; padding: 5px 6px;
+  border: 1px solid rgba(236,239,232,.08); border-radius: var(--r-lg); background: var(--sunken);
+}
+.attach { width: 48px; height: 48px; flex: 0 0 48px; display: grid; place-items: center; border: 0; border-radius: var(--r-pill); color: var(--text); background: transparent; }
+.attach svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.prompt { flex: 1; min-width: 0; color: var(--muted); font-size: 15px; line-height: 22px; }
+.send { width: 48px; height: 48px; flex: 0 0 48px; display: grid; place-items: center; border: 0; border-radius: var(--r-pill); color: var(--on-accent); background: var(--accent); font-size: 21px; font-weight: 700; }
+.call {
+  position: absolute; top: 8px; right: 0; z-index: 2;
+  display: flex; justify-content: center; align-items: center; min-height: 48px;
+  padding: 10px 16px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: rgba(20,25,31,.88); color: var(--text); text-align: center; font-size: 14px; font-weight: 600; line-height: 20px;
+  box-shadow: 0 8px 18px rgba(0,0,0,.22);
+}
+.dock-wrap { padding: 14px 0 18px; }
+.dock {
+  position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px;
+  border: 1px solid rgba(236,239,232,.18); border-radius: var(--r-pill);
+  background: rgba(20,25,31,.88); box-shadow: 0 8px 18px rgba(0,0,0,.22);
+}
+.tab { display: grid; justify-items: center; align-content: center; gap: 3px; min-height: 52px; border-radius: var(--r-pill); color: var(--muted); font-size: 12px; }
+.tab svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.tab.selected { background: #25351b; color: var(--accent); }
+.caption { width: min(100%, 430px); padding: 10px 16px 14px; color: #98a0a7; background: #05070a; text-align: center; font-size: 11px; line-height: 16px; }
+@media (min-width: 430px) {
+  #screen { box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+}
+</style>
+</head>
+<body>
+<main id="screen" aria-label="Dcode Android home screen preview">
+  <header class="header">
+    <div class="icon-button" aria-label="Open Dcode menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></div>
+    <div class="identity"><h1>Dcode</h1><p>Workspace</p></div>
+    <div class="icon-button" aria-label="Start a new chat"><svg viewBox="0 0 24 24"><path d="M5 4h12v16H5zM8 8h6M8 12h4M14 17l5-5 2 2-5 5-3 1z"/></svg></div>
+  </header>
+  <div class="ready">Ready · private workspace</div>
+  <section class="conversation" aria-label="Chat starter actions">
+    <div class="call" role="button" aria-label="Start a separate voice call with Dcode using on-device speech when available">Call Dcode</div>
+    <p class="start-title">Start with</p>
+    <div class="starter"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10l-1 10H4z"/></svg><span>Explore this project</span></div>
+    <div class="starter"><svg viewBox="0 0 24 24"><circle cx="12" cy="9" r="5"/><path d="M9 14v3m6-3v3M9 17h6m-5 3h4"/></svg><span>Plan a feature</span></div>
+    <div class="starter"><svg viewBox="0 0 24 24"><circle cx="12" cy="6" r="2"/><rect x="8" y="9" width="8" height="10" rx="4"/><path d="m8 11-4-2m12 2 4-2M8 15H4m12 0h4"/></svg><span>Fix a bug</span></div>
+  </section>
+  <section class="composer" aria-label="Message composer">
+    <div class="attach" aria-label="Attach an image or text document"><svg viewBox="0 0 24 24"><path d="m8 12 6-6a3 3 0 0 1 4 4l-8 8a4 4 0 0 1-6-6l7-7"/></svg></div>
+    <div class="prompt">Ask Dcode…</div>
+    <div class="send" aria-label="Send message">↑</div>
+  </section>
+  <nav class="dock-wrap" aria-label="Primary navigation">
+    <div class="dock">
+      <div class="tab selected"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 4l9 6.5V20h-6v-6H9v6H3z"/></svg><span>Chat</span></div>
+      <div class="tab"><svg viewBox="0 0 24 24"><path d="M3 7h6l2 2h10l-1 10H4z"/></svg><span>Project</span></div>
+      <div class="tab"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></div>
+    </div>
+  </nav>
+</main>
+<p class="caption">Static UI mockup of the implemented chat layout · not an emulator or device capture</p>
+</body>
+</html>
