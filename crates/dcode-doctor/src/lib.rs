@@ -1,5 +1,5 @@
-//! Read-only environment diagnostics. No prompts, no network, no writes outside
-//! the workspace probe file.
+//! Local environment diagnostics. No prompts or network; briefly writes and
+//! removes a workspace probe file to test writability.
 
 use dcode_telemetry::TelemetryReport;
 use serde::Serialize;

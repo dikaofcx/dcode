@@ -1,0 +1,12 @@
+{
+  "model": "openai/gpt-4o-mini",
+  "default_provider": "openai",
+  "providers": {
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "protocol": "openai",
+      "models": ["gpt-4o-mini"]
+    }
+  }
+}

@@ -14,7 +14,7 @@ main / TUI
    ├── dcode-tui        ratatui renderer
    ├── dcode-sdk        embeddable session API
    ├── dcode-daemon     headless JSONL server
-   ├── dcode-doctor     read-only environment diagnostics
+   ├── dcode-doctor     local environment diagnostics
    ├── dcode-telemetry  local session aggregation
    ├── dcode-update     release updater
    └── dcode-index      incremental workspace term index
@@ -24,17 +24,17 @@ main / TUI
 
 - `dcode-core`: shared data types, settings, and permission-policy representation. It does not execute tools or render the TUI.
 - `dcode-rpc`: process transport. MCP uses newline JSON; LSP uses `Content-Length`.
-- `dcode-tools`: tool execution, workspace path guards, permission evaluation, and hooks.
+- `dcode-tools`: tool execution and workspace path guards; the agent dispatch path handles applicable permission rules, approvals and configured hooks.
 - `dcode-client`: provider protocol adaptation, SSE parsing, and transport retry.
 - `dcode-agent`: orchestration, approvals, planning, and compaction; it calls the client and tools.
 - `dcode-harness`: deterministic eval without keys or network.
 - `dcode-sdk`: embeddable `SessionBuilder`.
 - `dcode-daemon`: headless JSONL integration surface.
 - `dcode-telemetry`: local-only aggregation of `.dcode/sessions`. No network.
-- `dcode-doctor`: read-only environment diagnostics.
-- `dcode-update`: GitHub release download, SHA-256 verification, atomic replacement.
+- `dcode-doctor`: local environment diagnostics, including a transient write probe.
+- `dcode-update`: GitHub release download, SHA-256 verification, and staged replacement with attempted rollback.
 - `dcode-index`: incremental workspace term index used by search.
-- `dcode-tui`: presentation only.
+- `dcode-tui`: terminal rendering, input/event handling, and approval interaction.
 
 The daemon is an optional headless integration surface, not a required service. The
 harness uses scripted model responses; it evaluates deterministic cases, not live

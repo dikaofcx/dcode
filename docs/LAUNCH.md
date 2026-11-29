@@ -2,24 +2,25 @@
 
 Short description:
 
-> dcode is a fast, local-first coding agent written in Rust. One small binary:
-> TUI, 57 registered built-in tools, MCP/LSP, OpenAI/Anthropic/Google, SDK and eval harness.
+> dcode is a fast, local-first Rust coding agent with a CLI/TUI, 57 registered
+> built-in tools, MCP/LSP, three provider protocols, a daemon, SDK and eval harness.
 
 ## Show HN
 
-Title: `Show HN: dcode – a 5 MB local-first coding agent in Rust`
+Title: `Show HN: dcode – a local-first coding agent in Rust`
 
 Body:
 
 I built dcode because most coding agents ship a large runtime for what is
-fundamentally a loop plus tools. dcode is a native Rust binary with a TUI, 57
-registered built-in tools, MCP and LSP over stdio, three provider protocols, a
-permission/sandbox layer, a scripted eval harness, an embeddable SDK and a
-headless JSONL daemon.
+fundamentally a loop plus tools. The dcode Rust workspace provides a CLI/TUI, 57
+registered built-in tools, MCP and LSP over stdio, three provider protocols,
+permissions and opt-in Linux command sandboxing, a scripted eval harness, an
+embeddable SDK and a separate headless JSONL daemon.
 
-It starts in a few milliseconds and uses about 5 MB for a headless session on my
-machine. No account, no telemetry service, no background upload; normal agent
-requests still send prompts and context to the configured model provider.
+No dcode account, telemetry service, or background upload is required; normal
+agent requests still send prompts and context to the configured model provider.
+The current source can be ahead of the latest published release; consult the
+README and release page for availability and platform limitations.
 
 Repo: https://github.com/dikaofcx/dcode
 
@@ -33,7 +34,8 @@ dcode is a fast, local-first coding agent in Rust.
 - TUI + REPL + one-shot
 - 57 registered built-in tools, MCP, LSP, web search (browser execution is disabled)
 - OpenAI / Anthropic / Google
-- permissions, approvals, hooks, bubblewrap sandbox
+- permissions, approvals, hooks, and opt-in Linux Bubblewrap isolation for
+  `run_command` and `run_background` (not all subprocesses)
 - Rust SDK + JSONL daemon
 - local-only telemetry and diagnostics
 

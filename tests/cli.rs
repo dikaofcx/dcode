@@ -56,6 +56,10 @@ fn init_scaffolds_workspace() {
     assert!(out.status.success());
     assert!(root.join(".dcode/config.json").exists());
     assert!(config_home.join("dcode.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(config_home.join("dcode.json")).unwrap(),
+        include_str!("../examples/dcode.json")
+    );
     assert!(root.join(".dcode/memory.md").exists());
     assert!(root.join("AGENTS.md").exists());
     assert!(std::fs::read_to_string(root.join(".gitignore"))

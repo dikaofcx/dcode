@@ -35,5 +35,7 @@ Call `daemon.cancel()` between yielded events to request cooperative cancellatio
 of the active streamed prompt. Cancellation waits for the current operation to
 reach a cancellation point; it does not roll back side effects.
 
-Set `DCODE_DAEMON` if the binary is not on `PATH`. The daemon denies write and
-shell tools unless `DCODE_AUTO_APPROVE=1` is set.
+Set `DCODE_DAEMON` if the binary is not on `PATH`. Approval-required actions are
+denied by default. Use `interactive_approval=True` and `respond_approval()` for
+client decisions; `DCODE_AUTO_APPROVE=1` is a separate automatic-approval opt-in
+for trusted integrations.

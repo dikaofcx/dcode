@@ -22,16 +22,40 @@ The registered `browser_open` tool is disabled.
   workflows in the current workspace's `.dcode/skills/` directory. Reads are
   capped at 32 KB and reject path traversal and symlink escapes.
 
-`web_fetch` and `http_request` require matching `web_allow_hosts` entries in
-`~/.config/dcode/dcode.json` or `.dcode/config.json`; an empty list denies network
+## Focused file and Git inspection
+
+`read_file` accepts optional `start_line` (1-based) and `line_count` (1–1,000).
+Supplying either returns numbered lines; the defaults are line 1 and 200 lines.
+Without a range, it returns unnumbered file content. Output is capped at 20,000
+bytes, including the truncation marker. This byte limit can return fewer
+multibyte characters than the previous character-based limit; a selected range
+may also be incomplete.
+
+`git_diff` defaults to an unstaged diff summary. Set `format` to `unified` for
+patch content and `scope` to `staged` to inspect the index instead. `max_output`
+selects the output cap in bytes (minimum 12, default 10,000, maximum 20,000),
+including the truncation marker. For example:
+
+```json
+{"format":"unified","scope":"staged","max_output":12000}
+```
+
+Diffs can contain sensitive file contents. A truncated diff is not a complete
+review; inspect the remaining changes before adopting or committing them.
+
+`web_fetch` and `http_request` require matching `web_allow_hosts` entries in the
+active user config (`dcode.json`; its directory can be changed with
+`DCODE_HOME` or `XDG_CONFIG_HOME`) or `.dcode/config.json`; an empty list denies network
 requests. DNS results are pinned for each checked request, private/reserved
 destinations are rejected, and redirects are not followed. A private IP literal
 can be used only when that exact IP is explicitly allowlisted. `browser_open`
 remains in the schema for compatibility but is disabled: an unrestricted
 headless browser could follow redirects or fetch private subresources.
 
-Every call goes through permission rules, approval and hooks; workspace path
-validation applies where relevant.
+Calls follow applicable deny and permission rules. Serial dispatch uses
+approval and configured hooks where appropriate; eligible parallel reads check
+deny and permission rules but bypass approval and hooks. File-tool path validation
+applies to relevant workspace paths, not shell commands.
 
 Risk is policy-based, not a complete capability boundary: destructive calls
 include shell/background commands, deletion, patch/workspace edits, checks,
@@ -79,7 +103,8 @@ review the branches and re-delegate from the current base instead.
 ## Safe batching and verification
 
 Independent built-in local reads (`read_file`, `read_many`, `list_files`, `search`,
-`file_info`, read-only Git queries, and `env_info`) returned in one model response
+`file_info`, `list_skills`, `read_skill`, read-only Git queries, and `env_info`)
+returned in one model response
 may run concurrently, in groups of at most eight. Results are fed back in the
 model's original call order. `semantic_search` remains serial because it refreshes
 and writes the local index. Writes, shell/check commands, network requests, MCP
@@ -115,7 +140,8 @@ response schemas.
 
 ## MCP servers
 
-Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/dcode.json`:
+Add local stdio servers to `.dcode/config.json` or the active user config
+(`~/.config/dcode/dcode.json` by default; see [config path precedence](CONFIGURATION.md#configuration-files)):
 
 ```json
 {
