@@ -28,6 +28,13 @@ uses a source build and has no Android release asset. See
 No update is installed when the checksum or version does not match. A failed
 download never leaves a half-written binary.
 
+Termux/Android installs are built from source; `dcode update` does not select or
+install an Android release binary. Update the checkout used for your source
+install (`git pull --ff-only`) and rerun `./packaging/install.sh`. On a GitHub
+HTTP error, the CLI reports the status plus any response text and rate-limit
+headers GitHub supplied. These observations may help diagnose a request, but a
+403 alone does not establish its cause.
+
 The updater replaces the current executable in its existing install location;
 that location must be writable by the current user. It does not request or use
 `sudo` to elevate permissions. If replacement is denied by filesystem

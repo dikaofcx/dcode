@@ -64,6 +64,9 @@ fn target_triple_for(arch: &str, os: &str) -> Result<&'static str> {
         ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
         ("x86_64", "windows") => Ok("x86_64-pc-windows-msvc"),
         ("aarch64", "windows") => Ok("aarch64-pc-windows-msvc"),
+        (_, "android") => Err(anyhow!(
+            "Termux/Android platform detected; `dcode update` cannot install an Android release binary. Update from the source checkout with `git pull --ff-only` followed by `./packaging/install.sh` (or use the same source-build procedure you used to install dcode). No Android release asset is claimed or selected."
+        )),
         (arch, os) => Err(anyhow!("unsupported platform: {arch}-{os}")),
     }
 }
@@ -246,7 +249,11 @@ async fn fetch_release(repo: &str, tag: Option<&str>) -> Result<Release> {
         Some(tag) => format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"),
         None => format!("https://api.github.com/repos/{repo}/releases/latest"),
     };
-    let response = reqwest::Client::new()
+    fetch_release_url(&url).await
+}
+
+async fn fetch_release_url(url: &str) -> Result<Release> {
+    let mut response = reqwest::Client::new()
         .get(url)
         .header("User-Agent", format!("dcode/{}", current_version()))
         .header("Accept", "application/vnd.github+json")
@@ -254,7 +261,27 @@ async fn fetch_release(repo: &str, tag: Option<&str>) -> Result<Release> {
         .await
         .context("contact GitHub releases")?;
     if !response.status().is_success() {
-        return Err(anyhow!("GitHub releases: HTTP {}", response.status()));
+        let status = response.status();
+        let remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let reset = response
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        // Avoid buffering an untrusted error response without limit.
+        let chunk = response.chunk().await.ok().flatten().unwrap_or_default();
+        let body = String::from_utf8_lossy(&chunk[..chunk.len().min(2048)]);
+        return Err(anyhow!(format_github_http_error(
+            status.as_u16(),
+            status.canonical_reason(),
+            remaining.as_deref(),
+            reset.as_deref(),
+            &body,
+        )));
     }
     response
         .json::<Release>()
@@ -263,8 +290,9 @@ async fn fetch_release(repo: &str, tag: Option<&str>) -> Result<Release> {
 }
 
 pub async fn check(repo: &str, tag: Option<&str>) -> Result<UpdateStatus> {
-    let release = fetch_release(repo, tag).await?;
+    // Avoid an unnecessary network request on platforms without release assets.
     let triple = target_triple()?;
+    let release = fetch_release(repo, tag).await?;
     let asset = asset_for_family(&release, triple).map(|asset| asset.name.clone());
     Ok(UpdateStatus {
         current: current_version().to_string(),
@@ -273,6 +301,38 @@ pub async fn check(repo: &str, tag: Option<&str>) -> Result<UpdateStatus> {
         url: release.html_url,
         asset,
     })
+}
+
+fn format_github_http_error(
+    code: u16,
+    reason: Option<&str>,
+    rate_remaining: Option<&str>,
+    rate_reset: Option<&str>,
+    body: &str,
+) -> String {
+    let mut message = format!(
+        "GitHub releases request failed: HTTP {code}{}",
+        reason.map(|value| format!(" {value}")).unwrap_or_default()
+    );
+    if let Some(remaining) = rate_remaining {
+        message.push_str(&format!("; x-ratelimit-remaining={remaining}"));
+    }
+    if let Some(reset) = rate_reset {
+        message.push_str(&format!("; x-ratelimit-reset={reset} (Unix timestamp)"));
+    }
+    let printable: String = body
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    let excerpt = printable.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !excerpt.is_empty() {
+        message.push_str(&format!(
+            "; response body: {}",
+            excerpt.chars().take(400).collect::<String>()
+        ));
+    }
+    message.push_str(". The status and response text are reported as received; they do not by themselves identify the cause.");
+    message
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -515,6 +575,7 @@ where
 }
 
 pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<InstallReport> {
+    let triple = target_triple()?;
     let release = fetch_release(repo, tag).await?;
     if !force && !is_newer(&release.tag_name, current_version()) {
         return Err(anyhow!(
@@ -523,7 +584,6 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
             release.tag_name
         ));
     }
-    let triple = target_triple()?;
     let asset = asset_for_family(&release, triple)
         .ok_or_else(|| anyhow!("no release asset for {triple}"))?;
     let checksum = checksum_for(&release, &asset.name)
@@ -607,6 +667,59 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Cursor;
+
+    #[test]
+    fn android_target_points_source_installs_to_source_rebuild_without_claiming_binary_support() {
+        let error = target_triple_for("aarch64", "android")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Termux/Android platform"));
+        assert!(error.contains("./packaging/install.sh"));
+        assert!(error.contains("No Android release asset is claimed or selected"));
+        assert!(target_triple_for("arm", "android").is_err());
+        assert!(target_triple_for("aarch64", "linux").is_ok());
+    }
+
+    #[test]
+    fn github_http_error_reports_observed_details_without_asserting_a_cause() {
+        let message = format_github_http_error(
+            403,
+            Some("Forbidden"),
+            Some("0"),
+            Some("1790000000"),
+            r#"{"message":"API rate limit exceeded"}"#,
+        );
+        assert!(message.contains("HTTP 403 Forbidden"));
+        assert!(message.contains("x-ratelimit-remaining=0"));
+        assert!(message.contains("x-ratelimit-reset=1790000000"));
+        assert!(message.contains("API rate limit exceeded"));
+        assert!(message.contains("do not by themselves identify the cause"));
+        let no_evidence = format_github_http_error(403, Some("Forbidden"), None, None, "");
+        assert!(!no_evidence.contains("rate limit"));
+    }
+
+    #[tokio::test]
+    async fn github_403_response_exposes_available_diagnostic_headers_and_body() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            let body = r#"{"message":"API rate limit exceeded"}"#;
+            write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 1790000000\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let error = fetch_release_url(&format!("http://{address}/releases/latest"))
+            .await
+            .unwrap_err()
+            .to_string();
+        server.join().unwrap();
+        assert!(error.contains("HTTP 403 Forbidden"));
+        assert!(error.contains("x-ratelimit-remaining=0"));
+        assert!(error.contains("x-ratelimit-reset=1790000000"));
+        assert!(error.contains("API rate limit exceeded"));
+    }
 
     #[test]
     fn updater_matches_targets_published_by_the_release_workflow() {

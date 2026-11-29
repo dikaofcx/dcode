@@ -25,3 +25,9 @@ package version and is configured to build archives and SHA-256 checksums for
 Linux, macOS and Windows on x86_64 and ARM64. Publication depends on every build
 job succeeding. This new matrix and non-Linux runtime paths must be verified;
 see `docs/PLATFORMS.md` for the current public release and limitations.
+
+The workflow extracts release notes only from the unique, non-empty `## <version>`
+section matching the tag (without its leading `v`). Missing, duplicate, or empty
+sections stop publication; keep approved release notes under that exact heading.
+Unix archives use `sha256sum` where available and fall back to `shasum -a 256`
+on macOS.
