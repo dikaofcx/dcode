@@ -15,24 +15,28 @@ jobs:
         run: |
           set -euo pipefail
           base=082826863a48dab3fc754f22808282e874fbab0c
-          target=6ec02e1b20b146e0ea9e1f4fd77a1c4f5ea24db6
-          tree=f94d7060b9c03b96fa0a19b2960a2cd2452641d4
+          old=6ec02e1b20b146e0ea9e1f4fd77a1c4f5ea24db6
+          target=c2ae482d136cb15ac6ccba17d54cd4071add58e6
+          tree=ea6852814e3cfc0e07fdcfe5dd10abcb8ccca4c6
           bundle="$RUNNER_TEMP/transfer.bundle"
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-integrated-20261129.bundle" --output "$bundle"
-          echo "40db9373e49ad7ca8e725d57d61f1c70e1211ab168f6b2cebab27e270810513b  $bundle" | sha256sum --check -
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/cue-dcode-combined-final.bundle" --output "$bundle"
+          echo "6da5aaf97fd89152cc26f1386036bafe8c9382201e9528ab1e1940f5c7601562  $bundle" | sha256sum --check -
           mkdir "$RUNNER_TEMP/transfer-repo"
           cd "$RUNNER_TEMP/transfer-repo"
           git init --quiet
           git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
+          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main refs/heads/cue-version-integrated-verified-20261129:refs/remotes/origin/pr
           test "$(git rev-parse refs/remotes/origin/main)" = "$base" || { echo 'main changed; refusing transfer' >&2; exit 1; }
-          test -z "$(git ls-remote --heads origin refs/heads/cue-version-integrated-verified-20261129)" || { echo 'target branch exists; refusing transfer' >&2; exit 1; }
+          test "$(git rev-parse refs/remotes/origin/pr)" = "$old" || { echo 'PR branch changed; refusing transfer' >&2; exit 1; }
           git bundle verify "$bundle"
           git fetch --quiet "$bundle" HEAD:refs/heads/verified-transfer
           test "$(git rev-parse refs/heads/verified-transfer)" = "$target"
           test "$(git rev-parse "$target^{tree}")" = "$tree"
-          test "$(git rev-parse "$target^1")" = "$base"
-          git diff --quiet "$base" "$target" -- .github/workflows/ || { echo 'workflow changed; refusing transfer' >&2; exit 1; }
+          test "$(git rev-parse "$target^1")" = "$old"
+          test "$(git rev-parse "$old^1")" = "$base"
+          expected=$(printf '%s\n' .github/workflows/ci.yml .github/workflows/release.yml)
+          actual=$(git diff --name-only "$base" "$target" -- .github/workflows/ | sort)
+          test "$actual" = "$expected" || { echo 'Unexpected workflow paths; refusing transfer' >&2; exit 1; }
           cat > "$RUNNER_TEMP/transfer-askpass" <<'ASKPASS'
           #!/bin/sh
           case "$1" in
