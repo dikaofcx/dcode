@@ -152,8 +152,6 @@ public final class MainActivity extends Activity {
     private TextView privacyNote;
     private EditText promptInput;
     private TextView sendButton;
-    private TextView voiceButton;
-    private LinearLayout callActionRow;
     private TextView voiceStateLabel;
     private TextView voiceMuteButton;
     private TextView voiceRetryButton;
@@ -430,6 +428,15 @@ public final class MainActivity extends Activity {
         attachButton.addView(attachIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         attachButton.setOnClickListener(v -> showAttachmentOptions());
         composer.addView(attachButton, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
+        FrameLayout voiceCallButton = new FrameLayout(this);
+        voiceCallButton.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_CAPSULE));
+        voiceCallButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
+        voiceCallButton.setFocusable(true);
+        LineIconView callIcon = new LineIconView(this, "call");
+        callIcon.setTint(COLOR_TEXT);
+        voiceCallButton.addView(callIcon, new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        voiceCallButton.setOnClickListener(v -> startVoiceConversation());
+        composer.addView(voiceCallButton, new LinearLayout.LayoutParams(dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET)));
         composer.addView(promptInput, new LinearLayout.LayoutParams(0, -2, 1));
 
         sendButton = text("↑", 18, COLOR_ACCENT_ON, true);
@@ -443,21 +450,6 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams composerParams = new LinearLayout.LayoutParams(-1, -2);
         composerParams.topMargin = dp(8);
         root.addView(composer, composerParams);
-
-        callActionRow = new LinearLayout(this);
-        callActionRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        callActionRow.setPadding(0, dp(UiTokens.SPACE_8), 0, 0);
-        voiceButton = actionButton("Call Dcode", COLOR_SURFACE_2, COLOR_TEXT);
-        voiceButton.setGravity(Gravity.CENTER);
-        voiceButton.setBackground(new RippleDrawable(ColorStateList.valueOf(withAlpha(COLOR_TEXT, 28)),
-                glassSurface(UiTokens.RADIUS_CAPSULE), null));
-        voiceButton.setElevation(dp(UiTokens.SPACE_8));
-        voiceButton.setContentDescription("Start a separate voice call with Dcode using on-device speech when available");
-        voiceButton.setOnClickListener(v -> startVoiceConversation());
-        callActionRow.addView(voiceButton, new LinearLayout.LayoutParams(-2, -2));
-        FrameLayout.LayoutParams callParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
-        callParams.topMargin = dp(UiTokens.SPACE_8);
-        chatArea.addView(callActionRow, callParams);
 
         appShell = new LinearLayout(this);
         appShell.setOrientation(LinearLayout.VERTICAL);
@@ -500,9 +492,6 @@ public final class MainActivity extends Activity {
             updateDockClearance();
             if (privacyNote != null && Build.VERSION.SDK_INT >= 30) {
                 privacyNote.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
-            }
-            if (callActionRow != null && Build.VERSION.SDK_INT >= 30) {
-                callActionRow.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
             }
             return insets;
         });
@@ -1102,6 +1091,28 @@ public final class MainActivity extends Activity {
                     clip.cubicTo(6, 21, 2, 16, 6, 12);
                     clip.lineTo(13, 5);
                     canvas.drawPath(clip, paint);
+                    break;
+                }
+                case "call": {
+                    Path handset = new Path();
+                    handset.moveTo(20.01f, 15.38f);
+                    handset.cubicTo(18.78f, 15.38f, 17.59f, 15.18f, 16.48f, 14.82f);
+                    handset.cubicTo(16.13f, 14.70f, 15.74f, 14.79f, 15.47f, 15.06f);
+                    handset.lineTo(13.90f, 17.03f);
+                    handset.cubicTo(11.37f, 15.73f, 9.27f, 13.63f, 7.97f, 11.10f);
+                    handset.lineTo(9.92f, 9.54f);
+                    handset.cubicTo(10.19f, 9.27f, 10.28f, 8.88f, 10.16f, 8.53f);
+                    handset.cubicTo(9.80f, 7.42f, 9.60f, 6.23f, 9.60f, 5.00f);
+                    handset.cubicTo(9.60f, 4.45f, 9.15f, 4.00f, 8.60f, 4.00f);
+                    handset.lineTo(4.02f, 4.00f);
+                    handset.cubicTo(3.47f, 4.00f, 3.02f, 4.45f, 3.02f, 5.00f);
+                    handset.cubicTo(3.02f, 14.39f, 10.63f, 22.00f, 20.02f, 22.00f);
+                    handset.cubicTo(20.57f, 22.00f, 21.02f, 21.55f, 21.02f, 21.00f);
+                    handset.lineTo(21.02f, 16.38f);
+                    handset.cubicTo(21.02f, 15.83f, 20.57f, 15.38f, 20.01f, 15.38f);
+                    handset.close();
+                    paint.setStyle(Paint.Style.FILL);
+                    canvas.drawPath(handset, paint);
                     break;
                 }
                 case "idea":
