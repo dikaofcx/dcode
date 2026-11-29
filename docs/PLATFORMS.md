@@ -4,13 +4,20 @@ The release pipeline and source-build checks are different things. A successful
 compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
-| Platform | Source install | CI coverage configured here | Published release / self-update |
+| Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
-| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | Linux x86_64 tarball; SHA-256-verified updater |
-| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | No release asset; updater unsupported |
-| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | No release asset; updater unsupported |
-| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | No Windows release asset; updater unsupported |
+| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | Current public release has a tarball and checksum; updater selects it |
+| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | No asset in the current public release; updater target selection is implemented but not verified end-to-end |
+| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | No assets in the current public release; updater target selection is implemented but not verified end-to-end |
+| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | No asset in the current public release; updater target selection is implemented, but replacing the running executable is unverified and may fail |
+| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | No asset in the current public release; update installation is unverified |
 | Android/Termux | `packaging/install.sh` on-device | Not included in CI; not verified on a real Termux device | No Android release asset; updater unsupported |
+
+The current release is `v0.2.18`. The source release workflow now targets Linux,
+macOS and Windows x86_64/ARM64, but those extra assets are not yet published;
+their build and runtime behavior must be verified. Release installers require a
+matching published asset. The POSIX release installer refuses Termux because a
+Linux GNU binary is not an Android binary; use the source installer there.
 
 The GitHub-hosted runner labels in the workflow are documented by GitHub for
 public repositories: [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)

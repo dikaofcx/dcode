@@ -497,7 +497,7 @@
           <use href="#dmark-shape" fill="url(#dmark-dots)"/>
         </svg>
       </div>
-      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>v{{stats.version}} · Rust · local-first · MIT</p>
+      <p class="kicker"><span class="status-dot" aria-hidden="true"></span>main source v{{stats.version}} · Rust · local-first · MIT</p>
       <h1 id="hero-title">A coding agent<br><span class="soft">you can audit.</span></h1>
       <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an embeddable SDK and a headless daemon. dcode runs locally, but prompts and relevant context are sent to your configured LLM provider; this is separate from telemetry, which is local-only.</p>
 
@@ -505,7 +505,7 @@
         <code id="install-cmd"><span class="sign">$</span> curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh</code>
         <button class="copy" type="button" data-copy="#install-cmd">copy</button>
       </div>
-      <p class="setup-note windows-note" style="margin-top:.5rem">Windows: <code>irm https://dikaofcx.github.io/dcode/install.ps1 | iex</code> (PowerShell 5+). macOS, Linux and Termux use the curl one-liner; Windows also ships prebuilt <code>.exe</code> releases.</p>
+      <p class="setup-note windows-note" style="margin-top:.5rem">The latest release currently has a Linux x86_64 asset only. Windows and macOS release installers require matching future assets; Termux uses the source installer. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform notes</a>.</p>
 
       <div class="hero-actions">
         <a class="btn primary" href="https://github.com/dikaofcx/dcode/releases/latest">Download release <span class="arrow" aria-hidden="true">↓</span></a>
@@ -513,7 +513,7 @@
         <a class="btn" href="#how">How it works</a>
         <button class="btn share" id="share-page" type="button">Share this page</button>
       </div>
-      <p class="setup-note">Provider settings live in <code>~/.config/dcode/dcode.json</code>. <a href="https://github.com/dikaofcx/dcode#quick-start">Set up a provider</a>.</p>
+      <p class="setup-note">The latest published download may be older than the source on <code>main</code>. Provider settings live in <code>~/.config/dcode/dcode.json</code>. <a href="https://github.com/dikaofcx/dcode#quick-start">Set up a provider</a>.</p>
 
       <ul class="chips" aria-label="Project facts">
         <li class="chip live">Linux x86_64</li>
@@ -754,7 +754,7 @@
         <p class="index">07 / install</p>
         <div>
           <h2 id="install-title">Build it once. Then update it.</h2>
-          <p class="section-sub">Build native binaries from source. The published release and SHA-256-verified self-updater currently support Linux x86_64 only; source installers are available for other platforms.</p>
+          <p class="section-sub">Build native binaries from source. The current published release contains Linux x86_64 only; additional release targets are configured but not yet published or verified end-to-end.</p>
         </div>
       </div>
 
@@ -778,7 +778,7 @@ dcode update --check</pre>
         <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
 
         <div class="install-links reveal">
-          <a href="https://github.com/dikaofcx/dcode/releases/latest">Releases (Linux, macOS, Windows)</a>
+          <a href="https://github.com/dikaofcx/dcode/releases/latest">Published releases</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/docs/UPDATING.md">Updating</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/docs/CONFIGURATION.md">Configuration</a>
           <a href="https://github.com/dikaofcx/dcode/blob/main/docs/PLATFORMS.md">Platform support</a>

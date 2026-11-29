@@ -1,5 +1,5 @@
 #!/bin/sh
-# dcode installer — Linux, macOS, Termux, WSL. Windows: use install.ps1.
+# dcode release installer — Linux, macOS, WSL. Windows: use install.ps1.
 #
 #   curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
 #
@@ -15,6 +15,10 @@ API="https://api.github.com/repos/$REPO/releases"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+if [ -n "${TERMUX_VERSION:-}" ] || [ -n "${TERMUX__PREFIX:-}" ]; then
+    die "Termux needs an Android-compatible build; clone dcode and run ./packaging/install.sh instead"
+fi
 
 need() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
 need uname
@@ -43,13 +47,8 @@ case "$arch" in
 esac
 triple="$arch_part-$os_part"
 
-# Termux ships its own prefix/bin on PATH; ~/.local/bin usually is not.
 if [ -z "$BIN_DIR" ]; then
-    if [ -n "${TERMUX_VERSION:-}" ]; then
-        BIN_DIR="${TERMUX__PREFIX:-${PREFIX:-/data/data/com.termux/files/usr}}/bin"
-    else
-        BIN_DIR="$HOME/.local/bin"
-    fi
+    BIN_DIR="$HOME/.local/bin"
 fi
 
 if [ -n "${DCODE_VERSION:-}" ]; then

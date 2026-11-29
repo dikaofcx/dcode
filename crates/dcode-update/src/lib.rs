@@ -213,9 +213,10 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 fn asset_for<'a>(release: &'a Release, triple: &str) -> Option<&'a Asset> {
     // The updater reads tar.gz on every platform (Windows ships one too), so no
     // zip decoder is needed; .zip assets exist for manual downloads only.
-    release.assets.iter().find(|asset| {
-        asset.name.contains(triple) && asset.name.ends_with(".tar.gz")
-    })
+    release
+        .assets
+        .iter()
+        .find(|asset| asset.name.contains(triple) && asset.name.ends_with(".tar.gz"))
 }
 
 fn asset_for_family<'a>(release: &'a Release, triple: &str) -> Option<&'a Asset> {
@@ -523,8 +524,8 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
         ));
     }
     let triple = target_triple()?;
-    let asset =
-        asset_for_family(&release, triple).ok_or_else(|| anyhow!("no release asset for {triple}"))?;
+    let asset = asset_for_family(&release, triple)
+        .ok_or_else(|| anyhow!("no release asset for {triple}"))?;
     let checksum = checksum_for(&release, &asset.name)
         .ok_or_else(|| anyhow!("no checksum asset for {}", asset.name))?;
 

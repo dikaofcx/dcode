@@ -17,6 +17,12 @@ TUI · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Goog
 
 </div>
 
+The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
+`main` and can be ahead of the latest published release. The release badge and
+[Releases](https://github.com/dikaofcx/dcode/releases) refer to published
+downloads, not necessarily the features on `main`; see the
+[changelog](changelog/CHANGELOG.md) for unreleased changes.
+
 ---
 
 ## Why dcode
@@ -89,7 +95,7 @@ Thirteen crates, two binaries (`dcode`, `dcode-daemon`) plus a Python SDK client
 
 ### One command
 
-**macOS / Linux / Termux:**
+**Linux / macOS (when a matching release asset exists):**
 
 ```sh
 curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
@@ -101,10 +107,14 @@ curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
 irm https://dikaofcx.github.io/dcode/install.ps1 | iex
 ```
 
-Both resolve the latest GitHub release for your architecture, verify the
-SHA-256 checksum, install `dcode` (+ `dcode-daemon`) and add it to your `PATH`.
-Pin a version with `$env:DCODE_VERSION = "v0.2.18"` (Windows) or
-`DCODE_VERSION=v0.2.18` (POSIX).
+These scripts resolve a GitHub release for your architecture and verify its
+SHA-256 before installing. The current public release, `v0.2.18`, has only a
+Linux x86_64 asset: macOS, Windows and ARM release installs need a future
+matching asset. Windows adds the destination to the user PATH; on POSIX the
+script prints PATH instructions if needed. For Termux use the source installer
+below; the release installer refuses Termux rather than installing a Linux GNU
+binary. To pin an available version, set `$env:DCODE_VERSION = "v0.2.18"`
+(Windows) or `DCODE_VERSION=v0.2.18` (POSIX) before running the script.
 
 ### From source
 
@@ -146,9 +156,10 @@ limitations.
 
 ### Prebuilt release
 
-Tarballs ship for Linux, macOS and Windows (x86_64 + aarch64), each with a
-matching `.sha256`. From the directory containing both files, verify the
-checksum, then put both binaries on your `PATH`:
+The current release has a Linux x86_64 tarball and matching `.sha256`. The new
+release workflow targets Linux, macOS and Windows (x86_64 + aarch64), but its
+additional archives have not yet been published or verified. For the current
+Linux release, verify the checksum and put both binaries on your `PATH`:
 
 ```bash
 sha256sum -c dcode-*-x86_64-unknown-linux-gnu.tar.gz.sha256
@@ -157,14 +168,14 @@ install -Dm755 dcode-*/dcode ~/.local/bin/dcode
 install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
 ```
 
-On Windows, extract the `x86_64-pc-windows-msvc` tarball with `tar -xzf` and
-copy `dcode.exe` / `dcode-daemon.exe` to any folder on `PATH`.
+When a Windows archive becomes available, it is intended to contain `dcode.exe`
+and `dcode-daemon.exe` for manual extraction and installation.
 
 ### Requirements
 
 - Rust stable (edition 2021) — only for building from source
-- Windows builds run natively (`cmd.exe` shell for commands); macOS and Linux
-  are first-class; Termux is supported via `packaging/install.sh`
+- Source installers exist for Linux, macOS, Windows and Termux; platform
+  verification and limitations are described in [platform notes](docs/PLATFORMS.md)
 - Linux: `bwrap` sandbox (sandbox requests fail rather than silently running
   unsandboxed when bubblewrap is unavailable) and headless Chrome paths
 - Optional: `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3`, MCP servers
@@ -281,7 +292,8 @@ crash-atomic, and path-based validation is subject to filesystem races.
 Compact five-line D mark, animated activity in the header, chat and composer,
 live context meter, hidden-by-default session sidebar, slash-command overlay and
 markdown rendering. Set `DCODE_REDUCE_MOTION=1` to disable status animation;
-any value set for this variable enables reduced motion.
+any value set for this variable enables reduced motion. The total draft input,
+including pasted text, is limited to 1 MiB.
 
 | Key | Action |
 |---|---|
@@ -365,8 +377,10 @@ dcode init             # create user dcode.json and scaffold project settings, m
 dcode completions bash # bash | zsh | fish | powershell
 ```
 
-The self-updater currently supports Linux x86_64 only; other platforms use the
-source install path. Details: [`docs/UPDATING.md`](docs/UPDATING.md) and the
+The current public release has only a Linux x86_64 asset. The source updater can
+select additional Linux, macOS and Windows targets, but the new paths are not
+verified end-to-end and Windows self-replacement may fail. Termux uses a source
+install. See [`docs/UPDATING.md`](docs/UPDATING.md) and the
 [platform matrix](docs/PLATFORMS.md).
 
 ## Local telemetry and diagnostics
