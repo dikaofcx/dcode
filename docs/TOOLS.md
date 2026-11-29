@@ -31,8 +31,10 @@ can be used only when that exact IP is explicitly allowlisted. `browser_open`
 remains in the schema for compatibility but is disabled: an unrestricted
 headless browser could follow redirects or fetch private subresources.
 
-Every call goes through permission rules, approval and hooks; workspace path
-validation applies where relevant.
+Calls follow applicable deny and permission rules. Serial dispatch uses
+approval and configured hooks where appropriate; eligible parallel reads check
+deny and permission rules but bypass approval and hooks. File-tool path validation
+applies to relevant workspace paths, not shell commands.
 
 Risk is policy-based, not a complete capability boundary: destructive calls
 include shell/background commands, deletion, patch/workspace edits, checks,
@@ -80,7 +82,8 @@ review the branches and re-delegate from the current base instead.
 ## Safe batching and verification
 
 Independent built-in local reads (`read_file`, `read_many`, `list_files`, `search`,
-`file_info`, read-only Git queries, and `env_info`) returned in one model response
+`file_info`, `list_skills`, `read_skill`, read-only Git queries, and `env_info`)
+returned in one model response
 may run concurrently, in groups of at most eight. Results are fed back in the
 model's original call order. `semantic_search` remains serial because it refreshes
 and writes the local index. Writes, shell/check commands, network requests, MCP

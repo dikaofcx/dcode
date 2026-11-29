@@ -3,9 +3,9 @@
 ```bash
 dcode update --check        # current vs latest, no download
 dcode update --check --json # machine-readable
-dcode update                # install latest release
-dcode update --force        # reinstall current release
-dcode update --tag v0.2.16   # pin a release
+dcode update                # install latest published release if newer
+dcode update --force        # reinstall selected release, even if older
+dcode update --tag v0.2.16   # select a release (add --force if not newer)
 ```
 
 The updater:
@@ -15,8 +15,13 @@ The updater:
 3. verifies the published SHA-256;
 4. extracts to a temporary directory;
 5. runs the downloaded binary with `--version`;
-6. atomically renames it over the current binary and updates `dcode-daemon`
-   alongside it.
+6. stages replacement of the current binary and, when present, `dcode-daemon`;
+   each same-directory rename is atomic, but the pair is not one atomic operation.
+   On failure, rollback is attempted and can itself fail.
+
+“Latest” means the latest published GitHub Release, not the source on `main`.
+The source version is currently `0.3.0` (unreleased), while the latest public
+release is `v0.2.18`; `--force` can therefore install an older published build.
 
 The source now selects Linux, macOS and Windows x86_64/ARM64 assets when they
 exist, but the latest public release currently contains only Linux x86_64.
@@ -25,8 +30,9 @@ in particular, replacement of a running Windows executable may fail. Termux
 uses a source build and has no Android release asset. See
 [`PLATFORMS.md`](PLATFORMS.md) for the current limits.
 
-No update is installed when the checksum or version does not match. A failed
-download never leaves a half-written binary.
+A checksum mismatch prevents installation. The downloaded `dcode --version`
+output must match the release version. A failed download does not replace the
+installed binary; replacement and rollback limitations are described above.
 
 Termux/Android installs are built from source; `dcode update` does not select or
 install an Android release binary. Update the checkout used for your source

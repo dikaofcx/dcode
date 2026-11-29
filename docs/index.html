@@ -499,7 +499,7 @@
       </div>
       <p class="kicker"><span class="status-dot" aria-hidden="true"></span>main source v{{stats.version}} · Rust · local-first · MIT</p>
       <h1 id="hero-title">A coding agent<br><span class="soft">you can audit.</span></h1>
-      <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an embeddable SDK and a headless daemon. dcode runs locally, but prompts and relevant context are sent to your configured LLM provider; this is separate from telemetry, which is local-only.</p>
+      <p class="lede">{{stats.binaries}} native binaries. <strong>{{stats.tools}} built-in tools</strong>, MCP and LSP over stdio, {{stats.providers}} provider protocols, a TUI, an embeddable SDK and a headless daemon. dcode runs locally, but prompts and relevant context are sent to your configured LLM provider; this is separate from telemetry, which is local-only.</p>
 
       <div class="install-bar">
         <code id="install-cmd"><span class="sign">$</span> curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh</code>
@@ -517,8 +517,8 @@
 
       <ul class="chips" aria-label="Project facts">
         <li class="chip live">Linux x86_64</li>
-        <li class="chip">{{stats.tools}} tools</li>
-        <li class="chip">{{stats.crates}} crates</li>
+        <li class="chip">{{stats.tools}} built-in tools</li>
+        <li class="chip">{{stats.crates}} member crates + root package</li>
         <li class="chip">no account</li>
       </ul>
     </div>
@@ -590,7 +590,7 @@
         <p class="index">03 / tools</p>
         <div>
           <h2 id="tools-title">Everything is a tool call.</h2>
-          <p class="section-sub">The agent can request registered tools through a common policy and approval path. Network tools need host permission, and browser execution is currently disabled.</p>
+          <p class="section-sub">The agent can request registered tools subject to deny and permission rules; approval and hooks apply where relevant. Network tools need host permission, and browser execution is currently disabled.</p>
         </div>
       </div>
 
@@ -704,9 +704,9 @@
       <div class="section-body">
         <div class="facts reveal">
           <div class="fact"><b>{{stats.tools}}</b><span>workspace tools</span></div>
-          <div class="fact"><b>{{stats.crates}}</b><span>Rust crates</span></div>
+          <div class="fact"><b>{{stats.crates}}</b><span>listed workspace crates, plus the root package</span></div>
           <div class="fact"><b>{{stats.providers}}</b><span>provider protocols</span></div>
-          <div class="fact"><b>{{stats.tests}}</b><span>unit + integration tests</span></div>
+          <div class="fact"><b>{{stats.tests}}</b><span>declared Rust test functions</span></div>
         </div>
         <p class="numbers-note reveal">Scripted harness: {{stats.harness_cases}} cases in <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/main/examples/cases.json">examples/cases.json ↗</a>. Performance varies by machine and configuration; run <code>dcode bench</code> and <code>bench/compare.py</code> locally. <a class="text-link" href="https://github.com/dikaofcx/dcode#benchmark">Method ↗</a></p>
       </div>
@@ -718,8 +718,8 @@
       <div class="section-head reveal">
         <p class="index">06 / architecture</p>
         <div>
-          <h2 id="architecture-title">{{stats.crates}} crates. {{stats.binaries}} binaries.</h2>
-          <p class="section-sub">Each layer has one job. The TUI only renders. Tools own side effects. The agent owns orchestration. The client owns wire formats.</p>
+          <h2 id="architecture-title">{{stats.crates}} member crates + root package. {{stats.binaries}} binaries.</h2>
+          <p class="section-sub">The TUI handles rendering and input. Tools execute operations; the agent orchestrates the loop and applicable policy. The client handles wire formats.</p>
         </div>
       </div>
 

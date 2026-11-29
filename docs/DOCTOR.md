@@ -4,7 +4,7 @@
 dcode doctor
 ```
 
-Read-only checks:
+Local, non-interactive checks (including a transient workspace write probe):
 
 - workspace writable
 - `git`, `bwrap`, Chrome/Chromium, `rust-analyzer`, `python3` on PATH
