@@ -11,7 +11,7 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | No public APK download or release; locally built debug APK is for sideload/testing |
+| Android app, arm64 | `android/` Gradle project; standalone APK | CI builds and assembles the debug APK for `arm64-v8a`; no emulator or device execution | Review-only debug APK is committed on `beta`; no production APK or GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` gives source-rebuild guidance |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
@@ -34,8 +34,9 @@ workflow has passed and the table says it covers.
 The standalone app links the Rust `dcode-sdk` into an Android JNI library and
 targets API 36, requires Android 8.0 (API 26) or newer, and packages
 `arm64-v8a` only. Build steps and requirements are in
-[`android/README.md`](../android/README.md). The output is a locally debug-signed
-APK; it is not a production-signed or published download.
+[`android/README.md`](../android/README.md). The locally debug-signed APK is
+stored on the `beta` branch for review only; it is not production-signed or a
+GitHub Release asset. Its path and SHA-256 are listed in the Android guide.
 
 The app keeps its workspace in private app storage and supports project ZIP
 import/export; it does not directly access arbitrary folders selected through

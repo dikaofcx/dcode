@@ -147,14 +147,15 @@ a mock build and do not establish that a real-device Termux build succeeds.
 
 ### Android app (arm64 preview)
 
-A standalone arm64 APK can be built from `android/`; it is a separate app from
-the Termux CLI and is not a published release download. It uses an app-private
-workspace with ZIP import/export, supports HTTPS OpenAI-compatible endpoints in
-this preview, and does not bundle Git, language servers, compilers, MCP servers or
-other developer tools. The API key is encrypted with Android Keystore. To build
-the locally debug-signed APK, follow [`android/README.md`](android/README.md);
-the output is `android/app/build/outputs/apk/debug/app-debug.apk`. The app has
-not yet been tested on a physical Android device.
+A standalone arm64 APK is committed on the `beta` branch at
+[`artifacts/android/dcode-0.3.0-arm64-debug.apk`](artifacts/android/dcode-0.3.0-arm64-debug.apk)
+for review only; it is not a production build or GitHub Release asset. It is a
+separate app from the Termux CLI and uses an app-private workspace with ZIP
+import/export. This preview supports HTTPS OpenAI-compatible endpoints, does not
+bundle Git, language servers, compilers, MCP servers or other developer tools,
+and encrypts the API key with Android Keystore. See
+[`android/README.md`](android/README.md) for the SHA-256, build instructions and
+limitations. The app has not yet been tested on a physical Android device.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added a standalone arm64 Android app preview that embeds `dcode-sdk` through JNI, uses an app-private ZIP-import/export workspace, stores the provider key with Android Keystore encryption, and asks for one-time approval for sensitive actions. CI assembles a debug APK; the preview is not physically device-tested and is not a published APK release. See `android/README.md` and `docs/PLATFORMS.md` for limitations.
+- Added a standalone arm64 Android app preview that embeds `dcode-sdk` through JNI, uses an app-private ZIP-import/export workspace, stores the provider key with Android Keystore encryption, and asks for one-time approval for sensitive actions. A debug APK is committed on `beta` for review only, not as a production build or GitHub Release. It has not been physically device-tested; see `android/README.md` and `docs/PLATFORMS.md` for limitations.
 
 ## 0.3.0
 

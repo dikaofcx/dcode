@@ -20,10 +20,12 @@ and GitHub Releases for available downloads.
    the version heading in the changelog, commit them, and tag the matching commit
    as `v<version>`.
 
-The Android CI job only creates a short-lived, locally debug-signed APK artifact;
-it is not uploaded by the release workflow. Public Android distribution needs
-an explicitly approved release decision and production signing setup. Do not
-publish the debug APK or imply that a tag creates an Android app release.
+The Android CI job creates a short-lived, locally debug-signed APK artifact; it
+is not uploaded by the release workflow. An explicitly approved review copy may
+also be committed to the `beta` branch, but that is not a production build or a
+GitHub Release. Public Android distribution needs a separate release decision
+and production signing setup. Do not imply that a tag creates an Android app
+release.
 
 A `v*` tag starts the release workflow. It verifies the tag against the root
 package version and is configured to build archives and SHA-256 checksums for
