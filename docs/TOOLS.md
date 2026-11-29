@@ -22,8 +22,9 @@ The registered `browser_open` tool is disabled.
   workflows in the current workspace's `.dcode/skills/` directory. Reads are
   capped at 32 KB and reject path traversal and symlink escapes.
 
-`web_fetch` and `http_request` require matching `web_allow_hosts` entries in
-`~/.config/dcode/dcode.json` or `.dcode/config.json`; an empty list denies network
+`web_fetch` and `http_request` require matching `web_allow_hosts` entries in the
+active user config (`dcode.json`; its directory can be changed with
+`DCODE_HOME` or `XDG_CONFIG_HOME`) or `.dcode/config.json`; an empty list denies network
 requests. DNS results are pinned for each checked request, private/reserved
 destinations are rejected, and redirects are not followed. A private IP literal
 can be used only when that exact IP is explicitly allowlisted. `browser_open`
@@ -115,7 +116,8 @@ response schemas.
 
 ## MCP servers
 
-Add local stdio servers to `.dcode/config.json` or `~/.config/dcode/dcode.json`:
+Add local stdio servers to `.dcode/config.json` or the active user config
+(`~/.config/dcode/dcode.json` by default; see [config path precedence](CONFIGURATION.md#configuration-files)):
 
 ```json
 {
