@@ -1,7 +1,8 @@
 # Changelog
 
 ## Unreleased
-### Planned for 0.3.0 (not yet released)
+
+## 0.3.0
 
 - Added an opt-in `vision_model` adapter that summarizes attached images for a non-vision primary model, uses a separately resolved provider/protocol, does not pass tools to the vision model, and requires an explicit endpoint and isolates credentials for a different provider.
 - Added agent-accessible `list_skills` and `read_skill` tools for bounded, read-only Markdown workflows in `.dcode/skills/`.
