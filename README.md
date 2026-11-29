@@ -109,13 +109,14 @@ irm https://dikaofcx.github.io/dcode/install.ps1 | iex
 ```
 
 These scripts resolve a GitHub release for your architecture and verify its
-SHA-256 before installing. The current public release, `v0.2.18`, has only a
-Linux x86_64 asset: macOS, Windows and ARM release installs need a future
-matching asset. Windows adds the destination to the user PATH; on POSIX the
-script prints PATH instructions if needed. For Termux use the source installer
-below; the release installer refuses Termux rather than installing a Linux GNU
-binary. To pin an available version, set `$env:DCODE_VERSION = "v0.2.18"`
-(Windows) or `DCODE_VERSION=v0.2.18` (POSIX) before running the script.
+SHA-256 before installing. Release assets vary by version; check [GitHub
+Releases](https://github.com/dikaofcx/dcode/releases) for a matching archive
+and checksum. The older `v0.2.18` release only provides Linux x86_64. Windows
+adds the destination to the user PATH; on POSIX the script prints PATH
+instructions if needed. For Termux use the source installer below; the release
+installer refuses Termux rather than installing a Linux GNU binary. To pin an
+available version, set `$env:DCODE_VERSION = "v0.3.0"` (Windows) or
+`DCODE_VERSION=v0.3.0` (POSIX) before running the script.
 
 ### From source
 
@@ -408,10 +409,9 @@ dcode init             # create user dcode.json and scaffold project settings, m
 dcode completions bash # bash | zsh | fish | powershell
 ```
 
-The current public release has only a Linux x86_64 asset. The source updater can
-select additional Linux, macOS and Windows targets, but the new paths are not
-verified end-to-end and Windows self-replacement may fail. Termux uses a source
-install. See [`docs/UPDATING.md`](docs/UPDATING.md) and the
+The source updater can select Linux, macOS and Windows targets when matching
+release assets exist. The newer non-Linux-x86_64 paths are not verified
+end-to-end and Windows self-replacement may fail. Termux uses a source install. See [`docs/UPDATING.md`](docs/UPDATING.md) and the
 [platform matrix](docs/PLATFORMS.md).
 
 ## Local telemetry and diagnostics
