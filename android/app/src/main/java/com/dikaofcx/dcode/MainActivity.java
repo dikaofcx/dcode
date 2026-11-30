@@ -37,7 +37,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.speech.SpeechRecognizer;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.TextPaint;
@@ -145,6 +147,7 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService updaterWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService projectSearchWorker = Executors.newSingleThreadExecutor();
     private LinearLayout appShell;
     private LinearLayout root;
     private FrameLayout pageHost;
@@ -176,6 +179,7 @@ public final class MainActivity extends Activity {
     private View thinkingIndicator;
     private TextView thinkingStatusLabel;
     private File workspace;
+    private ProjectFileBrowserView projectBrowserView;
     private long sessionId;
     private boolean selectingSavedSessions;
     private final java.util.LinkedHashSet<String> selectedSavedSessions = new java.util.LinkedHashSet<>();
@@ -204,9 +208,12 @@ public final class MainActivity extends Activity {
     private final Handler updateProgressHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceRetryHandler = new Handler(Looper.getMainLooper());
     private final Handler voiceTimerHandler = new Handler(Looper.getMainLooper());
+    private final Handler projectSearchHandler = new Handler(Looper.getMainLooper());
     private Runnable updateProgressPoller;
     private Runnable updateCheckTimeout;
     private long updateCheckGeneration;
+    private Runnable projectSearchDebouncer;
+    private volatile long projectSearchGeneration;
     private Runnable voiceRetryRunnable;
     private Runnable voiceTimerRunnable;
     private Dialog attachmentSheet;
@@ -813,6 +820,7 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildProjectPage() {
         LinearLayout page = createPageShell("Project");
+        projectBrowserView = null;
         LinearLayout content = pageContent;
         TextView name = text(projectName, 19, COLOR_TEXT, true);
         name.setPadding(dp(2), dp(4), dp(2), dp(8));
@@ -876,8 +884,10 @@ public final class MainActivity extends Activity {
                     ? "Grant storage access, then connect a local Project folder. The app-private workspace is not being used as a substitute."
                     : "Connect a local Project folder to resume agent work and open its files. The app-private workspace is not being used as a substitute.");
         } else {
+            addPageButton(content, "Search Project", this::showProjectSearch);
             try {
                 ProjectFileBrowserView browser = new ProjectFileBrowserView(this, workspace);
+                projectBrowserView = browser;
                 LinearLayout.LayoutParams browserParams = new LinearLayout.LayoutParams(-1, dp(440));
                 browserParams.bottomMargin = dp(14);
                 content.addView(browser, browserParams);
@@ -890,6 +900,193 @@ public final class MainActivity extends Activity {
         addPageButton(content, "Termux shell setup…", this::showTermuxSetup);
         addPageNote(content, "The file browser and Rust agent use the same directory shown above. Termux must be installed and authorized separately for its packages and commands to be available.");
         return page;
+    }
+
+    private void showProjectSearch() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the selected Project folder before searching its files.");
+            renderPage("project");
+            return;
+        }
+        if (workspace == null || !workspace.isDirectory()) {
+            toast("The active Project folder is unavailable.");
+            return;
+        }
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextSize(16);
+        input.setTextColor(COLOR_TEXT);
+        input.setHintTextColor(COLOR_MUTED);
+        input.setHint("Search file names or code");
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_MD));
+        panel.addView(input, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView searchStatus = text(
+                "Type at least two characters to search the active Project.", 12, COLOR_MUTED, false);
+        searchStatus.setPadding(dp(2), dp(8), dp(2), dp(6));
+        panel.addView(searchStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        LinearLayout resultRows = new LinearLayout(this);
+        resultRows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(resultRows, new ScrollView.LayoutParams(-1, -2));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(320)));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Search Project")
+                .setView(panel)
+                .setNegativeButton("Close", null)
+                .create();
+        dialog.setOnDismissListener(ignored -> {
+            projectSearchGeneration++;
+            if (projectSearchDebouncer != null) {
+                projectSearchHandler.removeCallbacks(projectSearchDebouncer);
+                projectSearchDebouncer = null;
+            }
+        });
+        showAnimatedDialog(dialog);
+
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                scheduleProjectSearch(s.toString(), searchStatus, resultRows, dialog, false);
+            }
+            @Override public void afterTextChanged(Editable editable) {}
+        });
+        input.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId != EditorInfo.IME_ACTION_SEARCH) return false;
+            scheduleProjectSearch(input.getText().toString(), searchStatus, resultRows, dialog, true);
+            Object service = getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (service instanceof InputMethodManager) {
+                ((InputMethodManager) service).hideSoftInputFromWindow(input.getWindowToken(), 0);
+            }
+            return true;
+        });
+        input.requestFocus();
+        projectSearchHandler.postDelayed(() -> {
+            if (!dialog.isShowing()) return;
+            Object service = getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (service instanceof InputMethodManager) {
+                ((InputMethodManager) service).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+            }
+        }, 180L);
+    }
+
+    private void scheduleProjectSearch(String query, TextView searchStatus, LinearLayout resultRows,
+                                       AlertDialog dialog, boolean immediate) {
+        long generation = ++projectSearchGeneration;
+        if (projectSearchDebouncer != null) projectSearchHandler.removeCallbacks(projectSearchDebouncer);
+        String trimmed = query.trim();
+        int queryCodePoints = trimmed.codePointCount(0, trimmed.length());
+        resultRows.removeAllViews();
+        if (queryCodePoints < 2) {
+            searchStatus.setText("Type at least two characters to search the active Project.");
+            return;
+        }
+        if (queryCodePoints > 256) {
+            searchStatus.setText("Search is limited to 256 characters.");
+            return;
+        }
+        searchStatus.setText("Search starts when you pause typing…");
+
+        projectSearchDebouncer = () -> {
+            if (generation != projectSearchGeneration || !dialog.isShowing()) return;
+            searchStatus.setText("Searching the Rust Project index…");
+            projectSearchWorker.execute(() -> {
+                if (generation != projectSearchGeneration || isFinishing() || isDestroyed()) return;
+                try {
+                    String json = DcodeBridge.nativeSearchProject(workspace.getAbsolutePath(), trimmed, 20);
+                    runOnUiThread(() -> {
+                        if (generation != projectSearchGeneration || !dialog.isShowing() || isDestroyed()) return;
+                        if (json == null || json.startsWith("Dcode error:")) {
+                            String error = json == null ? "Search returned no result." : json;
+                            searchStatus.setText(error);
+                            return;
+                        }
+                        renderProjectSearchResults(json, searchStatus, resultRows, dialog);
+                    });
+                } catch (Throwable error) {
+                    String message = error.getMessage() == null
+                            ? error.getClass().getSimpleName() : error.getMessage();
+                    runOnUiThread(() -> {
+                        if (generation == projectSearchGeneration && dialog.isShowing() && !isDestroyed()) {
+                            searchStatus.setText("Search failed: " + message);
+                        }
+                    });
+                }
+            });
+        };
+        if (immediate) projectSearchHandler.post(projectSearchDebouncer);
+        else projectSearchHandler.postDelayed(projectSearchDebouncer, 300L);
+    }
+
+    private void renderProjectSearchResults(String json, TextView searchStatus,
+                                            LinearLayout resultRows, AlertDialog dialog) {
+        resultRows.removeAllViews();
+        try {
+            JSONArray hits = new JSONArray(json);
+            if (hits.length() == 0) {
+                searchStatus.setText("No matches in files included by the Project's ignore rules.");
+                return;
+            }
+            searchStatus.setText(hits.length() + " result" + (hits.length() == 1 ? "" : "s")
+                    + " · tap a file to open it");
+            for (int i = 0; i < hits.length(); i++) {
+                JSONObject hit = hits.optJSONObject(i);
+                if (hit == null) continue;
+                String path = hit.optString("path", "");
+                if (path.isEmpty()) continue;
+                String snippet = hit.optString("snippet", "");
+
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(dp(12), dp(9), dp(12), dp(9));
+                row.setMinimumHeight(dp(60));
+                row.setFocusable(true);
+                row.setClickable(true);
+                row.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 24), UiTokens.RADIUS_SM));
+
+                TextView filePath = text(path, 14, COLOR_ACCENT, true);
+                filePath.setMaxLines(1);
+                filePath.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                row.addView(filePath, new LinearLayout.LayoutParams(-1, -2));
+
+                TextView preview = text(snippet.isEmpty() ? "File name match · tap to open" : snippet,
+                        12, COLOR_MUTED, false);
+                preview.setMaxLines(2);
+                preview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+                row.setContentDescription(path + (snippet.isEmpty() ? "" : ". " + snippet)
+                        + ". Open file in Project editor.");
+                row.setOnClickListener(view -> {
+                    dialog.dismiss();
+                    ProjectFileBrowserView browser = projectBrowserView;
+                    if (browser == null) {
+                        toast("The Project browser is no longer available. Reopen the Project page.");
+                        return;
+                    }
+                    try {
+                        browser.openRelativeFile(path);
+                    } catch (Exception error) {
+                        toast("Could not open search result: " + error.getMessage());
+                    }
+                });
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+                rowParams.bottomMargin = dp(6);
+                resultRows.addView(row, rowParams);
+            }
+        } catch (Exception error) {
+            searchStatus.setText("Could not read search results: " + error.getMessage());
+        }
     }
 
     private LinearLayout buildMorePage() {
@@ -2146,7 +2343,9 @@ public final class MainActivity extends Activity {
                 float radius = baseRadius * (0.78f + 0.42f * pulse);
                 canvas.drawCircle(firstX + i * spacing, centerY, radius, dotsPaint);
             }
-            if (isAttachedToWindow()) postInvalidateOnAnimation();
+            if (isAttachedToWindow() && getVisibility() == View.VISIBLE) {
+                postInvalidateOnAnimation();
+            }
         }
     }
 
@@ -4558,6 +4757,13 @@ public final class MainActivity extends Activity {
         removeThinkingIndicator();
         finishVoiceConversation();
         closeSession();
+        projectSearchGeneration++;
+        if (projectSearchDebouncer != null) {
+            projectSearchHandler.removeCallbacks(projectSearchDebouncer);
+            projectSearchDebouncer = null;
+        }
+        projectSearchHandler.removeCallbacksAndMessages(null);
+        projectSearchWorker.shutdownNow();
         worker.shutdownNow();
         super.onDestroy();
     }

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use dcode_core::{AgentEvent, Approval, Approver, Config, ResolvedModel};
 use dcode_sdk::{Session, SessionBuilder};
 use dcode_tools::{ShellResult, ShellRunner};
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 mod server;
@@ -20,6 +21,13 @@ mod voice_call;
 static NEXT_SESSION_ID: AtomicI64 = AtomicI64::new(1);
 static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<Mutex<NativeSession>>>>> = OnceLock::new();
 static VOICE_CALL: OnceLock<Mutex<voice_call::VoiceCallController>> = OnceLock::new();
+static PROJECT_SEARCH_CACHE: OnceLock<Mutex<Option<ProjectSearchCache>>> = OnceLock::new();
+
+struct ProjectSearchCache {
+    root: PathBuf,
+    index: dcode_index::WorkspaceIndex,
+    refreshed_at: Instant,
+}
 
 struct NativeSession {
     runtime: Runtime,
@@ -470,6 +478,62 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeListSessions(
     let result = (|| -> anyhow::Result<String> {
         let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
         Ok(server::session_list_json(&workspace))
+    })();
+    match result {
+        Ok(value) => into_java_string(&mut env, value),
+        Err(error) => into_java_string(&mut env, error_string(error)),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeSearchProject(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    workspace: JString<'_>,
+    query: JString<'_>,
+    limit: jint,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let workspace = PathBuf::from(java_string(&mut env, &workspace)?).canonicalize()?;
+        if !workspace.is_dir() {
+            anyhow::bail!("Project search root is not a directory");
+        }
+        let query = java_string(&mut env, &query)?;
+        let query = query.trim();
+        let query_length = query.chars().count();
+        if query_length > 256 {
+            anyhow::bail!("Project search is limited to 256 characters");
+        }
+        if query_length < 2 {
+            return Ok("[]".to_owned());
+        }
+
+        let shared = PROJECT_SEARCH_CACHE.get_or_init(|| Mutex::new(None));
+        let mut cache = shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Android Project search index lock was poisoned"))?;
+        let refresh = cache.as_ref().map_or(true, |current| {
+            current.root != workspace || current.refreshed_at.elapsed() >= Duration::from_secs(2)
+        });
+        if refresh {
+            if let Some(current) = cache.as_mut().filter(|current| current.root == workspace) {
+                current.index.refresh()?;
+                current.refreshed_at = Instant::now();
+            } else {
+                let mut index = dcode_index::WorkspaceIndex::new(&workspace);
+                index.refresh()?;
+                *cache = Some(ProjectSearchCache {
+                    root: workspace.clone(),
+                    index,
+                    refreshed_at: Instant::now(),
+                });
+            }
+        }
+        let hits = cache
+            .as_ref()
+            .map(|current| current.index.search(query, limit.clamp(1, 30) as usize))
+            .unwrap_or_default();
+        serde_json::to_string(&hits).context("serialize Project search results")
     })();
     match result {
         Ok(value) => into_java_string(&mut env, value),

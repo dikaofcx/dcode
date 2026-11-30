@@ -441,8 +441,13 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
             } else {
                 println!(
-                    "index: {} files · {} updated · {} reused · {} removed · {} terms",
-                    stats.files, stats.updated, stats.reused, stats.removed, stats.terms
+                    "index: {} files · {} scanned · {} updated · {} reused · {} removed · {} terms",
+                    stats.files,
+                    stats.scanned,
+                    stats.updated,
+                    stats.reused,
+                    stats.removed,
+                    stats.terms
                 );
                 println!("path: {}", stats.path);
             }

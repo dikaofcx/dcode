@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-beta.16
+- Added a bounded incremental Rust Project index that honors root and nested `.gitignore` rules, prunes ignored subtrees, refreshes changed files using robust change tokens, searches filenames and contents, and performs Unicode-aware case-insensitive matching.
+- Added a native Project search dialog with debounced queries, stale-result suppression, a dedicated worker, bounded result previews, and direct opening of hits in the existing Project editor. Activity teardown cancels pending work.
+- Bumped the universal Android review APK to version code 19 while preserving beta.15's debug signer, so beta.15 can update in place. The older `0.3.0` beta still requires exporting its workspace and uninstalling first.
+- Kept the CLI and Termux source installer at version `0.3.1`; shared Rust indexing improvements do not change their package version.
+- Rust formatting, full workspace tests, strict Clippy, the release-mode workspace build, and the 11/11 example harness passed. Installer regression tests, JNI bridge compilation, Android unit tests and the four-ABI APK build, website checks, and release-note extraction also passed. No Android device or emulator was used; Project folder permissions and runtime search/editor behavior remain unverified on-device.
+
 ## 0.4.0-beta.15
 - Bumped the universal Android review build to version code 18, preserving beta.14's debug signing certificate so beta.14 can update in place.
 - Added direct Project access for supported local shared-storage folders, an in-app Project file browser/editor, ZIP merge support, Termux command/process integration, and saved-session controls. These Android/Termux behaviors remain unverified on a physical device.
@@ -181,3 +188,4 @@
 ## 0.1.0
 
 - Initial Rust workspace: core, client, tools, agent, harness, TUI.
+- Rust formatting, full workspace tests, strict Clippy, the release-mode workspace build, and the 11/11 example harness passed. Installer regression tests, JNI bridge compilation, Android unit tests and the four-ABI APK build, website checks, and release-note extraction also passed. No Android device or emulator was used; Project folder permissions and runtime search/editor behavior remain unverified on-device.

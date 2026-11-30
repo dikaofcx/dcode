@@ -1,9 +1,11 @@
 //! Incremental workspace index for term search.
 //!
-//! The index stores per-file term counts and reuses entries when size and mtime
-//! are unchanged. Search reads only the top files for snippets.
+//! The index stores per-file term counts, honors project `.gitignore` rules,
+//! and reuses entries when metadata and a platform change token are unchanged.
+//! Search reads only the top files for snippets.
 
 use anyhow::{Context, Result};
+use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
@@ -11,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAX_TERMS: usize = 2_000;
 const MAX_FILE: u64 = 512_000;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -21,6 +23,8 @@ pub struct FileEntry {
     pub path: String,
     pub size: u64,
     pub mtime: u64,
+    #[serde(default)]
+    pub change_token: String,
     pub terms: BTreeMap<String, u32>,
 }
 
@@ -33,6 +37,7 @@ struct IndexFile {
 #[derive(Debug, Serialize)]
 pub struct IndexStats {
     pub files: usize,
+    pub scanned: usize,
     pub updated: usize,
     pub reused: usize,
     pub removed: usize,
@@ -96,6 +101,31 @@ fn mtime(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(unix)]
+fn change_token(_path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!(
+        "{}:{}:{}:{}",
+        meta.dev(),
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    ))
+}
+
+#[cfg(not(unix))]
+fn change_token(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+
+    if meta.len() > MAX_FILE {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
+}
+
 fn safe_indexed_file(root: &Path, relative: &str) -> Option<PathBuf> {
     let relative_path = Path::new(relative);
     if relative_path.as_os_str().is_empty()
@@ -128,7 +158,7 @@ fn terms(text: &str) -> BTreeMap<String, u32> {
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for token in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         if token.len() > 1 {
-            *counts.entry(token.to_ascii_lowercase()).or_default() += 1;
+            *counts.entry(token.to_lowercase()).or_default() += 1;
         }
     }
     if counts.len() > MAX_TERMS {
@@ -140,8 +170,12 @@ fn terms(text: &str) -> BTreeMap<String, u32> {
     counts
 }
 
-fn build_entry(root: &Path, path: &Path) -> Option<FileEntry> {
-    let meta = path.metadata().ok()?;
+fn build_entry(
+    root: &Path,
+    path: &Path,
+    meta: &std::fs::Metadata,
+    change_token: String,
+) -> Option<FileEntry> {
     if meta.len() > MAX_FILE {
         return None;
     }
@@ -154,45 +188,48 @@ fn build_entry(root: &Path, path: &Path) -> Option<FileEntry> {
     Some(FileEntry {
         path: rel,
         size: meta.len(),
-        mtime: mtime(&meta),
+        mtime: mtime(meta),
+        change_token,
         terms: terms(&text),
     })
 }
 
-fn scan(root: &Path) -> Vec<PathBuf> {
+fn scan(root: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.file_type() else {
-                continue;
+    let mut walker = WalkBuilder::new(root);
+    walker
+        .standard_filters(false)
+        .hidden(false)
+        .parents(false)
+        .git_ignore(true)
+        .require_git(false)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let Some(file_type) = entry.file_type() else {
+                return true;
             };
-            if meta.is_symlink() {
-                continue;
+            if !file_type.is_dir() {
+                return true;
             }
-            if meta.is_dir() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.')
-                    || name == "target"
-                    || name == "node_modules"
-                    || name == "dist"
-                {
-                    continue;
-                }
-                stack.push(path);
-            } else if meta.is_file() {
-                files.push(path);
-            }
+            let name = entry.file_name().to_string_lossy();
+            !(name.starts_with('.') || matches!(name.as_ref(), "target" | "node_modules" | "dist"))
+        });
+    for item in walker.build() {
+        let entry = item.context("scan workspace while applying .gitignore rules")?;
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            files.push(entry.into_path());
         }
     }
-    files
+    files.sort();
+    Ok(files)
 }
 
-fn refresh_data(root: &Path, data: &mut IndexFile) -> (usize, usize, usize, usize) {
+fn refresh_data(root: &Path, data: &mut IndexFile) -> Result<(usize, usize, usize, usize, usize)> {
     let old: HashMap<String, FileEntry> = std::mem::take(&mut data.files)
         .into_iter()
         .map(|entry| (entry.path.clone(), entry))
@@ -201,7 +238,9 @@ fn refresh_data(root: &Path, data: &mut IndexFile) -> (usize, usize, usize, usiz
     let mut files = Vec::new();
     let mut updated = 0usize;
     let mut reused = 0usize;
-    for path in scan(root) {
+    let scanned_files = scan(root)?;
+    let scanned = scanned_files.len();
+    for path in scanned_files {
         let rel = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -211,14 +250,24 @@ fn refresh_data(root: &Path, data: &mut IndexFile) -> (usize, usize, usize, usiz
             Ok(meta) => meta,
             Err(_) => continue,
         };
-        if let Some(entry) = remaining.remove(&rel) {
-            if entry.size == meta.len() && entry.mtime == mtime(&meta) {
+        let previous = remaining.remove(&rel);
+        if meta.len() > MAX_FILE {
+            continue;
+        }
+        let Some(change_token) = change_token(&path, &meta) else {
+            continue;
+        };
+        if let Some(entry) = previous {
+            if entry.size == meta.len()
+                && entry.mtime == mtime(&meta)
+                && entry.change_token == change_token
+            {
                 files.push(entry);
                 reused += 1;
                 continue;
             }
         }
-        if let Some(entry) = build_entry(root, &path) {
+        if let Some(entry) = build_entry(root, &path, &meta, change_token) {
             files.push(entry);
             updated += 1;
         }
@@ -227,7 +276,7 @@ fn refresh_data(root: &Path, data: &mut IndexFile) -> (usize, usize, usize, usiz
     let term_count = files.iter().map(|entry| entry.terms.len()).sum();
     data.version = VERSION;
     data.files = files;
-    (updated, reused, removed, term_count)
+    Ok((updated, reused, removed, term_count, scanned))
 }
 
 fn atomic_save(root: &Path, data: &IndexFile) -> Result<PathBuf> {
@@ -286,10 +335,11 @@ impl WorkspaceIndex {
             version: VERSION,
             files: Vec::new(),
         });
-        let (updated, reused, removed, terms) = refresh_data(&self.root, &mut self.data);
+        let (updated, reused, removed, terms, scanned) = refresh_data(&self.root, &mut self.data)?;
         let path = atomic_save(&self.root, &self.data)?;
         Ok(IndexStats {
             files: self.data.files.len(),
+            scanned,
             updated,
             reused,
             removed,
@@ -309,7 +359,7 @@ impl WorkspaceIndex {
         let terms: Vec<String> = query
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .filter(|term| term.len() > 1)
-            .map(|term| term.to_ascii_lowercase())
+            .map(str::to_lowercase)
             .collect();
         if terms.is_empty() {
             return Vec::new();
@@ -324,14 +374,14 @@ impl WorkspaceIndex {
                 for term in &terms {
                     score += entry.terms.get(term).copied().unwrap_or(0) as usize;
                 }
-                if score == 0 {
-                    return None;
-                }
-                let path = entry.path.to_ascii_lowercase();
+                let path = entry.path.to_lowercase();
                 for term in &terms {
                     if path.contains(term) {
                         score += 2;
                     }
+                }
+                if score == 0 {
+                    return None;
                 }
                 Some((
                     Hit {
@@ -354,9 +404,8 @@ impl WorkspaceIndex {
                 hit.snippet = text
                     .lines()
                     .find(|line| {
-                        terms
-                            .iter()
-                            .any(|term| line.to_ascii_lowercase().contains(term))
+                        let folded = line.to_lowercase();
+                        terms.iter().any(|term| folded.contains(term))
                     })
                     .unwrap_or("")
                     .trim()
@@ -404,10 +453,101 @@ mod tests {
         let mut index = WorkspaceIndex::load_or_build(&root).unwrap();
         let first = index.refresh().unwrap();
         assert_eq!(first.files, 1);
+        assert_eq!(first.scanned, 1);
         assert_eq!(first.reused, 1);
         assert!(search_text(&root, "needle", 5)
             .unwrap()
             .contains("src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn respects_gitignore_negation_and_nested_rules() {
+        let root = workspace("gitignore_rules");
+        std::fs::write(root.join(".gitignore"), "*.tmp\n!important.tmp\n").unwrap();
+        std::fs::write(root.join("ignored.tmp"), "ignoredunique_token").unwrap();
+        std::fs::write(root.join("important.tmp"), "includedunique_token").unwrap();
+        std::fs::create_dir_all(root.join("src/private")).unwrap();
+        std::fs::write(root.join("src/.gitignore"), "private/\n").unwrap();
+        std::fs::write(root.join("src/private/secret.rs"), "nestedignored_token").unwrap();
+        std::fs::write(root.join("src/public.rs"), "publicunique_token").unwrap();
+
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+        assert!(index.search("ignoredunique_token", 10).is_empty());
+        assert!(index.search("nestedignored_token", 10).is_empty());
+        assert!(index
+            .search("includedunique_token", 10)
+            .iter()
+            .any(|hit| hit.path == "important.tmp"));
+        assert!(index
+            .search("publicunique_token", 10)
+            .iter()
+            .any(|hit| hit.path == "src/public.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_matches_file_paths_without_content_matches() {
+        let root = workspace("path_search");
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+        let hits = index.search("lib", 10);
+        assert!(hits.iter().any(|hit| hit.path == "src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_matches_accented_content_and_file_paths_case_insensitively() {
+        let root = workspace("unicode_case");
+        let path = root.join("src/Äpfel.rs");
+        std::fs::write(&path, "MÄDCHENTOKEN\n").unwrap();
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+
+        assert!(index
+            .search("äPFEL", 10)
+            .iter()
+            .any(|hit| hit.path == "src/Äpfel.rs"));
+        assert!(index
+            .search("mädchentoken", 10)
+            .iter()
+            .any(|hit| hit.path == "src/Äpfel.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adding_gitignore_rule_removes_previously_indexed_entry() {
+        let root = workspace("gitignore_refresh");
+        let ignored = root.join("src/generated.rs");
+        std::fs::write(&ignored, "stalegeneratedtoken").unwrap();
+        let mut index = WorkspaceIndex::new(&root);
+        index.refresh().unwrap();
+        assert!(!index.search("stalegeneratedtoken", 10).is_empty());
+
+        std::fs::write(root.join(".gitignore"), "src/generated.rs\n").unwrap();
+        let stats = index.refresh().unwrap();
+        assert_eq!(stats.removed, 1, "stats: {stats:?}");
+        assert!(index.search("stalegeneratedtoken", 10).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignored_heavy_subtrees_are_pruned_before_file_scanning() {
+        let root = workspace("gitignore_prune");
+        std::fs::write(root.join(".gitignore"), "vendor/\n").unwrap();
+        std::fs::create_dir_all(root.join("vendor/generated")).unwrap();
+        for number in 0..128 {
+            std::fs::write(
+                root.join(format!("vendor/generated/file_{number}.rs")),
+                "unwantedvendorcontent",
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("src/visible.rs"), "visibleprojecttoken").unwrap();
+
+        let mut index = WorkspaceIndex::new(&root);
+        let stats = index.refresh().unwrap();
+        assert!(stats.scanned < 5, "ignored files were walked: {stats:?}");
+        assert!(index.search("unwantedvendorcontent", 10).is_empty());
+        assert!(!index.search("visibleprojecttoken", 10).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -429,6 +569,7 @@ mod tests {
                     path: relative,
                     size: secret.len() as u64,
                     mtime: 0,
+                    change_token: "tampered".into(),
                     terms: terms(secret),
                 }],
             },
@@ -467,6 +608,42 @@ mod tests {
         assert_eq!(stats.updated, 1, "stats: {stats:?}");
         assert!(index
             .search("notndl", 5)
+            .iter()
+            .any(|hit| hit.path == "src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_same_size_change_even_when_modified_time_is_restored() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = workspace("same_size_restored_mtime");
+        let path = root.join("src/lib.rs");
+        std::fs::write(&path, "fn tokenold() {}\n").unwrap();
+        let mut index = WorkspaceIndex::new(&root);
+        index.refresh().unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        let original_modified = before.modified().unwrap();
+        let original_ctime = (before.ctime(), before.ctime_nsec());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, "fn tokennew() {}\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(original_modified))
+            .unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(after.modified().unwrap(), original_modified);
+        assert_ne!((after.ctime(), after.ctime_nsec()), original_ctime);
+
+        let stats = index.refresh().unwrap();
+        assert_eq!(stats.updated, 1, "stats: {stats:?}");
+        assert!(index.search("tokenold", 10).is_empty());
+        assert!(index
+            .search("tokennew", 10)
             .iter()
             .any(|hit| hit.path == "src/lib.rs"));
         let _ = std::fs::remove_dir_all(&root);
