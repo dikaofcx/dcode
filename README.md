@@ -220,10 +220,12 @@ limitations.
 
 ### Prebuilt release
 
-The current release has a Linux x86_64 tarball and matching `.sha256`. The new
-release workflow targets Linux, macOS and Windows (x86_64 + aarch64), but its
-additional archives have not yet been published or verified. For the current
-Linux release, verify the checksum and put both binaries on your `PATH`:
+The published `v0.3.3` release includes six target archives for Linux, macOS,
+and Windows (x86_64 and aarch64), each with a matching `.sha256` file and a
+combined `SHA256SUMS`. Updater asset selection is implemented; automatic update
+and replacement limits are described in the [platform notes](docs/PLATFORMS.md).
+For a manual Linux x86_64 install, verify the checksum and put both binaries on
+your `PATH`:
 
 ```bash
 sha256sum -c dcode-*-x86_64-unknown-linux-gnu.tar.gz.sha256
@@ -232,8 +234,9 @@ install -Dm755 dcode-*/dcode ~/.local/bin/dcode
 install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
 ```
 
-When a Windows archive becomes available, it is intended to contain `dcode.exe`
-and `dcode-daemon.exe` for manual extraction and installation.
+The Windows target archives contain `dcode.exe` and `dcode-daemon.exe` for
+manual extraction; replacing a running executable through the updater remains
+unverified and may fail.
 
 ### Requirements
 

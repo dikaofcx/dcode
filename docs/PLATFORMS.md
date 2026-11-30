@@ -6,18 +6,18 @@ all runtime integrations work on that operating system.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
-| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | The `v0.2.18` release has a tarball and checksum; updater selects it |
-| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for a matching target; updater target selection is implemented but not verified end-to-end |
-| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
-| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
-| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
+| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | `v0.3.3` archive and checksum published; updater selects it |
+| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.3` archive and checksum published; automatic updater path is not verified end-to-end |
+| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.3` archives and checksums published; automatic updater path is not verified end-to-end |
+| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.3` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
+| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.3` archive and checksum published; update installation is unverified |
 | Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.18` (version code 21); debug-signed review build, not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one older user-reported install at commit `0828268`; current installer behavior is covered only by mocks | No Android CLI release binary; latest reported two-job source build ended in rustc `SIGKILL`; one-job retry and runtime remain unverified |
 
-The `v0.2.18` release has only a Linux x86_64 archive. The source release
-workflow targets Linux, macOS and Windows x86_64/ARM64; check [GitHub
-Releases](https://github.com/dikaofcx/dcode/releases) for the assets actually
-published for each version. Build success does not verify runtime behavior.
+The published `v0.3.3` release includes six target archives (Linux, macOS, and
+Windows on x86_64 and ARM64), each with an individual `.sha256` file and the
+combined `SHA256SUMS`. The older `v0.2.18` release had only Linux x86_64. Build
+success does not verify runtime behavior or automatic updater replacement.
 The public [`install.sh` bootstrap](install.sh) detects Termux and builds its CLI
 from source instead of selecting a GNU/Linux release binary. By default it uses
 `~/.local/share/dcode` for the checkout, then runs `packaging/install.sh`; set
