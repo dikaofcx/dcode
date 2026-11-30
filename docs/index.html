@@ -859,7 +859,7 @@ dcode update --check</pre>
             <p class="setup-note">Requires Android SDK/NDK and Rust; output is a locally debug-signed APK. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/android/README.md">build guide</a>.</p>
           </div>
         </div>
-        <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. The Android app uses private workspace storage with ZIP import/export and supports arm64-v8a, armeabi-v7a, x86_64, and x86. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
+        <p class="caption reveal">Windows source install: run <code>packaging/install.ps1</code> from PowerShell in the cloned repository. It builds and installs into the current user's programs directory. The Android app uses app-private storage before a Project folder is connected; a supported selected local Project folder is intended to become the live working directory for Rust tools and the in-app browser/editor, not a copy-back target. ZIP import/export is available. Cloud document providers and protected Android data folders are unsupported; direct-path behavior remains device-unverified. The APK supports arm64-v8a, armeabi-v7a, x86_64, and x86. See the <a class="text-link" href="https://github.com/dikaofcx/dcode/blob/beta/docs/PLATFORMS.md">platform matrix ↗</a> for CI coverage and limits.</p>
 
         <div class="install-links reveal">
           <a href="https://github.com/dikaofcx/dcode/releases/latest">Published releases</a>
