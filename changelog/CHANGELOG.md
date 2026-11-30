@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Candidate: CLI/Termux 0.3.5; Android 0.4.0-beta.21 (version code 24)
+- Fixed ten independently reproduced issues: release checksum basename handling; workspace search escaping through symlinks; atomic writes colliding with predicted temporary filenames; child processes surviving `process_kill`; JSON-RPC failing to answer LSP server requests; stale failed MCP connections; context compaction separating tool results from their calls; SSE parsing of lone-CR delimiters; `/export` following an outside-workspace parent symlink; and `/resume` opening symlinked session files.
+- Added regression tests for each issue. Post-bump locked workspace tests, strict Clippy, release build, formatting, and the repository check script passed; the example harness passed 11/11. Android Rust bridge tests passed 32/32, GTK desktop tests 5/5, Java host harnesses, Python SDK tests 5/5, and Termux broker tests 4/4. Installer/routing, website, updater checksum/manifest/four-ABI, and Arch source metadata checks passed. The Arch vendored source built and tested offline on Ubuntu; native Arch installation is not claimed because `makepkg`/`pacman` are unavailable. The beta.21 APK v2 signer certificate fingerprint matches beta.20, but full `apksigner` validation and device installation were unavailable. This candidate is not tagged or a GitHub Release; Android device/Termux runtime and the reported error 38 remain unverified on-device.
+
 ## 0.4.0-beta.20
 - Fixed whole-turn history compaction, `process_wait` deadline handling when descendants hold pipes open, updater archive/checksum compatibility checks, and the doctor check for the fixed `/usr/bin/bwrap` path.
 - Fixed `/model` switching to update the live provider endpoint, credentials, and protocol; separated Termux background stdout/stderr while preserving raw full-duplex stdio; and correlated Google function responses to the original tool-call ID/name.

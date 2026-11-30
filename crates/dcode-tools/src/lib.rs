@@ -435,6 +435,7 @@ fn tail_text(text: &str, max_bytes: usize) -> String {
 }
 
 static BACKGROUND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn background_id_at(millis: u128) -> String {
     let sequence = BACKGROUND_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -2246,8 +2247,44 @@ impl ToolRegistry {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let temp = path.with_extension(format!("dcode-tmp-{}", std::process::id()));
-        tokio::fs::write(&temp, bytes).await?;
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| anyhow!("write path has no file name: {}", path.display()))?
+            .to_string_lossy();
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut staged = None;
+        for _ in 0..128 {
+            let sequence = ATOMIC_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let temp = parent.join(format!(
+                ".{file_name}.dcode-tmp-{}-{sequence}",
+                std::process::id()
+            ));
+            match tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .await
+            {
+                Ok(file) => {
+                    staged = Some((temp, file));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let (temp, mut file) = staged.ok_or_else(|| {
+            anyhow!(
+                "could not allocate a unique temporary file beside {}",
+                path.display()
+            )
+        })?;
+        if let Err(error) = file.write_all(bytes).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(error.into());
+        }
+        drop(file);
         if let Some(permissions) = existing_permissions {
             if let Err(error) = tokio::fs::set_permissions(&temp, permissions).await {
                 let _ = tokio::fs::remove_file(&temp).await;
@@ -2354,9 +2391,18 @@ fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: u
             continue;
         }
         let p = entry.path();
-        if p.is_dir() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
             walk(root, &p, pattern, hits, depth + 1);
-        } else if let Ok(text) = std::fs::read_to_string(&p) {
+        } else if file_type.is_file() {
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
             for (i, line) in text.lines().enumerate() {
                 if line.contains(pattern) {
                     let rel = p.strip_prefix(root).unwrap_or(&p);
@@ -4143,6 +4189,55 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_kill_terminates_background_command_descendants() {
+        let root = std::env::temp_dir().join(format!("dcode_kill_tree_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let marker = root.join("child-ran-after-kill");
+        let pid_file = root.join("child.pid");
+        let command = format!(
+            "(sleep 0.5; printf leaked > {}) & echo $! > {}; wait",
+            shell_quote_argument(&marker.to_string_lossy()),
+            shell_quote_argument(&pid_file.to_string_lossy())
+        );
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute("run_background", &json!({"command":command}))
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for _ in 0..100 {
+            if pid_file.is_file() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(pid_file.is_file(), "background child did not start");
+
+        registry
+            .execute("process_kill", &json!({"id":id}))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        assert!(
+            !marker.exists(),
+            "a descendant continued running after process_kill and wrote its marker"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn log_tail_preserves_unicode_boundaries() {
         assert_eq!(tail_text("aé中", 4), "é中");
@@ -4166,6 +4261,79 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
         assert!(out.contains("needle"));
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn search_does_not_follow_symlinked_files_or_directories_outside_workspace() {
+        use std::os::unix::fs::symlink;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("dcode_search_symlink_{stamp}"));
+        let workspace = base.join("workspace");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "DcodeSymlinkUnique marker\n").unwrap();
+        symlink(&outside, workspace.join("linked-dir")).unwrap();
+        symlink(
+            outside.join("secret.txt"),
+            workspace.join("linked-file.txt"),
+        )
+        .unwrap();
+
+        let registry = ToolRegistry::new(
+            workspace.clone(),
+            Config {
+                workspace,
+                ..Config::default()
+            },
+        );
+        let output = registry
+            .execute("search", &json!({"pattern":"DcodeSymlinkUnique"}))
+            .await
+            .unwrap();
+
+        assert_eq!(output, "no matches", "search output: {output}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn atomic_write_preserves_unrelated_legacy_temp_named_file() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_atomic_temp_collision_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("notes.txt");
+        let legacy_temp = target.with_extension(format!("dcode-tmp-{}", std::process::id()));
+        std::fs::write(&target, b"old destination").unwrap();
+        std::fs::write(&legacy_temp, b"unrelated user data").unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+
+        registry
+            .atomic_write(&target, b"new destination")
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new destination");
+        assert_eq!(
+            std::fs::read(&legacy_temp).unwrap(),
+            b"unrelated user data",
+            "atomic write must not truncate or consume an unrelated sibling file"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     struct RecordingRunner(std::sync::Mutex<Vec<String>>);
     impl ShellRunner for RecordingRunner {
         fn run(&self, _workspace: &Path, script: &str, _timeout: Duration) -> Result<ShellResult> {
@@ -4180,20 +4348,18 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
 
     #[tokio::test]
     async fn injected_runner_handles_foreground_command_check_and_tests() {
-        struct Reset;
+        struct Reset(i64);
         impl Drop for Reset {
             fn drop(&mut self) {
-                set_shell_runner(None);
+                let _ = unregister_workspace_shell_runner(self.0);
             }
         }
-        let _reset = Reset;
-        let root = std::env::temp_dir().join(format!(
-            "dcode_injected_shell_{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_injected_shell_{stamp}"));
+        let owner = i64::try_from(stamp % i64::MAX as u128).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("Cargo.toml"),
@@ -4201,7 +4367,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
         )
         .unwrap();
         let runner = Arc::new(RecordingRunner(std::sync::Mutex::new(Vec::new())));
-        set_shell_runner(Some(runner.clone()));
+        register_workspace_shell_runner(&root, owner, runner.clone()).unwrap();
+        let _reset = Reset(owner);
         let registry = ToolRegistry::new(root.clone(), Config::default());
         let command_output = registry
             .execute("run_command", &json!({"command":"echo command"}))

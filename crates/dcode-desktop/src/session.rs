@@ -1,0 +1,335 @@
+use anyhow::{anyhow, Result};
+use async_trait::async_trait;
+use dcode_core::{AgentEvent, Approval, Approver};
+use dcode_sdk::{Session, SessionBuilder};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc as std_mpsc;
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug)]
+pub enum WorkerCommand {
+    Prompt(String),
+    Cancel,
+    SwitchWorkspace(PathBuf),
+    Shutdown,
+}
+
+pub enum UiEvent {
+    WorkspaceReady {
+        workspace: PathBuf,
+        model: String,
+        missing_api_key: bool,
+    },
+    PromptStarted,
+    PromptFinished {
+        answer: String,
+        streamed: bool,
+    },
+    PromptCancelled,
+    PromptFailed(String),
+    Status(String),
+    Delta(String),
+    ToolStart {
+        name: String,
+    },
+    ToolEnd {
+        name: String,
+        ok: bool,
+    },
+    Notice(String),
+    Error(String),
+    ApprovalRequested {
+        description: String,
+        key: Option<String>,
+        reply: oneshot::Sender<Approval>,
+    },
+}
+
+struct GuiApprover {
+    ui: std_mpsc::Sender<UiEvent>,
+}
+
+#[async_trait]
+impl Approver for GuiApprover {
+    async fn approve(&self, description: &str) -> bool {
+        matches!(
+            self.request(description, None).await,
+            Approval::Once | Approval::Always(_)
+        )
+    }
+
+    async fn approve_choice(&self, description: &str) -> Approval {
+        self.request(description, None).await
+    }
+
+    async fn approve_command(&self, description: &str, key: Option<&str>) -> Approval {
+        self.request(description, key.map(str::to_owned)).await
+    }
+}
+
+impl GuiApprover {
+    async fn request(&self, description: &str, key: Option<String>) -> Approval {
+        let (reply, response) = oneshot::channel();
+        if self
+            .ui
+            .send(UiEvent::ApprovalRequested {
+                description: description.to_owned(),
+                key,
+                reply,
+            })
+            .is_err()
+        {
+            return Approval::Deny;
+        }
+        response.await.unwrap_or(Approval::Deny)
+    }
+}
+
+pub fn spawn_worker(
+    initial_workspace: PathBuf,
+    ui: std_mpsc::Sender<UiEvent>,
+) -> mpsc::UnboundedSender<WorkerCommand> {
+    let (commands, command_rx) = mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("dcode-desktop-session".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    let _ = ui.send(UiEvent::Error(format!("Could not start runtime: {error}")));
+                    return;
+                }
+            };
+            runtime.block_on(worker_loop(initial_workspace, command_rx, ui));
+        })
+        .expect("start Dcode background session thread");
+    commands
+}
+
+async fn worker_loop(
+    initial_workspace: PathBuf,
+    mut commands: mpsc::UnboundedReceiver<WorkerCommand>,
+    ui: std_mpsc::Sender<UiEvent>,
+) {
+    let mut session = match open_session(&initial_workspace, &ui) {
+        Ok(session) => Some(session),
+        Err(error) => {
+            let _ = ui.send(UiEvent::Error(format!("Could not open project: {error:#}")));
+            None
+        }
+    };
+
+    while let Some(command) = commands.recv().await {
+        match command {
+            WorkerCommand::Shutdown => break,
+            WorkerCommand::Cancel => {
+                let _ = ui.send(UiEvent::Notice("No prompt is running.".into()));
+            }
+            WorkerCommand::SwitchWorkspace(workspace) => match open_session(&workspace, &ui) {
+                Ok(next_session) => session = Some(next_session),
+                Err(error) => {
+                    let _ = ui.send(UiEvent::Error(format!("Could not open project: {error:#}")));
+                }
+            },
+            WorkerCommand::Prompt(prompt) => {
+                let Some(active_session) = session.as_mut() else {
+                    let _ = ui.send(UiEvent::Error(
+                        "No Dcode session is available. Choose a valid project folder first."
+                            .into(),
+                    ));
+                    continue;
+                };
+                let outcome = drive_prompt(active_session, prompt, &mut commands, &ui).await;
+                if let Some(workspace) = outcome.switch_workspace {
+                    match open_session(&workspace, &ui) {
+                        Ok(next_session) => session = Some(next_session),
+                        Err(error) => {
+                            session = None;
+                            let _ = ui
+                                .send(UiEvent::Error(format!("Could not open project: {error:#}")));
+                        }
+                    }
+                }
+                if outcome.shutdown {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+struct PromptOutcome {
+    switch_workspace: Option<PathBuf>,
+    shutdown: bool,
+}
+
+async fn drive_prompt(
+    session: &mut Session,
+    prompt: String,
+    commands: &mut mpsc::UnboundedReceiver<WorkerCommand>,
+    ui: &std_mpsc::Sender<UiEvent>,
+) -> PromptOutcome {
+    let (agent_events, mut event_rx) = mpsc::unbounded_channel();
+    let canceller = session.canceller();
+    let _ = ui.send(UiEvent::PromptStarted);
+    let _ = ui.send(UiEvent::Status("Sending prompt to model…".into()));
+    let mut prompt_future = Box::pin(session.prompt_with_events(&prompt, &agent_events));
+    let mut streamed = false;
+    let mut switch_workspace = None;
+    let mut shutdown = false;
+
+    let result = loop {
+        tokio::select! {
+            result = &mut prompt_future => break result,
+            event = event_rx.recv() => {
+                if let Some(event) = event {
+                    if matches!(event, AgentEvent::Delta(_)) {
+                        streamed = true;
+                    }
+                    forward_event(event, ui);
+                }
+            }
+            command = commands.recv() => {
+                match command {
+                    Some(WorkerCommand::Cancel) => {
+                        let _ = canceller.send(true);
+                        let _ = ui.send(UiEvent::Status("Cancelling current task…".into()));
+                    }
+                    Some(WorkerCommand::SwitchWorkspace(workspace)) => {
+                        switch_workspace = Some(workspace);
+                        let _ = canceller.send(true);
+                        let _ = ui.send(UiEvent::Status("Cancelling to switch project…".into()));
+                    }
+                    Some(WorkerCommand::Shutdown) | None => {
+                        shutdown = true;
+                        let _ = canceller.send(true);
+                    }
+                    Some(WorkerCommand::Prompt(_)) => {
+                        let _ = ui.send(UiEvent::Notice("A prompt is already running; wait or cancel it first.".into()));
+                    }
+                }
+            }
+        }
+    };
+
+    while let Ok(event) = event_rx.try_recv() {
+        if matches!(event, AgentEvent::Delta(_)) {
+            streamed = true;
+        }
+        forward_event(event, ui);
+    }
+    match result {
+        Ok(answer) => {
+            let _ = ui.send(UiEvent::PromptFinished { answer, streamed });
+        }
+        Err(error) => {
+            let message = error.to_string();
+            if message.to_ascii_lowercase().contains("cancel") {
+                let _ = ui.send(UiEvent::PromptCancelled);
+            } else {
+                let _ = ui.send(UiEvent::PromptFailed(message));
+            }
+        }
+    }
+    PromptOutcome {
+        switch_workspace,
+        shutdown,
+    }
+}
+
+fn forward_event(event: AgentEvent, ui: &std_mpsc::Sender<UiEvent>) {
+    match event {
+        AgentEvent::Delta(text) => {
+            let _ = ui.send(UiEvent::Delta(text));
+        }
+        AgentEvent::Step(step) => {
+            let _ = ui.send(UiEvent::Status(format!("Agent step {step}")));
+        }
+        AgentEvent::ToolStart { name, .. } => {
+            let _ = ui.send(UiEvent::ToolStart { name });
+        }
+        AgentEvent::ToolEnd { name, ok, .. } => {
+            let _ = ui.send(UiEvent::ToolEnd { name, ok });
+        }
+        AgentEvent::ApprovalRequired { .. } => {
+            let _ = ui.send(UiEvent::Status("Approval requested".into()));
+        }
+        AgentEvent::Notice(message) => {
+            let _ = ui.send(UiEvent::Notice(message));
+        }
+        AgentEvent::ModelChanged(model) => {
+            let _ = ui.send(UiEvent::Status(format!("Model: {model}")));
+        }
+        AgentEvent::Error(message) => {
+            let _ = ui.send(UiEvent::Notice(format!("Agent error: {message}")));
+        }
+        AgentEvent::Theme(_) | AgentEvent::Usage(_) | AgentEvent::Done(_) => {}
+    }
+}
+
+fn open_session(workspace: &Path, ui: &std_mpsc::Sender<UiEvent>) -> Result<Session> {
+    let workspace = workspace.canonicalize()?;
+    if !workspace.is_dir() {
+        return Err(anyhow!("selected project path is not a directory"));
+    }
+    let config = crate::config::load_config(&workspace)?;
+    let model = config.model.clone();
+    let missing_api_key = config.api_key.trim().is_empty();
+    let session = SessionBuilder::new(config)
+        .approver(Arc::new(GuiApprover { ui: ui.clone() }))
+        .open()?;
+    let _ = ui.send(UiEvent::WorkspaceReady {
+        workspace,
+        model,
+        missing_api_key,
+    });
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GuiApprover, UiEvent};
+    use dcode_core::{Approval, Approver};
+    use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn approval_defaults_to_deny_when_ui_channel_is_closed() {
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        let approver = GuiApprover { ui: sender };
+        assert_eq!(approver.approve_choice("run command").await, Approval::Deny);
+        assert!(!approver.approve("run command").await);
+    }
+
+    #[tokio::test]
+    async fn approval_request_round_trips_explicit_allow_once() {
+        let (sender, receiver) = mpsc::channel();
+        let approver = GuiApprover { ui: sender };
+        let responder = std::thread::spawn(move || {
+            let event = receiver
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap();
+            match event {
+                UiEvent::ApprovalRequested {
+                    description,
+                    key,
+                    reply,
+                } => {
+                    assert_eq!(description, "run safe command");
+                    assert_eq!(key.as_deref(), Some("echo"));
+                    reply.send(Approval::Once).unwrap();
+                }
+                _ => panic!("expected an approval request"),
+            }
+        });
+        let decision = approver
+            .approve_command("run safe command", Some("echo"))
+            .await;
+        responder.join().unwrap();
+        assert_eq!(decision, Approval::Once);
+    }
+}

@@ -1,0 +1,37 @@
+# Maintainer: Dcode maintainers
+pkgname=dcode-desktop
+pkgver=0.1.0
+pkgrel=2
+pkgdesc='Native GTK4 desktop client for the Dcode coding agent'
+arch=('x86_64')
+url='https://github.com/dikaofcx/dcode'
+license=('MIT')
+depends=('gtk4' 'vulkan-icd-loader')
+makedepends=('cargo' 'pkgconf' 'rust')
+source=('dcode-desktop-0.1.0.tar.gz')
+sha256sums=('58158a9736f4f3c646f3931149a6384232c3f5cdc86965412f9974d3842b61c9')
+
+_srcroot="$srcdir/dcode-desktop-0.1.0"
+
+build() {
+  cd "$_srcroot"
+  export CARGO_NET_OFFLINE=true
+  cargo build --locked --offline --release -p dcode-desktop --features native-gui
+}
+
+check() {
+  cd "$_srcroot"
+  export CARGO_NET_OFFLINE=true
+  cargo test --locked --offline -p dcode-desktop --features native-gui
+  "$_srcroot/target/release/dcode-desktop" --version
+  "$_srcroot/target/release/dcode-desktop" --help >/dev/null
+}
+
+package() {
+  install -Dm755 "$_srcroot/target/release/dcode-desktop" "$pkgdir/usr/bin/dcode-desktop"
+  install -Dm644 "$_srcroot/packaging/linux/dcode-desktop.desktop" \
+    "$pkgdir/usr/share/applications/dcode-desktop.desktop"
+  install -Dm644 "$_srcroot/packaging/linux/dcode-desktop.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dcode-desktop.svg"
+  install -Dm644 "$_srcroot/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

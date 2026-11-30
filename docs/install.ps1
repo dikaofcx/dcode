@@ -7,10 +7,15 @@
 #   $env:DCODE_DIR     = "C:\tools"  install destination
 $ErrorActionPreference = "Stop"
 
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    throw "This installer only installs Windows MSVC binaries; use install.sh on Linux/macOS or the Termux source installer on Android."
+}
+
 $Repo = if ($env:DCODE_REPO) { $env:DCODE_REPO } else { "dikaofcx/dcode" }
 $Dest = if ($env:DCODE_DIR) { $env:DCODE_DIR } else { Join-Path $env:LOCALAPPDATA "dcode\bin" }
 
-$arch = switch ($env:PROCESSOR_ARCHITECTURE) {
+$reportedArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$arch = switch ($reportedArch) {
     "AMD64" { "x86_64" }
     "ARM64" { "aarch64" }
     default { throw "unsupported architecture: $env:PROCESSOR_ARCHITECTURE" }

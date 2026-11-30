@@ -162,6 +162,14 @@ impl RpcConn {
         }
     }
 
+    async fn queue_server_message(&mut self, value: Value) -> Result<()> {
+        if let Some(response) = server_request_response(&value) {
+            self.write_value(&response).await?;
+        }
+        self.notifications.push(value);
+        Ok(())
+    }
+
     pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         if self.unusable {
             return Err(anyhow!("rpc connection is unusable after a read timeout"));
@@ -175,7 +183,7 @@ impl RpcConn {
                 let value = self.read_value().await?;
                 if value.get("id").and_then(Value::as_u64) != Some(id) {
                     if value.get("method").is_some() {
-                        self.notifications.push(value);
+                        self.queue_server_message(value).await?;
                     }
                     continue;
                 }
@@ -209,7 +217,16 @@ impl RpcConn {
                 break;
             }
             match tokio::time::timeout(remaining, self.read_value()).await {
-                Ok(Ok(value)) if value.get("method").is_some() => notifications.push(value),
+                Ok(Ok(value)) if value.get("method").is_some() => {
+                    if let Some(response) = server_request_response(&value) {
+                        if self.write_value(&response).await.is_err() {
+                            self.unusable = true;
+                            let _ = self.control.kill().await;
+                            break;
+                        }
+                    }
+                    notifications.push(value);
+                }
                 Ok(Ok(_)) => {}
                 // Idle intervals are normal; this timeout only bounds the poll.
                 Err(_) => break,
@@ -234,6 +251,41 @@ impl RpcConn {
         self.write_value(&json!({"jsonrpc":"2.0","method":method,"params":params}))
             .await
     }
+}
+
+fn server_request_response(value: &Value) -> Option<Value> {
+    let id = value.get("id")?.clone();
+    let method = value.get("method")?.as_str()?;
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "workspace/configuration" => Value::Array(
+            params
+                .get("items")
+                .and_then(Value::as_array)
+                .map(|items| vec![Value::Null; items.len()])
+                .unwrap_or_default(),
+        ),
+        "client/registerCapability"
+        | "client/unregisterCapability"
+        | "window/workDoneProgress/create" => Value::Null,
+        "workspace/workspaceFolders" => json!([]),
+        "workspace/applyEdit" => json!({
+            "applied": false,
+            "failureReason": "workspace edits are not handled by the RPC transport"
+        }),
+        "window/showMessageRequest" => Value::Null,
+        _ => {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("method not found: {method}")
+                }
+            }));
+        }
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
 #[cfg(test)]
@@ -314,6 +366,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result, json!("still alive"));
+    }
+
+    #[tokio::test]
+    async fn lsp_server_requests_receive_client_responses() {
+        let script = r#"
+import json, select, sys
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line or line in (b'\r\n', b'\n'):
+            break
+        key, value = line.decode().split(':', 1)
+        headers[key.lower()] = value.strip()
+    length = int(headers['content-length'])
+    return json.loads(sys.stdin.buffer.read(length))
+def send(value):
+    body = json.dumps(value).encode()
+    sys.stdout.buffer.write(b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+    sys.stdout.buffer.flush()
+request = read_message()
+send({'jsonrpc':'2.0','id':99,'method':'workspace/configuration','params':{'items':[{},{}]}})
+ready, _, _ = select.select([sys.stdin.buffer], [], [], 0.5)
+response = read_message() if ready else None
+send({'jsonrpc':'2.0','id':request['id'],'result':{'server_received_response':response is not None,'response':response}})
+"#;
+        let mut conn = RpcConn::spawn(
+            "python3",
+            &["-c".into(), script.into()],
+            &HashMap::new(),
+            Path::new("/tmp"),
+            Framing::Lsp,
+        )
+        .await
+        .unwrap();
+        let result = conn.request("textDocument/hover", json!({})).await.unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "server_received_response": true,
+                "response": {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "result": [null, null]
+                }
+            })
+        );
     }
 
     #[tokio::test]

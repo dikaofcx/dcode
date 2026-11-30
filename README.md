@@ -17,11 +17,16 @@ TUI · universal Android beta preview · 57 built-in tools · schema-aware MCP �
 
 </div>
 
+By **DikaOfc** (DikaCode): [author profile](https://github.com/dikaofcx) · [DikaCode](https://dikacode.biz.id/) · related project: [Kill AI Slop](https://github.com/dikaofcx/kill-ai-slop) · [ObitoGlory](https://github.com/obitoGlory).
+
 The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 `main` and can be ahead of the latest published release. The release badge and
 [Releases](https://github.com/dikaofcx/dcode/releases) refer to published
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
+The current source candidate is CLI/Termux `0.3.5` and Android
+`0.4.0-beta.21` (version code 24); it is not a public desktop release or a
+production-signed APK until separately approved and published.
 
 ---
 
@@ -52,7 +57,7 @@ not a dependency on or execution of OpenCode. Dcode's own configuration is
 
 ## Workspace
 
-Thirteen listed workspace member crates plus the root `dcode` package, two binaries
+Fourteen listed workspace member crates plus the root `dcode` package, two binaries
 (`dcode`, `dcode-daemon`), and a Python SDK client:
 
 - `dcode-core` — config, events, usage, shared types
@@ -68,6 +73,7 @@ Thirteen listed workspace member crates plus the root `dcode` package, two binar
 - `dcode-doctor` — environment and integration diagnostics
 - `dcode-update` — GitHub release self-update with SHA-256 verification, plus a guarded Termux source rebuild
 - `dcode-index` — incremental workspace text index for search
+- `dcode-desktop` — optional native GTK4 Linux GUI (`native-gui` feature)
 
 ## Features
 
@@ -165,48 +171,47 @@ route, update the checkout once with `git pull --ff-only` and rerun
 `./packaging/install.sh`. See [UPDATING.md](docs/UPDATING.md) for details. This
 updates the Termux CLI, not the Android app.
 
+### Linux desktop GUI
+
+An optional native GTK4 front end lives in `crates/dcode-desktop`; it uses the
+same Rust SDK and project settings as the CLI. Build it with
+`cargo build --release -p dcode-desktop --features native-gui`. The existing
+Debian recipe remains at `packaging/linux/build-deb.sh`; a separate Arch source
+bundle, `PKGBUILD`, checksum, and instructions are in
+[`packaging/arch`](packaging/arch/README.md). The GUI binary and CLI
+remain separate applications. The GTK build and Xvfb smoke test run in the
+Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
+
 ### Android app (universal beta preview)
 
-The universal debug APK `0.4.0-beta.20` (version code 23) is available at
-[`dcode-0.4.0-beta.20-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.20-universal-debug.apk)
-for review; it is not production-signed or a GitHub Release asset. It compiles
-against Android API 37.0, targets API 36, requires API 26 or newer, and packages
-`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.20 retains beta.19's debug
-signer, so beta.19 and earlier beta builds using that signer can update in place.
-The older `0.3.0` beta has a different signer; export its project ZIP and uninstall
-it before installing this APK.
+The universal debug review APK `0.4.0-beta.21` (version code 24) is the
+current local candidate. It compiles against Android API 37.0, targets API 36,
+requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and
+`x86`. It is 50,212,933 bytes with SHA-256
+`21f1fe4c769a7361e3c84c2e7c9a076840d99b15a5a9bce1a0a73b32ac55ba97`. The APK
+is debug-signed; its APK v2 signer certificate fingerprint matches beta.20.
+`apksigner` and Android device testing were unavailable, so full signature
+verification and in-place installation were not tested. It is not
+production-signed or a GitHub Release asset. Previous APKs remain preserved.
 
-This batch fixes ten independently tested issues: history compaction now preserves
-whole turns; process waits honor deadlines when descendants hold pipes open; the
-updater requires a compatible archive and checksum; doctor checks the fixed
-`/usr/bin/bwrap` path; `/model` switches provider endpoint, credentials and
-protocol; Termux background output no longer corrupts raw full-duplex stdio;
-Google function responses correlate to the original call ID/name; Unix filenames
-with backslashes remain searchable; MCP tool discovery follows pagination cursors;
-and malformed MCP results report an error instead of appearing as zero tools.
-Host-side Rust, Python, and Android bridge tests passed. No Android device or the
-owner's Linux PC runtime test was performed.
+This candidate adds ten independently reproduced, regression-tested fixes:
+release checksums use the correct basename; workspace search cannot escape
+through a symlink; atomic writes handle a predicted temporary-name collision;
+`process_kill` removes child processes; RPC answers LSP server requests; failed
+MCP connections can reconnect; context compaction keeps tool results with their
+calls; SSE parsing handles lone CR delimiters; `/export` refuses an outside
+symlink parent; and `/resume` refuses symlinked session files. See the
+[changelog](changelog/CHANGELOG.md) for the release-candidate record.
 
-Call is an icon-only handset beside the note-and-pencil control at the upper-right
-of the Chat header, separate from Send. The composer `+` opens an in-place sheet
-with supported images and text files, with image previews shown before sending.
-The Call page shows elapsed time and on-device status, a live Listening/Thinking/
-Speaking state, an adaptive orb and microphone-level meter; Mute and End call are
-its only controls. Android and Termux CLI build from the same Rust workspace, but
-run as separate processes with separate sessions, workspaces and updaters. Speech
-recognition and output stay on-device only when supported; model requests still use
-the configured endpoint. CLI and Termux are version `0.3.4` in this release.
+Host-side Rust tests and four-ABI APK assembly passed. No Android device or
+emulator runtime test was available, so direct selected-Project access,
+Termux/process/LSP/MCP runtime integration, and the reported Android error 38
+remain unverified on a device. The owner’s Linux PC was not tested. Call and
+Android UI details and limitations are documented in
+[`android/README.md`](android/README.md).
 
-Project search uses a bounded incremental Rust index that honors root and nested
-`.gitignore` rules, prunes ignored folders, detects same-size file changes, and
-matches Unicode text. The Android SAF implementation resolves supported local
-folders to shared-storage paths and is designed to route Rust tools and the
-in-app Project browser/editor there directly. Cloud document providers and
-protected Android data folders are unsupported, and recent Android versions
-require Dcode's all-files access permission. Direct Project path handling and
-Termux integration remain unverified on a physical device. Beta.20 is a debug
-review APK, not production signed. See [`android/README.md`](android/README.md)
-for its checksum, build steps, signer migration, and limitations.
+CLI and Termux source are now `0.3.5`; desktop release archives currently
+published on GitHub remain `v0.3.4` until a release is separately approved.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 

@@ -11,5 +11,6 @@ cp target/release/dcode target/release/dcode-daemon "$stage/"
 cp README.md LICENSE changelog/CHANGELOG.md "$stage/"
 cp -r docs "$stage/"
 tar -C dist -czf "${stage}.tar.gz" "dcode-${version}-${target}"
-sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256"
+archive="$(basename "${stage}.tar.gz")"
+(cd dist && sha256sum "$archive" > "$archive.sha256")
 echo "release: ${stage}.tar.gz"
