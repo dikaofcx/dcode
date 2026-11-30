@@ -147,22 +147,19 @@ impl ProcessSpawner for TermuxBrokerSpawner {
         cwd: &Path,
         mode: ProcessMode,
     ) -> Result<SpawnedProcess> {
-        if !same_path_exact(&self.workspace, cwd) {
-            bail!("Termux broker refused a working directory other than the exact selected Project path");
-        }
+        let cwd = canonical_cwd_within_workspace(&self.workspace, cwd)?;
         validate_spawn_size(program, args, env)?;
         let client = self.client().await?;
-        let workspace = self
-            .workspace
+        let cwd = cwd
             .to_str()
-            .ok_or_else(|| anyhow!("selected Project path is not valid UTF-8"))?;
+            .ok_or_else(|| anyhow!("process working directory is not valid UTF-8"))?;
         let response = client
             .request(json!({
                 "op": "spawn",
                 "program": program,
                 "args": args,
                 "env": env,
-                "cwd": workspace,
+                "cwd": cwd,
                 "mode": match mode {
                     ProcessMode::Stdio => "stdio",
                     ProcessMode::Background => "background",
@@ -244,8 +241,17 @@ fn validate_spawn_size(
     Ok(())
 }
 
-fn same_path_exact(expected: &Path, requested: &Path) -> bool {
-    expected.to_str().is_some() && expected.to_str() == requested.to_str()
+fn canonical_cwd_within_workspace(workspace: &Path, cwd: &Path) -> Result<PathBuf> {
+    let canonical_workspace = workspace
+        .canonicalize()
+        .context("selected Project folder is not accessible")?;
+    let canonical_cwd = cwd
+        .canonicalize()
+        .context("process working directory is not accessible")?;
+    if !canonical_cwd.is_dir() || !canonical_cwd.starts_with(&canonical_workspace) {
+        bail!("Termux broker refused a working directory outside the selected Project folder");
+    }
+    Ok(canonical_cwd)
 }
 
 fn one_time_token() -> Result<String> {
@@ -565,13 +571,13 @@ fn constant_time_token_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        accept_broker_connections, constant_time_token_eq, read_bounded_line, read_socket_line,
-        same_path_exact, validate_spawn_size, write_json_line, BrokerShared, ControlConnection,
-        MAX_CONTROL_BYTES, PROTOCOL_VERSION,
+        accept_broker_connections, canonical_cwd_within_workspace, constant_time_token_eq,
+        read_bounded_line, read_socket_line, validate_spawn_size, write_json_line, BrokerShared,
+        ControlConnection, MAX_CONTROL_BYTES, PROTOCOL_VERSION,
     };
     use serde_json::{json, Value};
     use std::collections::HashMap;
-    use std::path::Path;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -579,19 +585,30 @@ mod tests {
     use tokio::sync::{oneshot, Mutex};
 
     #[test]
-    fn workspace_comparison_is_string_exact_and_tokens_are_checked() {
-        assert!(same_path_exact(
-            Path::new("/project/a"),
-            Path::new("/project/a")
-        ));
-        assert!(!same_path_exact(
-            Path::new("/project/a"),
-            Path::new("/project/a/")
-        ));
-        assert!(!same_path_exact(
-            Path::new("/project/a"),
-            Path::new("/project/a/..")
-        ));
+    fn workspace_cwd_allows_real_descendants_but_rejects_escapes() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode-termux-cwd-{id}"));
+        let nested = root.join(".dcode/worktrees/child");
+        let sibling = root.with_extension("outside");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(
+            canonical_cwd_within_workspace(&root, &nested).unwrap(),
+            nested.canonicalize().unwrap()
+        );
+        assert!(canonical_cwd_within_workspace(&root, &sibling).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = root.join("escape");
+            symlink(&sibling, &link).unwrap();
+            assert!(canonical_cwd_within_workspace(&root, &link).is_err());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&sibling).unwrap();
         let token = "ab".repeat(32);
         assert!(constant_time_token_eq(&token, &token));
         assert!(!constant_time_token_eq(&token, &"ac".repeat(32)));

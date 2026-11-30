@@ -118,8 +118,10 @@ fn installed_process_spawner(cwd: &Path) -> Option<Arc<dyn ProcessSpawner>> {
     let workspace_spawner = WORKSPACE_PROCESS_SPAWNERS.get().and_then(|registry| {
         registry.read().ok().and_then(|workspaces| {
             workspaces
-                .get(cwd.as_os_str())
-                .and_then(|registrations| registrations.last())
+                .iter()
+                .filter(|(workspace, _)| cwd.starts_with(Path::new(workspace)))
+                .max_by_key(|(workspace, _)| Path::new(workspace).components().count())
+                .and_then(|(_, registrations)| registrations.last())
                 .map(|(_, spawner)| spawner.clone())
         })
     });
@@ -349,6 +351,16 @@ mod tests {
             &installed_process_spawner(&workspace_b).unwrap(),
             &spawner_b
         ));
+        let nested = workspace_a
+            .join(".dcode")
+            .join("worktrees")
+            .join("branch-a");
+        let similarly_named = PathBuf::from(format!("{}-other", workspace_a.display()));
+        assert!(Arc::ptr_eq(
+            &installed_process_spawner(&nested).unwrap(),
+            &spawner_a
+        ));
+        assert!(installed_process_spawner(&similarly_named).is_none());
 
         unregister_workspace_process_spawner(owner_a).unwrap();
         assert!(installed_process_spawner(&workspace_a).is_none());

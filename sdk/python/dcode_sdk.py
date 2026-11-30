@@ -25,7 +25,9 @@ class DcodeDaemon:
             [binary],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # The protocol is carried on stdout and stderr is not consumed;
+            # a PIPE could fill and block the daemon before it writes a reply.
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
             env=merged,
@@ -130,13 +132,31 @@ class DcodeDaemon:
         return self.request({"slash": command})
 
     def close(self) -> None:
-        if self._proc.poll() is None:
+        try:
+            if self._proc.poll() is None:
+                try:
+                    self.request({"slash": "/quit"})
+                except Exception:
+                    pass
+                try:
+                    self._proc.terminate()
+                except ProcessLookupError:
+                    pass
             try:
-                self.request({"slash": "/quit"})
-            except Exception:
-                pass
-            self._proc.terminate()
-        self._proc.wait(timeout=5)
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    self._proc.kill()
+                except ProcessLookupError:
+                    pass
+                self._proc.wait()
+        finally:
+            for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def __enter__(self) -> "DcodeDaemon":
         return self

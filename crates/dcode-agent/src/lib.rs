@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Result};
 use dcode_client::{transport_from_config, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, Config, Risk, ToolCall, Usage};
-use dcode_tools::{shell_command, ToolRegistry};
+use dcode_tools::{capture_process_output, shell_command, ToolRegistry};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1298,14 +1298,14 @@ impl Agent {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
             {
-                let (path, branch, base) = match create_worktree(&self.config.workspace) {
+                let (path, branch, base) = match create_worktree(&self.config.workspace).await {
                     Ok(value) => value,
                     Err(e) => return (format!("worktree failed: {e}"), false),
                 };
                 let mut child = self.child_agent_at(path.clone(), true);
                 child.config.max_steps = child.config.max_steps.clamp(6, 20);
                 let result = Box::pin(child.run(prompt)).await;
-                let diff = worktree_diff(&path);
+                let diff = worktree_diff(&path, &self.config.workspace).await;
                 let summary = match &result {
                     Ok(text) => cap(text, 12000),
                     Err(e) => format!("delegate failed: {e}"),
@@ -2131,21 +2131,17 @@ fn load_skills(workspace: &Path) -> Vec<(String, String)> {
     dcode_tools::load_workspace_skills(workspace)
 }
 
-fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
-    let repo_root = std::process::Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(root)
-        .output()?;
-    if !repo_root.status.success() {
+async fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
+    let repo_root_args = vec!["rev-parse".into(), "--show-toplevel".into()];
+    let repo_root = capture_process_output("git", &repo_root_args, root).await?;
+    if repo_root.exit_code != 0 {
         return Err(anyhow!("not inside a git worktree"));
     }
     let repo_root =
         PathBuf::from(String::from_utf8_lossy(&repo_root.stdout).trim()).canonicalize()?;
-    let base = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()?;
-    if !base.status.success() {
+    let base_args = vec!["rev-parse".into(), "HEAD".into()];
+    let base = capture_process_output("git", &base_args, root).await?;
+    if base.exit_code != 0 {
         return Err(anyhow!("cannot determine the parent base commit"));
     }
     let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
@@ -2157,11 +2153,15 @@ fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
         .unwrap_or_else(|_| "0".into());
     let branch = format!("dcode/agent-{id}");
     let path = worktrees_dir.join(&id);
-    let out = std::process::Command::new("git")
-        .args(["worktree", "add", &path.to_string_lossy(), "-b", &branch])
-        .current_dir(root)
-        .output()?;
-    if !out.status.success() {
+    let add_args = vec![
+        "worktree".into(),
+        "add".into(),
+        path.to_string_lossy().into_owned(),
+        "-b".into(),
+        branch.clone(),
+    ];
+    let out = capture_process_output("git", &add_args, root).await?;
+    if out.exit_code != 0 {
         return Err(anyhow!("{}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let metadata_path = metadata_dir.join(format!("{id}.json"));
@@ -2183,14 +2183,15 @@ fn create_worktree(root: &Path) -> Result<(PathBuf, String, String)> {
         Ok(())
     })();
     if let Err(error) = write_metadata {
-        let _ = std::process::Command::new("git")
-            .args(["worktree", "remove", "--force", &path.to_string_lossy()])
-            .current_dir(root)
-            .status();
-        let _ = std::process::Command::new("git")
-            .args(["branch", "-D", &branch])
-            .current_dir(root)
-            .status();
+        let remove_args = vec![
+            "worktree".into(),
+            "remove".into(),
+            "--force".into(),
+            path.to_string_lossy().into_owned(),
+        ];
+        let _ = capture_process_output("git", &remove_args, root).await;
+        let delete_branch_args = vec!["branch".into(), "-D".into(), branch];
+        let _ = capture_process_output("git", &delete_branch_args, root).await;
         return Err(error);
     }
     Ok((path, branch, base))
@@ -2234,22 +2235,34 @@ fn ensure_managed_dir(root: &Path, parts: &[&str]) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn worktree_diff(path: &Path) -> String {
-    let _ = std::process::Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(path)
-        .output();
-    let stat = std::process::Command::new("git")
-        .args(["diff", "--cached", "--stat"])
-        .current_dir(path)
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+async fn worktree_diff(path: &Path, root: &Path) -> String {
+    let add_args = vec![
+        "-C".into(),
+        path.to_string_lossy().into_owned(),
+        "add".into(),
+        "-A".into(),
+    ];
+    let _ = capture_process_output("git", &add_args, root).await;
+    let stat_args = vec![
+        "-C".into(),
+        path.to_string_lossy().into_owned(),
+        "diff".into(),
+        "--cached".into(),
+        "--stat".into(),
+    ];
+    let stat = capture_process_output("git", &stat_args, root)
+        .await
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
         .unwrap_or_default();
-    let diff = std::process::Command::new("git")
-        .args(["diff", "--cached"])
-        .current_dir(path)
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+    let diff_args = vec![
+        "-C".into(),
+        path.to_string_lossy().into_owned(),
+        "diff".into(),
+        "--cached".into(),
+    ];
+    let diff = capture_process_output("git", &diff_args, root)
+        .await
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_string())
         .unwrap_or_default();
     format!("{}\n{}", stat.trim(), cap(&diff, 8000))
 }
@@ -3971,8 +3984,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn create_worktree_rejects_symlinked_control_directories() {
+    #[tokio::test]
+    async fn create_worktree_rejects_symlinked_control_directories() {
         use std::os::unix::fs::symlink;
         let id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -4014,7 +4027,7 @@ mod tests {
         std::fs::create_dir(&external_worktrees).unwrap();
         symlink(&external_worktrees, dcode.join("worktrees")).unwrap();
         std::fs::create_dir(dcode.join("delegates")).unwrap();
-        assert!(create_worktree(&root).is_err());
+        assert!(create_worktree(&root).await.is_err());
         assert!(std::fs::read_dir(&external_worktrees)
             .unwrap()
             .next()
@@ -4026,7 +4039,7 @@ mod tests {
         let external_metadata = external.join("delegates");
         std::fs::create_dir(&external_metadata).unwrap();
         symlink(&external_metadata, dcode.join("delegates")).unwrap();
-        assert!(create_worktree(&root).is_err());
+        assert!(create_worktree(&root).await.is_err());
         assert!(std::fs::read_dir(&external_metadata)
             .unwrap()
             .next()
@@ -4037,14 +4050,14 @@ mod tests {
         std::fs::remove_dir_all(&external_worktrees).unwrap();
         std::fs::remove_dir_all(&external_metadata).unwrap();
         symlink(&external, &dcode).unwrap();
-        assert!(create_worktree(&root).is_err());
+        assert!(create_worktree(&root).await.is_err());
         assert!(std::fs::read_dir(&external).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&external);
     }
 
-    #[test]
-    fn isolated_worktree_gets_own_branch_and_diff() {
+    #[tokio::test]
+    async fn isolated_worktree_gets_own_branch_and_diff() {
         let root = std::env::temp_dir().join(format!("dcode_agent_wt_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -4073,12 +4086,12 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let (path, branch, base) = create_worktree(&root).unwrap();
+        let (path, branch, base) = create_worktree(&root).await.unwrap();
         assert!(branch.starts_with("dcode/agent-"));
         assert!(matches!(base.len(), 40 | 64));
         assert!(base.bytes().all(|byte| byte.is_ascii_hexdigit()));
         std::fs::write(path.join("f"), "new").unwrap();
-        let diff = worktree_diff(&path);
+        let diff = worktree_diff(&path, &root).await;
         assert!(diff.contains("new"), "{diff}");
         let _ = std::process::Command::new("git")
             .args(["worktree", "remove", "--force", &path.to_string_lossy()])

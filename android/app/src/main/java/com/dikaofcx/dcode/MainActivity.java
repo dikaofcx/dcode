@@ -181,6 +181,7 @@ public final class MainActivity extends Activity {
     private File workspace;
     private ProjectFileBrowserView projectBrowserView;
     private long sessionId;
+    private long sessionGeneration;
     private final ConversationGeneration conversationGeneration = new ConversationGeneration();
     private boolean selectingSavedSessions;
     private final java.util.LinkedHashSet<String> selectedSavedSessions = new java.util.LinkedHashSet<>();
@@ -1846,7 +1847,12 @@ public final class MainActivity extends Activity {
     }
 
     private void createSession() {
+        long previousSessionId = sessionId;
         closeSession();
+        if (TranscriptSessionPolicy.nativeSessionChanged(previousSessionId, sessionId)
+                && messages != null && emptyState != null) {
+            resetConversation();
+        }
         if (projectWorkspaceBlocked) {
             sessionId = 0;
             setStatusMessage("PROJECT ACCESS REQUIRED");
@@ -1869,6 +1875,7 @@ public final class MainActivity extends Activity {
     }
 
     private void closeSession() {
+        sessionGeneration++;
         if (sessionId != 0) {
             try {
                 DcodeBridge.nativeCloseSession(sessionId);
@@ -3235,8 +3242,34 @@ public final class MainActivity extends Activity {
             return;
         }
         if (savedId == null || savedId.isEmpty()) { toast("Session ID is missing."); return; }
-        worker.execute(() -> { final String result; try { result=DcodeBridge.nativeResumeSession(sessionId,savedId); } catch(Throwable e) { runOnUiThread(()->toast("Resume failed: "+e.getMessage())); return; }
-            runOnUiThread(() -> { setStatusMessage(""); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
+        long activeSessionId = sessionId;
+        if (activeSessionId == 0) { toast("Start a session before resuming a saved session."); return; }
+        long resumeGeneration = ++sessionGeneration;
+        worker.execute(() -> {
+            final String result;
+            try {
+                result = DcodeBridge.nativeResumeSession(activeSessionId, savedId);
+            } catch (Throwable error) {
+                runOnUiThread(() -> toast("Resume failed: " + error.getMessage()));
+                return;
+            }
+            if (!TranscriptSessionPolicy.resumeSucceeded(result)) {
+                String detail = result == null ? "Dcode returned no response." : result;
+                runOnUiThread(() -> toast("Resume failed: " + detail));
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!TranscriptSessionPolicy.resumeCallbackIsCurrent(
+                        activeSessionId, resumeGeneration, sessionId, sessionGeneration)) {
+                    return;
+                }
+                resetConversation();
+                setStatusMessage("");
+                renderPage("chat");
+                appendMessage("DCODE", "Resumed saved session " + savedId
+                        + (result.isEmpty() ? "" : "\n" + result), false);
+                toast("Session resumed. You can continue in the composer.");
+            });
         });
     }
 
@@ -4284,8 +4317,16 @@ public final class MainActivity extends Activity {
                 if (extension.isEmpty()) throw new IllegalArgumentException("Only PNG, JPEG, GIF, and WebP images are supported.");
                 File directory = new File(workspace, "attachments");
                 if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("Could not prepare the attachment folder.");
-                String storedName = System.currentTimeMillis() + "_" + safeAttachmentBase(originalName) + "." + extension;
-                destination = new File(directory, storedName);
+                String safeBase = safeAttachmentBase(originalName);
+                for (int attempt = 0; attempt < 100; attempt++) {
+                    String storedName = AttachmentStorageName.create(System.currentTimeMillis(), safeBase, extension);
+                    File candidate = new File(directory, storedName);
+                    if (candidate.createNewFile()) {
+                        destination = candidate;
+                        break;
+                    }
+                }
+                if (destination == null) throw new IllegalStateException("Could not reserve a unique image attachment file.");
                 InputStream source = getContentResolver().openInputStream(uri);
                 if (source == null) throw new IllegalStateException("The selected image could not be opened.");
                 long bytes;
@@ -4485,23 +4526,25 @@ public final class MainActivity extends Activity {
                 if (!destination.getCanonicalPath().startsWith(rootPath)) {
                     throw new IllegalArgumentException("ZIP contains a path outside the project.");
                 }
-                if (entry.isDirectory()) {
+                boolean reservedPath = ProjectArchiveFiles.isReservedProjectPath(staging, destination);
+                if (entry.isDirectory() && !reservedPath) {
                     if (!destination.mkdirs() && !destination.isDirectory()) {
                         throw new IllegalStateException("Could not create a project folder.");
                     }
                 } else {
                     File parent = destination.getParentFile();
-                    if (parent != null && !parent.mkdirs() && !parent.isDirectory()) {
+                    if (!reservedPath && parent != null && !parent.mkdirs() && !parent.isDirectory()) {
                         throw new IllegalStateException("Could not create a project folder.");
                     }
-                    try (OutputStream output = new BufferedOutputStream(new FileOutputStream(destination))) {
+                    try (OutputStream output = reservedPath ? null
+                            : new BufferedOutputStream(new FileOutputStream(destination))) {
                         int read;
                         while ((read = zip.read(buffer)) != -1) {
                             totalBytes += read;
                             if (totalBytes > MAX_IMPORT_BYTES) {
                                 throw new IllegalArgumentException("Unpacked project exceeds the 256 MiB safety limit.");
                             }
-                            output.write(buffer, 0, read);
+                            if (output != null) output.write(buffer, 0, read);
                         }
                     }
                 }
@@ -4573,6 +4616,7 @@ public final class MainActivity extends Activity {
             if (relative.isEmpty() || relative.startsWith("/") || relative.contains("\\")) {
                 throw new java.io.IOException("ZIP contains an unsafe path.");
             }
+            if (ProjectArchiveFiles.isReservedProjectPath(relative)) continue;
             File destination = new File(workspaceRoot, relative);
             String absolute = destination.getAbsolutePath();
             String canonical = destination.getCanonicalPath();
@@ -4597,32 +4641,7 @@ public final class MainActivity extends Activity {
     }
 
     private void copyProjectFileAtomically(File source, File destination) throws Exception {
-        File parent = destination.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw new java.io.IOException("Could not create a project folder for " + destination.getName());
-        }
-        File temporary = new File(parent, destination.getName() + ".dcode-import-" + System.nanoTime());
-        try {
-            try (InputStream input = new BufferedInputStream(new FileInputStream(source));
-                 FileOutputStream raw = new FileOutputStream(temporary);
-                 OutputStream output = new BufferedOutputStream(raw)) {
-                byte[] buffer = new byte[16 * 1024];
-                int read;
-                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
-                output.flush();
-                raw.getFD().sync();
-            }
-            try {
-                java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
-                java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            if (temporary.exists()) temporary.delete();
-        }
+        ProjectArchiveFiles.copyFileAtomicallyPreservingMode(source, destination);
     }
 
     private void exportProject(Uri uri) {
@@ -4655,10 +4674,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addFolderToZip(File root, File folder, String canonicalRoot, ZipOutputStream zip) throws Exception {
-        File[] children = folder.listFiles();
-        if (children == null) {
-            return;
-        }
+        File[] children = ProjectArchiveFiles.listChildren(folder);
         for (File child : children) {
             if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue;
             String canonical = child.getCanonicalPath();
@@ -4686,16 +4702,7 @@ public final class MainActivity extends Activity {
 
     private boolean shouldSkipExport(File file, File root) {
         String relative = root.toURI().relativize(file.toURI()).getPath();
-        if (relative.equals(".git") || relative.startsWith(".git/")) {
-            return true;
-        }
-        return relative.equals(".dcode/sessions")
-                || relative.startsWith(".dcode/sessions/")
-                || relative.equals(".dcode/rewind")
-                || relative.startsWith(".dcode/rewind/")
-                || relative.equals(".dcode/processes")
-                || relative.startsWith(".dcode/processes/")
-                || relative.equals(".dcode/index.json");
+        return ProjectArchiveFiles.isReservedProjectPath(relative);
     }
 
     private boolean deleteRecursively(File file) {

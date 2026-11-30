@@ -50,12 +50,26 @@ def valid_token(value):
 def terminate_group(entry):
     with entry["lock"]:
         process = entry["process"]
-        if process.poll() is not None:
-            return
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
             return
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                pass
+            time.sleep(0.05)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
         try:
             process.wait(timeout=2.0)
         except subprocess.TimeoutExpired:
@@ -112,8 +126,7 @@ def relay_child(entry, sock):
         except OSError:
             pass
         feeder.join(timeout=1.0)
-        if process.poll() is None:
-            terminate_group(entry)
+        terminate_group(entry)
 
 
 def attach_stdio(entry, host, port, token, child_id):
@@ -137,6 +150,19 @@ def attach_stdio(entry, host, port, token, child_id):
         terminate_group(entry)
 
 
+def cwd_within_workspace(cwd, workspace):
+    try:
+        canonical_workspace = os.path.realpath(workspace)
+        canonical_cwd = os.path.realpath(cwd)
+        return (
+            os.path.isdir(canonical_workspace)
+            and os.path.isdir(canonical_cwd)
+            and os.path.commonpath((canonical_workspace, canonical_cwd)) == canonical_workspace
+        )
+    except (OSError, ValueError):
+        return False
+
+
 def validate_spawn(request, workspace):
     program = request.get("program")
     args = request.get("args")
@@ -155,13 +181,13 @@ def validate_spawn(request, workspace):
         raise ValueError("invalid environment entry")
     if sum(len(key.encode("utf-8")) + len(value.encode("utf-8")) for key, value in env.items()) > MAX_ENV_BYTES:
         raise ValueError("environment exceeds limit")
-    if cwd != workspace:
-        raise ValueError("working directory must exactly match the selected Project path")
     if not os.path.isabs(workspace) or not os.path.isdir(workspace):
         raise ValueError("selected Project path is not accessible to Termux")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or not cwd_within_workspace(cwd, workspace):
+        raise ValueError("working directory must be inside the selected Project folder")
     if mode not in ("stdio", "background"):
         raise ValueError("invalid process mode")
-    return program, args, env, mode
+    return program, args, env, mode, os.path.realpath(cwd)
 
 
 def prune_completed_children(children):
@@ -218,7 +244,7 @@ def serve():
             op = request.get("op")
             try:
                 if op == "spawn":
-                    program, args, env, mode = validate_spawn(request, workspace)
+                    program, args, env, mode, cwd = validate_spawn(request, workspace)
                     with children_lock:
                         active = sum(entry["process"].poll() is None for entry in children.values())
                         if active >= MAX_CHILDREN:
@@ -228,7 +254,7 @@ def serve():
                         child_env.update(env)
                         process = subprocess.Popen(
                             [program] + args,
-                            cwd=workspace,
+                            cwd=cwd,
                             env=child_env,
                             stdin=subprocess.PIPE if mode == "stdio" else subprocess.DEVNULL,
                             stdout=subprocess.PIPE,
