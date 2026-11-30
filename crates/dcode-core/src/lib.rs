@@ -6,12 +6,15 @@ pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule,
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 static NEXT_TEMP_FILE_ID: AtomicU64 = AtomicU64::new(1);
+static PORTABLE_FILE_LOCKS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -131,23 +134,95 @@ impl Config {
     }
 }
 
-/// Acquire a blocking advisory file lock, waiting until another process releases it.
-pub fn acquire_file_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+/// A held advisory lock. On Android filesystems that reject OS locks, this
+/// falls back to a process-local guard while retaining the lock file handle.
+pub struct FileLock {
+    _file: std::fs::File,
+    portable_key: Option<PathBuf>,
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        if let Some(key) = self.portable_key.take() {
+            if let Some(locks) = PORTABLE_FILE_LOCKS.get() {
+                if let Ok(mut locks) = locks.lock() {
+                    locks.remove(&key);
+                }
+            }
+        } else {
+            // Explicitly unlock so a briefly inherited child descriptor cannot
+            // prolong the advisory lock after this guard is dropped.
+            let _ = self._file.unlock();
+        }
     }
+}
+
+/// Try to acquire a file lock without waiting. `Ok(None)` means another owner
+/// holds the lock; unsupported Android filesystem locks use a process-local guard.
+pub fn try_acquire_file_lock(path: &Path) -> std::io::Result<Option<FileLock>> {
+    try_acquire_file_lock_with(path, std::fs::File::try_lock, cfg!(target_os = "android"))
+}
+
+fn try_acquire_file_lock_with(
+    path: &Path,
+    try_os_lock: impl FnOnce(&std::fs::File) -> Result<(), std::fs::TryLockError>,
+    portable_fallback: bool,
+) -> std::io::Result<Option<FileLock>> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    match try_os_lock(&file) {
+        Ok(()) => Ok(Some(FileLock {
+            _file: file,
+            portable_key: None,
+        })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error))
+            if portable_fallback && is_unsupported_file_lock(&error) =>
+        {
+            let name = path.file_name().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "lock path has no filename",
+                )
+            })?;
+            let key = parent.canonicalize()?.join(name);
+            let registry = PORTABLE_FILE_LOCKS.get_or_init(|| Mutex::new(HashSet::new()));
+            let mut locks = registry
+                .lock()
+                .map_err(|_| std::io::Error::other("portable file-lock registry was poisoned"))?;
+            if locks.insert(key.clone()) {
+                Ok(Some(FileLock {
+                    _file: file,
+                    portable_key: Some(key),
+                }))
+            } else {
+                Ok(None)
+            }
         }
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn is_unsupported_file_lock(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Unsupported || error.raw_os_error() == Some(38)
+}
+
+/// Acquire a blocking advisory file lock, waiting until another owner releases it.
+pub fn acquire_file_lock(path: &Path) -> std::io::Result<FileLock> {
+    loop {
+        if let Some(lock) = try_acquire_file_lock(path)? {
+            return Ok(lock);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -453,6 +528,78 @@ mod tests {
         for index in 0..8 {
             assert!(memory.lines().any(|line| line == format!("fact {index}")));
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsupported_os_file_lock_uses_process_guard_and_releases_on_drop() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_enosys_lock_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.lock");
+        let unsupported = |_: &std::fs::File| {
+            Err(std::fs::TryLockError::Error(
+                std::io::Error::from_raw_os_error(38),
+            ))
+        };
+
+        let first = try_acquire_file_lock_with(&path, unsupported, true)
+            .unwrap()
+            .expect("first owner should receive the Android-compatible fallback");
+        let second = try_acquire_file_lock_with(
+            &path,
+            |_| {
+                Err(std::fs::TryLockError::Error(
+                    std::io::Error::from_raw_os_error(38),
+                ))
+            },
+            true,
+        )
+        .unwrap();
+        assert!(second.is_none(), "a concurrent owner must be rejected");
+
+        drop(first);
+        let third = try_acquire_file_lock_with(
+            &path,
+            |_| {
+                Err(std::fs::TryLockError::Error(
+                    std::io::Error::from_raw_os_error(38),
+                ))
+            },
+            true,
+        )
+        .unwrap();
+        assert!(
+            third.is_some(),
+            "the lock must become available after release"
+        );
+        drop(third);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_lock_drop_unlocks_when_a_cloned_descriptor_survives() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_cloned_lock_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.lock");
+        let first = try_acquire_file_lock(&path).unwrap().unwrap();
+        let inherited_descriptor = first._file.try_clone().unwrap();
+
+        drop(first);
+        let second = try_acquire_file_lock(&path).unwrap();
+        assert!(
+            second.is_some(),
+            "a cloned descriptor must not keep a dropped advisory lock held"
+        );
+        drop(second);
+        drop(inherited_descriptor);
         std::fs::remove_dir_all(root).unwrap();
     }
 
