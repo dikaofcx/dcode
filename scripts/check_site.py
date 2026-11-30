@@ -279,8 +279,8 @@ def check(site_root: Path = DOCS) -> int:
     og_image_elements = [
         element for element in meta_elements if element["attrs"].get("property") == "og:image"
     ]
-    if len(og_image_elements) != 2:
-        errors.append(f"expected the social card plus the approved author photo as two og:image values (found {len(og_image_elements)})")
+    if len(og_image_elements) != 1:
+        errors.append(f"expected one branded social-card og:image value (found {len(og_image_elements)})")
     og_image_urls = [(element["attrs"].get("content") or "").strip() for element in og_image_elements]
     og["og:image"] = og_image_urls[0] if og_image_urls else ""
     og_image_alt_values = [
@@ -365,11 +365,9 @@ def check(site_root: Path = DOCS) -> int:
         width, height = actual_size
         if image_fields["og:image:width"][index] != str(width) or image_fields["og:image:height"][index] != str(height):
             errors.append(f"og:image dimensions do not match {relative_image} ({width}x{height})")
-        expected_type = "image/png" if index == 0 else "image/jpeg"
+        expected_type = "image/png"
         if image_fields["og:image:type"][index] != expected_type:
             errors.append(f"og:image {index + 1} must declare {expected_type}")
-        if index == 1 and image_fields["og:image:alt"][index] != "DikaOfc pictured with a companion.":
-            errors.append("the author photo Open Graph alt text must be neutral and accurate")
 
     jsonld_elements = [
         element for element in by_tag.get("script", [])
@@ -381,12 +379,8 @@ def check(site_root: Path = DOCS) -> int:
         try:
             schema = json.loads("".join(jsonld_elements[0]["text"]))
             publisher = schema.get("publisher", {})
-            person_image = publisher.get("image", {})
-            photo_url = "https://dikaofcx.github.io/dcode/site-assets/dikaofc-profile-photo.jpg"
             if schema.get("@type") != "WebSite" or publisher.get("name") != "DikaOfc" or publisher.get("alternateName") != "DikaCode":
                 errors.append("JSON-LD must identify the Dcode website and DikaOfc/DikaCode publisher")
-            if person_image.get("url") != photo_url or person_image.get("width") != 1086 or person_image.get("height") != 1448:
-                errors.append("JSON-LD publisher image must reference the approved full-frame author photo")
         except (json.JSONDecodeError, AttributeError) as exc:
             errors.append(f"JSON-LD structured data is invalid: {exc}")
 
@@ -402,13 +396,9 @@ def check(site_root: Path = DOCS) -> int:
         try:
             sitemap_root = ET.parse(sitemap).getroot()
             sitemap_ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
-            image_ns = "{http://www.google.com/schemas/sitemap-image/1.1}"
             locs = [node.text for node in sitemap_root.findall(f"{sitemap_ns}url/{sitemap_ns}loc")]
-            image_locs = [node.text for node in sitemap_root.findall(f"{sitemap_ns}url/{image_ns}image/{image_ns}loc")]
             if canonical not in locs:
                 errors.append("sitemap.xml must list the canonical Dcode page")
-            if "https://dikaofcx.github.io/dcode/site-assets/dikaofc-profile-photo.jpg" not in image_locs:
-                errors.append("sitemap.xml must list the approved photo as a page image")
         except ET.ParseError as exc:
             errors.append(f"sitemap.xml is invalid XML: {exc}")
 
@@ -419,9 +409,18 @@ def check(site_root: Path = DOCS) -> int:
     platforms = {element["attrs"].get("data-platform") for element in download_cards}
     if platforms != {"android", "linux", "windows", "macos"} or len(download_cards) != 4:
         errors.append("platform downloads must have one explicit Android, Linux, Windows, and macOS card")
+    downloads_menu_links = [
+        element for element in by_tag.get("a", [])
+        if element["attrs"].get("href") == "#platform-downloads"
+        and " ".join("".join(element["text"]).split()).casefold() == "downloads"
+    ]
+    if len(downloads_menu_links) != 2:
+        errors.append("desktop and mobile navigation must both include a Downloads link")
+    if "dikaofc-profile-photo.jpg" in source:
+        errors.append("website HTML and metadata must not publish the personal author photo")
     page_hrefs = {element["attrs"].get("href", "") for element in by_tag.get("a", [])}
     required_download_assets = (
-        "dcode-0.4.0-beta.21-universal-debug.apk",
+        "dcode-0.4.0-beta.22-universal-debug.apk",
         "dcode-0.3.4-x86_64-unknown-linux-gnu.tar.gz",
         "dcode-0.3.4-aarch64-unknown-linux-gnu.tar.gz",
         "dcode-0.3.4-x86_64-pc-windows-msvc.tar.gz",

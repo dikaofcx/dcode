@@ -63,6 +63,7 @@ pub enum ApiProtocol {
     OpenAI,
     Anthropic,
     Google,
+    Ollama,
 }
 
 impl FromStr for ApiProtocol {
@@ -72,8 +73,9 @@ impl FromStr for ApiProtocol {
             "openai" | "open-ai" | "" => Ok(Self::OpenAI),
             "anthropic" | "claude" => Ok(Self::Anthropic),
             "google" | "gemini" => Ok(Self::Google),
+            "ollama" => Ok(Self::Ollama),
             other => Err(anyhow!(
-                "unknown protocol: {other} (openai|anthropic|google)"
+                "unknown protocol: {other} (openai|anthropic|google|ollama)"
             )),
         }
     }
@@ -85,6 +87,7 @@ impl std::fmt::Display for ApiProtocol {
             Self::OpenAI => "openai",
             Self::Anthropic => "anthropic",
             Self::Google => "google",
+            Self::Ollama => "ollama",
         };
         f.write_str(name)
     }
@@ -120,6 +123,48 @@ pub struct HttpTransport {
 }
 
 const MAX_SSE_FRAME_BYTES: usize = 1_048_576;
+const MAX_NDJSON_LINE_BYTES: usize = 1_048_576;
+
+#[derive(Default)]
+struct NdjsonDecoder {
+    line: Vec<u8>,
+}
+
+impl NdjsonDecoder {
+    fn push_chunk(
+        &mut self,
+        bytes: &[u8],
+        mut on_value: impl FnMut(&Value) -> Result<()>,
+    ) -> Result<()> {
+        for byte in bytes {
+            if *byte == b'\n' {
+                if self.line.last() == Some(&b'\r') {
+                    self.line.pop();
+                }
+                self.dispatch(&mut on_value)?;
+            } else {
+                if self.line.len() >= MAX_NDJSON_LINE_BYTES {
+                    return Err(anyhow!("NDJSON line exceeds {MAX_NDJSON_LINE_BYTES} bytes"));
+                }
+                self.line.push(*byte);
+            }
+        }
+        Ok(())
+    }
+    fn dispatch(&mut self, on_value: &mut impl FnMut(&Value) -> Result<()>) -> Result<()> {
+        if self.line.iter().all(u8::is_ascii_whitespace) {
+            self.line.clear();
+            return Ok(());
+        }
+        let value: Value = serde_json::from_slice(&self.line)
+            .map_err(|e| anyhow!("malformed Ollama NDJSON: {e}"))?;
+        self.line.clear();
+        on_value(&value)
+    }
+    fn finish(&mut self, mut on_value: impl FnMut(&Value) -> Result<()>) -> Result<()> {
+        self.dispatch(&mut on_value)
+    }
+}
 
 #[derive(Default)]
 struct SseDecoder {
@@ -252,6 +297,10 @@ impl HttpTransport {
             }
             ApiProtocol::Anthropic => (self.anthropic_url(), self.anthropic_body(messages, tools)),
             ApiProtocol::Google => (self.google_url(), self.google_body(messages, tools)),
+            ApiProtocol::Ollama => (
+                format!("{}/api/chat", self.base_url.trim_end_matches('/')),
+                self.ollama_body(messages, tools),
+            ),
         };
 
         let mut request = self.http.post(url);
@@ -269,6 +318,7 @@ impl HttpTransport {
                     request = request.header("x-goog-api-key", &self.api_key);
                 }
             }
+            ApiProtocol::Ollama => {}
         }
         let resp = request.json(&body).send().await?;
         if !resp.status().is_success() {
@@ -279,6 +329,7 @@ impl HttpTransport {
 
         let mut stream = resp.bytes_stream();
         let mut decoder = SseDecoder::default();
+        let mut ndjson = NdjsonDecoder::default();
         let mut result = StreamResult::default();
         let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
 
@@ -293,25 +344,138 @@ impl HttpTransport {
                 })?;
             let Some(chunk) = next else { break };
             let chunk = chunk?;
-            decoder.push_chunk(&chunk, |frame| {
+            if self.protocol == ApiProtocol::Ollama {
+                ndjson.push_chunk(&chunk, |value| {
+                    let previous_text_len = result.text.len();
+                    self.handle_ollama(value, &mut result, &mut calls, events)?;
+                    *observable_output |= result.text.len() > previous_text_len;
+                    Ok(())
+                })?;
+            } else {
+                decoder.push_chunk(&chunk, |frame| {
+                    let previous_text_len = result.text.len();
+                    self.handle_frame(frame, &mut result, &mut calls, events)?;
+                    *observable_output |= result.text.len() > previous_text_len;
+                    Ok(())
+                })?;
+            }
+        }
+        if self.protocol == ApiProtocol::Ollama {
+            ndjson.finish(|value| {
+                let previous_text_len = result.text.len();
+                self.handle_ollama(value, &mut result, &mut calls, events)?;
+                *observable_output |= result.text.len() > previous_text_len;
+                Ok(())
+            })?;
+        } else {
+            decoder.finish(|frame| {
                 let previous_text_len = result.text.len();
                 self.handle_frame(frame, &mut result, &mut calls, events)?;
                 *observable_output |= result.text.len() > previous_text_len;
                 Ok(())
             })?;
         }
-        decoder.finish(|frame| {
-            let previous_text_len = result.text.len();
-            self.handle_frame(frame, &mut result, &mut calls, events)?;
-            *observable_output |= result.text.len() > previous_text_len;
-            Ok(())
-        })?;
         result.tool_calls = calls.into_values().collect();
         Ok(result)
     }
 
     fn anthropic_url(&self) -> String {
         format!("{}/messages", self.base_url.trim_end_matches('/'))
+    }
+
+    fn ollama_body(&self, messages: &[Value], tools: &[Value]) -> Value {
+        let mut converted = Vec::new();
+        for message in messages {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            if role == "system" || role == "user" {
+                let content = message.get("content").unwrap_or(&Value::Null);
+                let mut item = json!({"role":role,"content":content_text(content)});
+                let images: Vec<String> = content_images(content)
+                    .into_iter()
+                    .map(|(_, data)| data)
+                    .collect();
+                if !images.is_empty() {
+                    item["images"] = json!(images);
+                }
+                converted.push(item);
+            } else if role == "assistant" {
+                let mut item = json!({"role":"assistant","content":message.get("content").and_then(Value::as_str).unwrap_or("")});
+                if let Some(list) = message.get("tool_calls").and_then(Value::as_array) {
+                    item["tool_calls"] = Value::Array(list.iter().map(|call| {
+                        let f = call.get("function").unwrap_or(&Value::Null);
+                        json!({"function":{"name":f.get("name").unwrap_or(&Value::Null),"arguments":serde_json::from_str::<Value>(f.get("arguments").and_then(Value::as_str).unwrap_or("{}")).unwrap_or_else(|_| json!({}))}})
+                    }).collect());
+                }
+                converted.push(item);
+            } else if role == "tool" {
+                converted.push(json!({"role":"tool","content":message.get("content").and_then(Value::as_str).unwrap_or("")}));
+            }
+        }
+        let declarations: Vec<Value> = tools
+            .iter()
+            .filter_map(|t| t.get("function").cloned())
+            .map(|f| json!({"type":"function","function":f}))
+            .collect();
+        json!({"model":self.model,"stream":true,"messages":converted,"tools":declarations})
+    }
+
+    fn handle_ollama(
+        &self,
+        value: &Value,
+        result: &mut StreamResult,
+        calls: &mut BTreeMap<usize, ToolCall>,
+        events: &UnboundedSender<AgentEvent>,
+    ) -> Result<()> {
+        if let Some(error) = value.get("error").and_then(Value::as_str) {
+            return Err(anyhow!(
+                "ollama stream error: {}",
+                dcode_core::cap(error, 800)
+            ));
+        }
+        let message = value.get("message").unwrap_or(&Value::Null);
+        if let Some(text) = message.get("content").and_then(Value::as_str) {
+            push_text(result, events, text);
+        }
+        if let Some(list) = message.get("tool_calls").and_then(Value::as_array) {
+            for (i, call) in list.iter().enumerate() {
+                let f = call.get("function").unwrap_or(&Value::Null);
+                let entry = calls.entry(i).or_default();
+                entry.id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        f.get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("ollama-call")
+                    })
+                    .to_owned();
+                entry.name = f
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                entry.arguments = f
+                    .get("arguments")
+                    .map(|v| {
+                        if let Some(s) = v.as_str() {
+                            s.to_owned()
+                        } else {
+                            v.to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| "{}".into());
+            }
+        }
+        if let Some(n) = value.get("prompt_eval_count").and_then(Value::as_u64) {
+            result.prompt_tokens = n;
+        }
+        if let Some(n) = value.get("eval_count").and_then(Value::as_u64) {
+            result.completion_tokens = n;
+        }
+        Ok(())
     }
 
     fn anthropic_body(&self, messages: &[Value], tools: &[Value]) -> Value {
@@ -531,6 +695,7 @@ impl HttpTransport {
             ApiProtocol::OpenAI => handle_openai(&value, result, calls, events),
             ApiProtocol::Anthropic => handle_anthropic(&value, result, calls, events),
             ApiProtocol::Google => handle_google(&value, result, calls, events),
+            ApiProtocol::Ollama => self.handle_ollama(&value, result, calls, events)?,
         }
         Ok(())
     }
@@ -932,6 +1097,102 @@ mod tests {
         );
         assert!("nope".parse::<ApiProtocol>().is_err());
         assert_eq!(ApiProtocol::OpenAI.to_string(), "openai");
+        assert_eq!(
+            "OLLAMA".parse::<ApiProtocol>().unwrap(),
+            ApiProtocol::Ollama
+        );
+        assert_eq!(ApiProtocol::Ollama.to_string(), "ollama");
+    }
+
+    #[tokio::test]
+    async fn ollama_native_endpoint_payload_stream_and_split_ndjson() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 2048];
+            let header_end;
+            loop {
+                let n = socket.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..n]);
+                if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = pos + 4;
+                    break;
+                }
+            }
+            let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+            let length: usize = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            while request.len() < header_end + length {
+                let n = socket.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let body: Value =
+                serde_json::from_slice(&request[header_end..header_end + length]).unwrap();
+            assert!(headers.starts_with("post /api/chat http/1.1"));
+            assert_eq!(body["model"], "qwen-local");
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["messages"][0]["role"], "user");
+            assert_eq!(body["messages"][0]["content"], "hello");
+            assert_eq!(body["messages"][0]["images"][0], "QUJD");
+            assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+            let response = "{\"message\":{\"role\":\"assistant\",\"content\":\"Hi \"}}\n{\"message\":{\"role\":\"assistant\",\"content\":\"there\",\"tool_calls\":[{\"function\":{\"name\":\"lookup\",\"arguments\":{\"city\":\"Oslo\"}}}]},\"done\":true}\n";
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let mut client = HttpTransport::with_protocol(
+            format!("http://{address}"),
+            "unused-key".into(),
+            "qwen-local".into(),
+            ApiProtocol::Ollama,
+        )
+        .with_attempts(1);
+        client.stream_idle_timeout = Duration::from_secs(2);
+        let tools = vec![
+            json!({"type":"function","function":{"name":"lookup","description":"city lookup","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}),
+        ];
+        let messages = vec![
+            json!({"role":"user","content":[{"type":"text","text":"hello"},{"type":"image_url","image_url":{"url":"data:image/png;base64,QUJD"}}]}),
+        ];
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let result = client.chat(&messages, &tools, &tx).await.unwrap();
+        server.join().unwrap();
+        assert_eq!(result.text, "Hi there");
+        assert_eq!(result.tool_calls.len(), 1);
+        assert_eq!(result.tool_calls[0].name, "lookup");
+        assert_eq!(result.tool_calls[0].arguments, r#"{"city":"Oslo"}"#);
+
+        let mut decoder = NdjsonDecoder::default();
+        let mut values = Vec::new();
+        decoder
+            .push_chunk(b"{\"message\":{\"content\":\"caf", |v| {
+                values.push(v.clone());
+                Ok(())
+            })
+            .unwrap();
+        decoder
+            .push_chunk(&[0xc3], |v| {
+                values.push(v.clone());
+                Ok(())
+            })
+            .unwrap();
+        decoder
+            .push_chunk(&[0xa9, b'"', b'}', b'}', b'\n'], |v| {
+                values.push(v.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(values[0]["message"]["content"], "café");
     }
 
     #[test]

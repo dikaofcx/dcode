@@ -342,6 +342,59 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCreateSession(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeSaveProjectProviderSettings(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    workspace: JString<'_>,
+    model: JString<'_>,
+    base_url: JString<'_>,
+    protocol: JString<'_>,
+    vision_model: JString<'_>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<()> {
+        let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
+        let vision_model = java_string(&mut env, &vision_model)?;
+        let settings = dcode_core::shared_provider::ProjectProviderSettings {
+            model: java_string(&mut env, &model)?.trim().to_owned(),
+            base_url: java_string(&mut env, &base_url)?.trim().to_owned(),
+            protocol: java_string(&mut env, &protocol)?.trim().to_ascii_lowercase(),
+            vision_model: (!vision_model.trim().is_empty())
+                .then(|| vision_model.trim().to_owned()),
+        };
+        dcode_core::shared_provider::save_project_provider_settings(&workspace, &settings)
+    })();
+    match result {
+        Ok(()) => into_java_string(&mut env, r#"{"ok":true}"#),
+        Err(error) => into_java_string(
+            &mut env,
+            serde_json::json!({"ok": false, "error": format!("{error:#}")}).to_string(),
+        ),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeLoadProjectProviderSettings(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    workspace: JString<'_>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<_> {
+        let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
+        dcode_core::shared_provider::load_project_provider_settings(&workspace)
+    })();
+    match result {
+        Ok(settings) => into_java_string(
+            &mut env,
+            serde_json::json!({"ok": true, "settings": settings}).to_string(),
+        ),
+        Err(error) => into_java_string(
+            &mut env,
+            serde_json::json!({"ok": false, "error": format!("{error:#}")}).to_string(),
+        ),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativePrompt(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,

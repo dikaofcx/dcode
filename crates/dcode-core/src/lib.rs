@@ -1,6 +1,7 @@
 pub mod opencode;
 pub mod rewind;
 pub mod settings;
+pub mod shared_provider;
 
 pub use settings::{HookConfig, LspServerConfig, McpServerConfig, PermissionRule, ResolvedModel};
 

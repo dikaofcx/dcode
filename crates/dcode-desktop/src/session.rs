@@ -19,6 +19,10 @@ pub enum UiEvent {
     WorkspaceReady {
         workspace: PathBuf,
         model: String,
+        provider_name: String,
+        base_url: String,
+        protocol: String,
+        api_key_env: String,
         missing_api_key: bool,
     },
     PromptStarted,
@@ -277,22 +281,31 @@ fn open_session(workspace: &Path, ui: &std_mpsc::Sender<UiEvent>) -> Result<Sess
         return Err(anyhow!("selected project path is not a directory"));
     }
     let config = crate::config::load_config(&workspace)?;
+    let provider = crate::config::provider_prefill(&workspace, &config)?;
     let model = config.model.clone();
-    let missing_api_key = config.api_key.trim().is_empty();
+    let missing_api_key = provider_requires_api_key(&config.protocol, &config.api_key);
     let session = SessionBuilder::new(config)
         .approver(Arc::new(GuiApprover { ui: ui.clone() }))
         .open()?;
     let _ = ui.send(UiEvent::WorkspaceReady {
         workspace,
         model,
+        provider_name: provider.name,
+        base_url: provider.base_url,
+        protocol: provider.protocol,
+        api_key_env: provider.api_key_env,
         missing_api_key,
     });
     Ok(session)
 }
 
+fn provider_requires_api_key(protocol: &str, key: &str) -> bool {
+    !protocol.eq_ignore_ascii_case("ollama") && key.trim().is_empty()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GuiApprover, UiEvent};
+    use super::{provider_requires_api_key, GuiApprover, UiEvent};
     use dcode_core::{Approval, Approver};
     use std::sync::mpsc;
 
@@ -331,5 +344,13 @@ mod tests {
             .await;
         responder.join().unwrap();
         assert_eq!(decision, Approval::Once);
+    }
+
+    #[test]
+    fn local_ollama_does_not_show_missing_cloud_api_key_warning() {
+        assert!(!provider_requires_api_key("ollama", ""));
+        assert!(!provider_requires_api_key("OLLAMA", " "));
+        assert!(provider_requires_api_key("openai", ""));
+        assert!(!provider_requires_api_key("anthropic", "configured"));
     }
 }

@@ -1,6 +1,6 @@
 # Tools
 
-57 registered built-in tools, plus tools discovered from configured MCP servers.
+58 registered built-in tools, plus tools discovered from configured MCP servers.
 File-tool paths are checked against the workspace, with remaining concurrent
 filesystem race limitations; shell commands are not confined by those checks.
 The registered `browser_open` tool is disabled.
@@ -9,7 +9,7 @@ The registered `browser_open` tool is disabled.
 - Patch (1): `apply_patch`
 - Shell (1): `run_command`
 - Background (5): `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
-- Verify (2): `run_tests`, `check`
+- Verify (3): `run_tests`, `check`, `json_validate`
 - Git (9): `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`, `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
 - Environment (1): `env_info`
 - Web (4): `web_fetch`, `http_request`, `web_search`, `browser_open`
@@ -21,6 +21,10 @@ The registered `browser_open` tool is disabled.
 - Skills (2): `list_skills`, `read_skill`; these list and read regular Markdown
   workflows in the current workspace's `.dcode/skills/` directory. Reads are
   capped at 32 KB and reject path traversal and symlink escapes.
+
+`json_validate` validates one JSON string up to 1 MiB and returns the parsed value
+pretty-printed, or a parse error location. It is a pure validation tool: it does
+not read or write workspace files.
 
 ## Focused file and Git inspection
 
@@ -161,3 +165,28 @@ They follow the same deny rules, permission rules, hooks, and approval flow as
 unavailable, its discovery error is reported and other tools remain usable.
 Malformed or missing input schemas are skipped individually. Denying `mcp_call`
 also prevents schema discovery and `mcp_tools` from starting configured servers.
+
+## Standalone read-only MCP workspace server
+
+The separate `dcode-mcp-server` binary speaks MCP JSON-RPC over newline-delimited
+stdio. It exposes only `workspace_info`, `list_files`, and `read_file`; it cannot
+edit files, run commands, or access provider credentials. `list_files` shows at
+most 100 direct entries and reports whether the listing was truncated; it reads
+no more than 101 directory entries per request. `read_file` accepts only a
+workspace-relative regular UTF-8 file up to 64 KiB, rejecting absolute paths,
+parent traversal, and symlinks. Unix builds pin the workspace directory and use
+descriptor-relative no-follow opens for each path component, preventing a
+concurrent rename or symlink replacement from redirecting a file read. On
+non-Unix builds, path and symlink checks are applied, but concurrent filesystem
+replacement may still race those checks. The default workspace is the process
+current directory; `--workspace /absolute/project/path` selects a different root.
+
+For example, an MCP host can launch it with:
+
+```json
+{"mcpServers":{"dcode-workspace":{"command":"dcode-mcp-server","args":["--workspace","/absolute/project/path"]}}}
+```
+
+The server is intentionally narrower than Dcode's agent tools. Its read-only
+allowlist and size/path limits do not make the returned project contents
+confidential from the MCP client that launches it.

@@ -10,6 +10,10 @@ repository = "https://github.com/dikaofcx/dcode"
 name = "dcode"
 path = "src/main.rs"
 
+[[bin]]
+name = "dcode-mcp-server"
+path = "src/mcp_server.rs"
+
 [workspace]
 members = [
     "crates/dcode-core",
@@ -47,6 +51,9 @@ dcode-telemetry = { path = "crates/dcode-telemetry" }
 dcode-doctor = { path = "crates/dcode-doctor" }
 dcode-update = { path = "crates/dcode-update" }
 dcode-index = { path = "crates/dcode-index" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
