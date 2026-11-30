@@ -16,6 +16,44 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+/// Captured result from a process launched through the workspace process backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedProcessOutput {
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Run a program through the configured process backend and drain both output pipes.
+pub async fn capture_process_output(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<CapturedProcessOutput> {
+    let mut process =
+        spawn_process(program, args, &HashMap::new(), cwd, ProcessMode::Background).await?;
+    // The Termux backend uses EOF on this channel as an explicit process-group close.
+    let held_stdin = process.stdin.take();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut stderr_pipe) = process.stderr.take() {
+        let (stdout_bytes, stderr_bytes) = tokio::try_join!(
+            process.stdout.read_to_end(&mut stdout),
+            stderr_pipe.read_to_end(&mut stderr)
+        )?;
+        let _ = (stdout_bytes, stderr_bytes);
+    } else {
+        process.stdout.read_to_end(&mut stdout).await?;
+    }
+    let exit_code = process.control.wait().await?;
+    drop(held_stdin);
+    Ok(CapturedProcessOutput {
+        exit_code,
+        stdout,
+        stderr,
+    })
+}
+
 /// Result returned by an installed synchronous shell runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellResult {
@@ -4056,6 +4094,87 @@ mod tests {
         drop(scripts);
         drop(registry);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    struct CapturingSpawner {
+        working_directories: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    }
+
+    struct SuccessfulControl;
+
+    #[async_trait::async_trait]
+    impl dcode_rpc::ProcessControl for SuccessfulControl {
+        async fn try_wait(&mut self) -> Result<Option<i32>> {
+            Ok(Some(7))
+        }
+
+        async fn kill(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl dcode_rpc::ProcessSpawner for CapturingSpawner {
+        async fn spawn(
+            &self,
+            _program: &str,
+            _args: &[String],
+            _env: &HashMap<String, String>,
+            cwd: &Path,
+            _mode: ProcessMode,
+        ) -> Result<dcode_rpc::SpawnedProcess> {
+            self.working_directories
+                .lock()
+                .unwrap()
+                .push(cwd.to_path_buf());
+            let (mut writer, stdout) = tokio::io::duplex(64);
+            writer.write_all(b"from registered backend").await?;
+            drop(writer);
+            Ok(dcode_rpc::SpawnedProcess {
+                stdin: None,
+                stdout: Box::new(stdout),
+                stderr: None,
+                control: Box::new(SuccessfulControl),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn captured_process_uses_registered_backend_for_nested_worktree() {
+        struct Unregister(i64);
+        impl Drop for Unregister {
+            fn drop(&mut self) {
+                let _ = dcode_rpc::unregister_workspace_process_spawner(self.0);
+            }
+        }
+
+        let owner = 3_000_000 + i64::from(std::process::id());
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_capture_workspace_{stamp}"));
+        let nested = workspace.join(".dcode/worktrees/agent");
+        std::fs::create_dir_all(&nested).unwrap();
+        let working_directories = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawner = Arc::new(CapturingSpawner {
+            working_directories: working_directories.clone(),
+        });
+        let _unregister = Unregister(owner);
+        dcode_rpc::register_workspace_process_spawner(&workspace, owner, spawner).unwrap();
+
+        let result = capture_process_output("git", &["status".into()], &nested)
+            .await
+            .unwrap();
+
+        assert_eq!(result.exit_code, 7);
+        assert_eq!(result.stdout, b"from registered backend");
+        assert!(result.stderr.is_empty());
+        assert_eq!(
+            &*working_directories.lock().unwrap(),
+            std::slice::from_ref(&nested)
+        );
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 }
 type WorkspaceShellRunnerRegistration = (i64, Arc<dyn ShellRunner>);

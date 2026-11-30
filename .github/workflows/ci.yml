@@ -85,6 +85,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: bash tests/install.sh
+      - run: bash tests/android-attachment-prompt.sh
+      - run: bash tests/android-project-archive.sh
+      - run: bash tests/android-session-lifecycle.sh
+      - run: python3 -m unittest test_dcode_sdk
+        working-directory: sdk/python
+      - run: python3 -m unittest discover -s tests -p test_termux_broker.py
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+
+## 0.4.0-beta.18
+- Fixed Python SDK daemon responses stalling when stderr filled, and made `close()` kill a daemon that ignores SIGTERM.
+- Fixed Android attachment filename collisions; ZIP imports now skip reserved Dcode/Git paths, unreadable export folders fail visibly instead of vanishing from archives, and atomic ZIP replacement preserves POSIX modes.
+- Fixed Chat transcripts remaining attached to an old native session and prevented late saved-session resume callbacks from replacing a newer conversation.
+- Fixed Termux process-group cleanup leaving descendants alive after the group leader exits. Nested worktree paths now route to the selected Project's process backend, and the broker accepts only canonical directories within that Project.
+- Investigated the reported Nekogram `Function not implemented (os error 38)` failure: isolated-delegate Git operations now use the configured workspace process backend instead of Android's direct process launch path. The exact error was not reproduced on a device.
+- Added regression coverage for each fix. Rust formatting, strict Clippy, workspace tests, Python SDK tests, Termux broker tests, three host-side Java harnesses, and the universal four-ABI APK build passed. No Android device or emulator runtime test was available; this beta remains a debug review build, not production-signed.
+- Prepared Android `0.4.0-beta.18` (version code 21; 49,901,501 bytes) and CLI/Termux `0.3.3`; the APK retains beta.17's debug signing identity. SHA-256: `7883fa74d624d403d32c89452f299e34919d7fd723997321c34d73ccd5507a1b`.
+
+## 0.3.3
+- Routed isolated-delegate Git operations through the workspace process backend and fixed nested project directories selecting the wrong process backend; added Rust regression tests.
+- Updated the Termux source installer and CLI package version to `0.3.3`. Termux runtime behavior still requires on-device verification.
+
+## 0.4.0-beta.17
 - Fixed Android prompts that contained user-authored `@attachments/...` text being stripped as though it were an internal image marker.
 - Fixed stale Android replies appearing in a newly started chat; reset now invalidates old callbacks and restores composer availability.
 - Fixed plan-mode transport failures not reaching the UI and MCP tool responses marked `isError` being treated as successful.
@@ -8,7 +23,7 @@
 - Fixed rewind path aliases that could create duplicate checkpoint entries and symlinked-parent paths that could be marked restorable; atomic writes now preserve existing Unix permission modes.
 - Added regression coverage for each corrected path.
 - Prepared Android `0.4.0-beta.17` (version code 20; 49,494,533 bytes) and CLI/Termux `0.3.2`. The universal debug APK matches beta.16's signing certificate; SHA-256: `85142fbb727f3c638b80dfc29926ef9490279debd530e7832a3718a64625b868`.
-- Passed Rust formatting, strict Clippy, workspace tests/release build, installer and site checks, the 11/11 example harness, host-side Java regressions, and four-ABI APK assembly. Gradle's Android unit-test task had no test source (`NO-SOURCE`); no physical-device or emulator runtime testing was performed. Formal release notes remain under Unreleased pending owner approval.
+- Passed Rust formatting, strict Clippy, workspace tests/release build, installer and site checks, the 11/11 example harness, host-side Java regressions, and four-ABI APK assembly. Gradle's Android unit-test task had no test source (`NO-SOURCE`); no physical-device or emulator runtime testing was performed.
 
 ## 0.4.0-beta.16
 - Added a bounded incremental Rust Project index that honors root and nested `.gitignore` rules, prunes ignored subtrees, refreshes changed files using robust change tokens, searches filenames and contents, and performs Unicode-aware case-insensitive matching.

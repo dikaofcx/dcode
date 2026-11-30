@@ -30,6 +30,12 @@ public final class AttachmentPromptTest {
                 "tall images should respect the maximum height");
         check(AttachmentPrompt.aspectHeightForWidth(0, 100, 100, 300) == 0,
                 "invalid dimensions should not produce a layout height");
+        String firstAttachment = AttachmentStorageName.create(1234L, "photo", "png");
+        String secondAttachment = AttachmentStorageName.create(1234L, "photo", "png");
+        check(!firstAttachment.equals(secondAttachment),
+                "same-name attachments selected in the same millisecond need different storage names");
+        check(firstAttachment.matches("[0-9]+_[0-9]+_photo\\.png"),
+                "generated attachment names must remain compatible with safe image markers");
         System.out.println("AttachmentPrompt tests passed.");
     }
 
