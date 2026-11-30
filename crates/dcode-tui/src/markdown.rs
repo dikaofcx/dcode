@@ -5,30 +5,30 @@ use ratatui::text::{Line, Span};
 /// headings, fenced+inline code, bold/italic, links, lists, quotes, tables, rules.
 pub fn render(text: &str) -> Vec<Line<'static>> {
     let mut out = Vec::new();
-    let mut in_code = false;
+    let mut code_fence_len = None;
 
     for raw in text.lines() {
         let line = raw.trim_end();
-        if let Some(lang) = line.strip_prefix("```") {
-            if in_code {
+        if let Some(fence_len) = code_fence_len {
+            if is_closing_fence(line, fence_len) {
                 out.push(Line::from(Span::styled(
                     "└─",
                     Style::new().fg(Color::DarkGray),
                 )));
-                in_code = false;
-            } else {
-                in_code = true;
-                out.push(Line::from(Span::styled(
-                    format!("┌─ {}", lang),
-                    Style::new().fg(Color::DarkGray),
-                )));
+                code_fence_len = None;
+                continue;
             }
-            continue;
-        }
-        if in_code {
             out.push(Line::from(Span::styled(
                 format!("│ {line}"),
                 Style::new().fg(Color::Gray).bg(Color::Rgb(26, 26, 32)),
+            )));
+            continue;
+        }
+        if let Some((fence_len, lang)) = opening_fence(line) {
+            code_fence_len = Some(fence_len);
+            out.push(Line::from(Span::styled(
+                format!("┌─ {lang}"),
+                Style::new().fg(Color::DarkGray),
             )));
             continue;
         }
@@ -36,7 +36,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
             out.push(Line::from(""));
             continue;
         }
-        if line.trim_start().starts_with("---") && line.trim().len() <= 4 {
+        if is_horizontal_rule(line) {
             out.push(Line::from(Span::styled(
                 "─".repeat(40),
                 Style::new().fg(Color::DarkGray),
@@ -80,7 +80,11 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
             Some(("• ".to_string(), &body[2..]))
         } else {
             let digits = body.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && body.as_bytes().get(digits) == Some(&b'.') {
+            let whitespace_after_marker = body
+                .as_bytes()
+                .get(digits + 1)
+                .is_none_or(u8::is_ascii_whitespace);
+            if digits > 0 && body.as_bytes().get(digits) == Some(&b'.') && whitespace_after_marker {
                 Some((format!("{}. ", &body[..digits]), &body[digits + 1..]))
             } else {
                 None
@@ -98,13 +102,60 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
 
         out.push(Line::from(inline(line)));
     }
-    if in_code {
+    if code_fence_len.is_some() {
         out.push(Line::from(Span::styled(
             "└─",
             Style::new().fg(Color::DarkGray),
         )));
     }
     out
+}
+
+fn opening_fence(line: &str) -> Option<(usize, &str)> {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let content = &line[indent..];
+    let fence_len = content.bytes().take_while(|byte| *byte == b'`').count();
+    if fence_len < 3 || content[fence_len..].contains('`') {
+        return None;
+    }
+    Some((fence_len, &content[fence_len..]))
+}
+
+fn is_closing_fence(line: &str, opening_len: usize) -> bool {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let content = &line[indent..];
+    let fence_len = content.bytes().take_while(|byte| *byte == b'`').count();
+    fence_len >= opening_len && content[fence_len..].trim().is_empty()
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.len() >= 3 && trimmed.bytes().all(|byte| byte == b'-')
+}
+
+fn link_destination_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    for (offset, ch) in text[start..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(start + offset),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 fn inline(text: &str) -> Vec<Span<'static>> {
@@ -161,22 +212,16 @@ fn inline(text: &str) -> Vec<Span<'static>> {
                 let label_start = i + 1;
                 let label_end = i + 1 + close;
                 let url_start = label_end + 2;
-                if let Some(end) = text[url_start..].find(')') {
+                if let Some(end) = link_destination_end(text, url_start) {
                     flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
                     spans.push(Span::styled(
                         text[label_start..label_end].to_string(),
                         Style::new().fg(Color::LightBlue).underlined(),
                     ));
-                    i = url_start + end + 1;
+                    i = end + 1;
                     continue;
                 }
             }
-        }
-        if bytes[i] == b'|' {
-            flush(&mut spans, &mut buffer, inline_style(bold, italic, false));
-            spans.push(Span::styled("│", Style::new().fg(Color::DarkGray)));
-            i += 1;
-            continue;
         }
 
         let ch = text[i..].chars().next().unwrap();
@@ -209,8 +254,8 @@ fn flush(spans: &mut Vec<Span<'static>>, buffer: &mut String, style: Style) {
 
 #[cfg(test)]
 mod tests {
-    use super::inline;
-    use ratatui::prelude::Modifier;
+    use super::{inline, render};
+    use ratatui::prelude::{Color, Modifier};
 
     fn text(spans: &[ratatui::text::Span<'static>]) -> String {
         spans
@@ -236,5 +281,45 @@ mod tests {
     fn unmatched_emphasis_markers_remain_visible() {
         let spans = inline("**unclosed and *literal");
         assert_eq!(text(&spans), "**unclosed and *literal");
+    }
+
+    #[test]
+    fn decimal_prose_is_not_rendered_as_an_ordered_list() {
+        let prose = render("3.14 is pi");
+        assert_eq!(text(&prose[0].spans), "3.14 is pi");
+
+        let item = render("3. item");
+        assert_eq!(text(&item[0].spans), "3. item");
+        assert_eq!(item[0].spans[0].content, "3. ");
+        assert_eq!(item[0].spans[0].style.fg, Some(Color::LightCyan));
+    }
+
+    #[test]
+    fn horizontal_rule_does_not_swallow_hyphen_prefixed_text() {
+        let prose = render("---x");
+        assert_eq!(text(&prose[0].spans), "---x");
+        assert_eq!(text(&render("---")[0].spans), "─".repeat(40));
+    }
+
+    #[test]
+    fn code_fence_closes_only_on_a_bare_matching_fence() {
+        let rendered = render("```text\n```note\nstill inside\n```\nafter");
+        let lines: Vec<String> = rendered.iter().map(|line| text(&line.spans)).collect();
+        assert_eq!(
+            lines,
+            ["┌─ text", "│ ```note", "│ still inside", "└─", "after"]
+        );
+    }
+
+    #[test]
+    fn plain_text_pipes_are_not_replaced_with_box_drawing_glyphs() {
+        let rendered = render("echo value | grep value");
+        assert_eq!(text(&rendered[0].spans), "echo value | grep value");
+    }
+
+    #[test]
+    fn markdown_links_keep_balanced_parentheses_in_the_destination() {
+        let rendered = render("[guide](https://example.com/a_(b))");
+        assert_eq!(text(&rendered[0].spans), "guide");
     }
 }

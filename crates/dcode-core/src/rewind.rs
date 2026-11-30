@@ -295,17 +295,17 @@ fn prune(workspace: &Path) {
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
-    let mut runs: Vec<(u64, PathBuf)> = entries
+    let mut runs: Vec<(u64, String, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
             let path = e.path();
             let body = fs::read(path.join("manifest.json")).ok()?;
             let manifest: Manifest = serde_json::from_slice(&body).ok()?;
-            Some((manifest.created_at, path))
+            Some((manifest.created_at, manifest.id, path))
         })
         .collect();
-    runs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    for (_, path) in runs.into_iter().skip(KEEP) {
+    runs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, path) in runs.into_iter().skip(KEEP) {
         let _ = fs::remove_dir_all(path);
     }
 }
@@ -497,6 +497,40 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dcode-rewind-{n}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn prune_keeps_newest_ids_when_checkpoint_timestamps_tie() {
+        let dir = scratch();
+        let rewind = dir.join(".dcode/rewind");
+        fs::create_dir_all(&rewind).unwrap();
+        let created_at = 1_700_000_000;
+        let ids: Vec<String> = (0..=KEEP)
+            .map(|nanos| format!("{created_at}-{nanos:09}"))
+            .collect();
+        for id in &ids {
+            let checkpoint = rewind.join(id);
+            fs::create_dir_all(&checkpoint).unwrap();
+            let manifest = Manifest {
+                version: 1,
+                id: id.clone(),
+                created_at,
+                prompt: String::new(),
+                complete: true,
+                files: Vec::new(),
+            };
+            fs::write(
+                checkpoint.join("manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+        }
+
+        prune(&dir);
+
+        assert!(!rewind.join(&ids[0]).exists());
+        assert!(ids[1..].iter().all(|id| rewind.join(id).exists()));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

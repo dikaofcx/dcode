@@ -7,10 +7,15 @@ use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+pub mod process;
+pub use process::{
+    register_workspace_process_spawner, set_process_spawner, spawn_process, spawn_shell_process,
+    unregister_workspace_process_spawner, BoxAsyncRead, BoxAsyncWrite, ProcessControl, ProcessMode,
+    ProcessSpawner, SpawnedProcess,
+};
 
 // Conservative framing limits compatible with ordinary JSON-RPC/LSP payloads.
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -19,6 +24,7 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
+    max_bytes: usize,
 ) -> Result<Option<String>> {
     let mut bytes = Vec::new();
     loop {
@@ -34,10 +40,8 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
             .iter()
             .position(|byte| *byte == b'\n')
             .map_or(available.len(), |i| i + 1);
-        if bytes.len() + take > MAX_FRAMING_LINE_BYTES {
-            return Err(anyhow!(
-                "rpc framing line exceeds {MAX_FRAMING_LINE_BYTES} bytes"
-            ));
+        if bytes.len() + take > max_bytes {
+            return Err(anyhow!("rpc framing line exceeds {max_bytes} bytes"));
         }
         let complete = available[take - 1] == b'\n';
         bytes.extend_from_slice(&available[..take]);
@@ -70,9 +74,9 @@ pub enum Framing {
 }
 
 pub struct RpcConn {
-    child: Child,
-    stdin: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    control: Box<dyn ProcessControl>,
+    stdin: BoxAsyncWrite,
+    reader: BufReader<BoxAsyncRead>,
     next_id: u64,
     framing: Framing,
     notifications: Vec<Value>,
@@ -87,19 +91,11 @@ impl RpcConn {
         cwd: &Path,
         framing: Framing,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
-        cmd.args(args)
-            .envs(env.iter())
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        cmd.kill_on_drop(true);
-        let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        let mut process = spawn_process(command, args, env, cwd, ProcessMode::Stdio).await?;
+        let stdin = process.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
+        let stdout = process.stdout;
         Ok(Self {
-            child,
+            control: process.control,
             stdin,
             reader: BufReader::new(stdout),
             next_id: 1,
@@ -129,7 +125,7 @@ impl RpcConn {
     async fn read_value(&mut self) -> Result<Value> {
         match self.framing {
             Framing::Newline => loop {
-                let line = read_bounded_line(&mut self.reader)
+                let line = read_bounded_line(&mut self.reader, MAX_MESSAGE_BYTES + 1)
                     .await?
                     .ok_or_else(|| anyhow!("rpc server closed"))?;
                 if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
@@ -140,7 +136,7 @@ impl RpcConn {
                 let mut length: Option<usize> = None;
                 let mut header_bytes = 0;
                 loop {
-                    let line = read_bounded_line(&mut self.reader)
+                    let line = read_bounded_line(&mut self.reader, MAX_FRAMING_LINE_BYTES)
                         .await?
                         .ok_or_else(|| anyhow!("rpc server closed"))?;
                     header_bytes += line.len();
@@ -193,7 +189,7 @@ impl RpcConn {
             Ok(result) => result,
             Err(_) => {
                 self.unusable = true;
-                let _ = self.child.start_kill();
+                let _ = self.control.kill().await;
                 Err(anyhow!(
                     "rpc timeout: {method}; connection closed to avoid framing desynchronization"
                 ))
@@ -219,7 +215,7 @@ impl RpcConn {
                 Err(_) => break,
                 Ok(Err(_)) => {
                     self.unusable = true;
-                    let _ = self.child.start_kill();
+                    let _ = self.control.kill().await;
                     break;
                 }
             }
@@ -279,13 +275,19 @@ mod tests {
         within.push(b'\n');
         let mut reader = BufReader::new(std::io::Cursor::new(within));
         assert_eq!(
-            read_bounded_line(&mut reader).await.unwrap().unwrap().len(),
+            read_bounded_line(&mut reader, MAX_FRAMING_LINE_BYTES)
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
             MAX_FRAMING_LINE_BYTES
         );
 
         let oversized = vec![b'a'; MAX_FRAMING_LINE_BYTES + 1];
         let mut reader = BufReader::new(std::io::Cursor::new(oversized));
-        let error = read_bounded_line(&mut reader).await.unwrap_err();
+        let error = read_bounded_line(&mut reader, MAX_FRAMING_LINE_BYTES)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("framing line exceeds"));
     }
 
@@ -312,5 +314,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result, json!("still alive"));
+    }
+
+    #[tokio::test]
+    async fn newline_response_above_lsp_line_limit_is_accepted() {
+        let script = "import json,sys; sys.stdin.readline(); print(json.dumps({'jsonrpc':'2.0','id':1,'result':'x'*20000}), flush=True)";
+        let mut conn = RpcConn::spawn(
+            "python3",
+            &["-c".into(), script.into()],
+            &HashMap::new(),
+            Path::new("/tmp"),
+            Framing::Newline,
+        )
+        .await
+        .unwrap();
+        let result = conn.request("large", json!({})).await.unwrap();
+        assert_eq!(result.as_str().unwrap().len(), 20_000);
+    }
+
+    #[tokio::test]
+    async fn newline_response_above_message_limit_is_rejected() {
+        let script = "import json,sys; sys.stdin.readline(); print(json.dumps({'jsonrpc':'2.0','id':1,'result':'x'*(8*1024*1024)}), flush=True)";
+        let mut conn = RpcConn::spawn(
+            "python3",
+            &["-c".into(), script.into()],
+            &HashMap::new(),
+            Path::new("/tmp"),
+            Framing::Newline,
+        )
+        .await
+        .unwrap();
+        let error = conn.request("too-large", json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("framing line exceeds"));
     }
 }

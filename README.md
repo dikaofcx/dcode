@@ -118,10 +118,12 @@ the source-build route instead of selecting a Linux GNU binary. On a clean
 install it clones the Rust workspace to `~/.local/share/dcode` and runs
 `./packaging/install.sh`; set `DCODE_SOURCE_DIR` to choose another checkout
 location. A valid existing Dcode checkout is reused without pulling, resetting,
-or cleaning it, and an occupied non-checkout path is left untouched and rejected.
+or cleaning it. An occupied non-checkout path is preserved unchanged and
+rejected; choose an unused `DCODE_SOURCE_DIR` or inspect and move the existing
+files yourself. The installer never deletes or overwrites them.
 In Termux, `DCODE_VERSION` can select a source tag for a new checkout; on desktop
-it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.0"` and
-POSIX uses `DCODE_VERSION=v0.3.0` before running the script.
+it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.1"` and
+POSIX uses `DCODE_VERSION=v0.3.1` before running the script.
 
 ### From source
 
@@ -147,10 +149,12 @@ packages, so review `pkg list-upgradable` first. On Linux/macOS, ensure
 installer; open a new shell or update it in the current shell if needed).
 
 To reduce peak memory use while compiling on Termux, the installer defaults to
-two Cargo build jobs. Override this with `DCODE_BUILD_JOBS=1` (or another integer
-from 1 to 64) before running the installer. This setting is only applied on
-Termux; Linux and macOS keep Cargo's normal parallelism. The installer tests use
-a mock build and do not establish that a real-device Termux build succeeds.
+one Cargo build job. Override this with `DCODE_BUILD_JOBS` (an integer from 1 to
+64) before running the installer. If a source build fails, the checkout is kept
+and not cleaned; rerun the same installer to retry, and Cargo can reuse any
+completed artifacts. This setting is only applied on Termux; Linux and macOS
+keep Cargo's normal parallelism. The installer tests use mock builds and do not
+establish that a real-device Termux build succeeds.
 
 After installing a CLI version that includes the source updater, Termux can use
 `dcode update` to fast-forward the clean Dcode checkout configured for that
@@ -163,17 +167,22 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The universal debug APK `0.4.0-beta.14` (version code 17) is available at
-[`dcode-0.4.0-beta.14-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.14-universal-debug.apk)
+The universal debug APK `0.4.0-beta.15` (version code 18) is available at
+[`dcode-0.4.0-beta.15-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk)
 for review only; it is not production-signed or a GitHub Release asset. It compiles
 against Android API 37.0, targets API 36, requires API 26 or newer, and packages
-`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.14 retains beta.13's debug
-signer, so beta.13 can update in place. The older `0.3.0` beta has a different
+`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.15 retains beta.14's debug
+signer, so beta.14 can update in place. The older `0.3.0` beta has a different
 signer; export its project ZIP and uninstall it before installing this APK.
 
 Call is an icon-only handset beside the note-and-pencil control at the upper-right
 of the Chat header, separate from Send. The composer `+` opens an in-place sheet
 with supported images and text files, with image previews shown before sending.
+The Call page now shows elapsed time and on-device status, a color-coded live
+Listening/Thinking/Speaking state, an adaptive orb, and a live microphone-level
+meter; Mute and End call are its only controls. Primary actions retain accessible
+tap targets and wrap labels on narrow screens. These UI changes are compile-
+validated only, not tested on a physical device.
 Chat renders Markdown, code and responsive inline images; selected image markers
 are hidden from user-facing chat/copy. Android and Termux CLI build from the same
 Rust workspace, including `dcode-sdk` and `dcode-core`, but run as separate
@@ -181,14 +190,15 @@ processes with separate sessions, workspaces and updaters. Speech recognition an
 speech output stay on-device only when supported; model requests still use the
 configured endpoint.
 
-A selected SAF folder is only an import source and copy-back destination, not the
-Rust engine's direct working directory or a SAF-backed VFS. Rust edits an
-app-private working copy; changed/new files copy back after a completed response,
-on app startup, or manual retry, with hash-conflict checks and no deletions.
-Provider/device behavior has not been verified on hardware, and no physical
-Android device or emulator runtime test was performed. See
-[`android/README.md`](android/README.md) for the exact checksum, build steps,
-signer migration, and limitations.
+The Android implementation resolves supported SAF selections to local
+shared-storage paths and is designed to route Rust file tools and the in-app
+Project browser/editor there directly. This is not a provider-backed VFS: cloud
+document providers and protected Android data folders are unsupported, and
+recent Android versions require Dcode's all-files access permission. Direct
+Project path handling and Termux integration remain unverified on a physical
+device. Beta.15 is a debug review APK, not production signed. See
+[`android/README.md`](android/README.md) for its checksum, build steps, signer
+migration, and limitations.
 
 
 On Windows, run the source installer from PowerShell in the cloned repository:

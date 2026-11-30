@@ -38,6 +38,10 @@ public final class DcodeBridge {
 
     public static native String nativeListSessions(String workspace);
 
+    public static native String nativeRenameSavedSession(long sessionId, String workspace, String oldId, String newId);
+
+    public static native String nativeDeleteSavedSession(String workspace, String savedId);
+
     public static native String nativeStartServer(String workspace, int requestedPort, String password);
 
     public static native void nativeStopServer();

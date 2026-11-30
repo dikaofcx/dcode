@@ -1025,6 +1025,11 @@ impl Integrations {
     }
 
     pub async fn lsp_code_actions(&self, config: &Config, args: &Value) -> Result<String> {
+        let result = self.lsp_code_actions_value(config, args).await?;
+        Ok(cap(&result.to_string(), 24_000))
+    }
+
+    async fn lsp_code_actions_value(&self, config: &Config, args: &Value) -> Result<Value> {
         let rel = args
             .get("path")
             .and_then(Value::as_str)
@@ -1099,39 +1104,12 @@ impl Integrations {
                 }),
             )
             .await?;
-        Ok(cap(&result.to_string(), 24_000))
+        Ok(result)
     }
 
     pub async fn lsp_apply_code_action(&self, config: &Config, args: &Value) -> Result<String> {
-        let raw = self.lsp_code_actions(config, args).await?;
-        let actions: Value = serde_json::from_str(&raw)?;
-        let list = actions
-            .as_array()
-            .ok_or_else(|| anyhow!("no code actions"))?;
-        let wanted = args
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|title| title.to_lowercase());
-        let action = list
-            .iter()
-            .find(|action| {
-                wanted.as_ref().is_some_and(|wanted| {
-                    action
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(wanted)
-                })
-            })
-            .or_else(|| {
-                list.iter().find(|action| {
-                    action.get("isPreferred").and_then(Value::as_bool) == Some(true)
-                        && action.get("edit").is_some()
-                })
-            })
-            .or_else(|| list.iter().find(|action| action.get("edit").is_some()))
-            .ok_or_else(|| anyhow!("no applicable code action"))?;
+        let actions = self.lsp_code_actions_value(config, args).await?;
+        let action = select_code_action(&actions, args.get("title").and_then(Value::as_str))?;
         let edit = action
             .get("edit")
             .cloned()
@@ -1331,6 +1309,32 @@ impl Integrations {
     }
 }
 
+fn select_code_action<'a>(actions: &'a Value, wanted: Option<&str>) -> Result<&'a Value> {
+    let list = actions
+        .as_array()
+        .ok_or_else(|| anyhow!("no code actions"))?;
+    let wanted = wanted.map(str::to_lowercase);
+    list.iter()
+        .find(|action| {
+            wanted.as_ref().is_some_and(|wanted| {
+                action
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(wanted)
+            })
+        })
+        .or_else(|| {
+            list.iter().find(|action| {
+                action.get("isPreferred").and_then(Value::as_bool) == Some(true)
+                    && action.get("edit").is_some()
+            })
+        })
+        .or_else(|| list.iter().find(|action| action.get("edit").is_some()))
+        .ok_or_else(|| anyhow!("no applicable code action"))
+}
+
 fn language_id(path: &Path) -> &str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "rs" => "rust",
@@ -1479,6 +1483,21 @@ mod tests {
             "required": ["query"]
         })))
         .is_ok());
+    }
+
+    #[test]
+    fn applying_code_actions_uses_the_uncapped_response() {
+        let actions = json!([{
+            "title": "Fix imports",
+            "edit": {"changes": {}},
+            "documentation": "x".repeat(25_000)
+        }]);
+        let display = cap(&actions.to_string(), 24_000);
+        assert!(serde_json::from_str::<Value>(&display).is_err());
+        assert_eq!(
+            select_code_action(&actions, Some("fix imports")).unwrap()["title"],
+            "Fix imports"
+        );
     }
 
     #[test]

@@ -290,10 +290,16 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub fn total_tokens(&self) -> u64 {
+        self.prompt_tokens.saturating_add(self.completion_tokens)
+    }
+
     pub fn add(&mut self, result: &StreamResult) {
-        self.prompt_tokens += result.prompt_tokens;
-        self.completion_tokens += result.completion_tokens;
-        self.calls += 1;
+        self.prompt_tokens = self.prompt_tokens.saturating_add(result.prompt_tokens);
+        self.completion_tokens = self
+            .completion_tokens
+            .saturating_add(result.completion_tokens);
+        self.calls = self.calls.saturating_add(1);
     }
 }
 
@@ -365,7 +371,11 @@ pub fn cap(s: &str, n: usize) -> String {
     if s.len() <= n {
         s.to_string()
     } else {
-        format!("{}... [truncated]", &s[..n])
+        let mut end = n;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}... [truncated]", &s[..end])
     }
 }
 
@@ -377,6 +387,45 @@ mod tests {
     fn cap_keeps_short_text_and_truncates_long_text() {
         assert_eq!(cap("abc", 10), "abc");
         assert!(cap("abcdefghij", 3).starts_with("abc"));
+    }
+
+    #[test]
+    fn cap_truncates_utf8_only_at_character_boundaries() {
+        let text = format!("{}é", "a".repeat(799));
+        assert_eq!(
+            cap(&text, 800),
+            format!("{}... [truncated]", "a".repeat(799))
+        );
+        assert_eq!(cap("é", 0), "... [truncated]");
+    }
+
+    #[test]
+    fn usage_counters_saturate_without_wrapping_total_tokens() {
+        let mut usage = Usage::default();
+        usage.add(&StreamResult {
+            prompt_tokens: u64::MAX - 2,
+            completion_tokens: 10,
+            ..StreamResult::default()
+        });
+        assert_eq!(usage.prompt_tokens, u64::MAX - 2);
+        assert_eq!(usage.completion_tokens, 10);
+        assert_eq!(usage.total_tokens(), u64::MAX);
+
+        usage.add(&StreamResult {
+            prompt_tokens: 10,
+            completion_tokens: 10,
+            ..StreamResult::default()
+        });
+        assert_eq!(usage.completion_tokens, 20);
+        assert_eq!(usage.total_tokens(), u64::MAX);
+        assert_eq!(usage.calls, 2);
+
+        let external = Usage {
+            prompt_tokens: u64::MAX,
+            completion_tokens: u64::MAX,
+            ..Usage::default()
+        };
+        assert_eq!(external.total_tokens(), u64::MAX);
     }
 
     #[test]

@@ -446,7 +446,7 @@ impl Agent {
                 "{} messages · {} chars · {} tokens",
                 self.history.len(),
                 history_size(&self.history),
-                self.usage.prompt_tokens + self.usage.completion_tokens
+                self.usage.total_tokens()
             )),
             "plan" => {
                 self.config.plan_mode = true;
@@ -630,9 +630,13 @@ impl Agent {
     fn user_content(&self, prompt: &str) -> Value {
         let mut images = Vec::new();
         for token in prompt.split_whitespace() {
-            let rel = token
-                .trim_start_matches('@')
-                .trim_end_matches([',', '.', ':', ';']);
+            let Some(token) = token.strip_prefix('@') else {
+                continue;
+            };
+            if token.starts_with('@') {
+                continue;
+            }
+            let rel = token.trim_end_matches([',', '.', ':', ';']);
             let ext = Path::new(rel)
                 .extension()
                 .and_then(|e| e.to_str())
@@ -1974,7 +1978,18 @@ impl Agent {
         // Remove the source only after the destination link has been created.
         match std::fs::hard_link(&from, &to) {
             Ok(()) => {
-                if let Err(error) = std::fs::remove_file(&from) {
+                let update_result = (|| -> Result<()> {
+                    let text = std::fs::read_to_string(&to)?;
+                    let mut record: Value = serde_json::from_str(&text)?;
+                    let object = record
+                        .as_object_mut()
+                        .ok_or_else(|| anyhow!("saved session record must be a JSON object"))?;
+                    object.insert("id".to_owned(), json!(target_id));
+                    dcode_core::atomic_write_file(&to, &serde_json::to_vec_pretty(&record)?)?;
+                    std::fs::remove_file(&from)?;
+                    Ok(())
+                })();
+                if let Err(error) = update_result {
                     let _ = std::fs::remove_file(&to);
                     return format!("rename failed: {error}");
                 }
@@ -2445,6 +2460,48 @@ mod tests {
         )
     }
 
+    #[test]
+    fn context_token_total_saturates_on_overflow() {
+        let mut agent = session_test_agent(Path::new("/tmp"));
+        agent.usage.prompt_tokens = u64::MAX;
+        agent.usage.completion_tokens = 1;
+
+        match agent.slash("/context") {
+            SlashOutcome::Handled(message) => {
+                assert!(message.contains("18446744073709551615 tokens"), "{message}");
+            }
+            _ => panic!("/context should return a handled status message"),
+        }
+    }
+
+    #[test]
+    fn image_attachment_requires_exactly_one_at_prefix() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_explicit_image_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("image.png"), b"image test bytes").unwrap();
+        let agent = session_test_agent(&root);
+
+        assert_eq!(
+            agent.user_content("look at image.png"),
+            json!("look at image.png")
+        );
+        let attached = agent.user_content("look at @image.png");
+        let parts = attached.as_array().unwrap();
+        assert!(parts.iter().any(|part| {
+            part["type"] == "image_url"
+                && part["image_url"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("data:image/png;base64,")
+        }));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn goal_and_snapshot_reject_symlink_paths() {
@@ -2564,6 +2621,34 @@ mod tests {
                 .count(),
             3
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn successful_session_rename_updates_the_record_id() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_rename_id_{stamp}"));
+        let dir = root.join(".dcode/sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("before.json"),
+            r#"{"id":"before","model":"m","prompt":"hello","messages":[]}"#,
+        )
+        .unwrap();
+
+        let mut agent = session_test_agent(&root);
+        agent.session_id = "before".into();
+        assert_eq!(agent.rename_session("after"), "renamed session to after");
+        let record: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("after.json")).unwrap())
+                .unwrap();
+        assert_eq!(record["id"], "after");
+        assert_eq!(record["prompt"], "hello");
+        assert!(!dir.join("before.json").exists());
+        assert_eq!(agent.session_id(), "after");
         std::fs::remove_dir_all(root).unwrap();
     }
 

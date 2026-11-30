@@ -101,10 +101,14 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 105;
     private static final int REQUEST_ATTACHMENT_IMAGE = 106;
     private static final int REQUEST_ATTACHMENT_TEXT = 107;
+    private static final int REQUEST_SESSION_EXPORT = 108;
+    private static final int REQUEST_STORAGE_ACCESS = 109;
+    private static final int REQUEST_LEGACY_STORAGE = 110;
     private static final String UPDATE_MANIFEST = "pending_update_manifest";
     private static final String UPDATE_PATH = "pending_update_path";
     private static final String PREF_PROJECT_TREE_URI = "project_tree_uri";
     private static final String PREF_PROJECT_TREE_NAME = "project_tree_name";
+    private static final String PREF_PROJECT_LOCAL_REQUIRED = "project_local_required";
     private int COLOR_BG = Color.rgb(11, 14, 18);
     private int COLOR_SURFACE = Color.rgb(20, 25, 31);
     private int COLOR_SURFACE_2 = Color.rgb(29, 35, 43);
@@ -155,6 +159,7 @@ public final class MainActivity extends Activity {
     private LinearLayout emptyState;
     private TextView status;
     private TextView projectLabel;
+    private View projectHeaderAction;
     private TextView privacyNote;
     private EditText promptInput;
     private TextView sendButton;
@@ -162,6 +167,7 @@ public final class MainActivity extends Activity {
     private LinearLayout attachmentPreviewTray;
     private final ArrayList<File> pendingImageAttachments = new ArrayList<>();
     private TextView voiceStateLabel;
+    private View voiceStateIndicator;
     private TextView voiceCallTimer;
     private TextView voiceMuteButton;
     private TextView voiceRetryButton;
@@ -171,6 +177,9 @@ public final class MainActivity extends Activity {
     private TextView thinkingStatusLabel;
     private File workspace;
     private long sessionId;
+    private boolean selectingSavedSessions;
+    private final java.util.LinkedHashSet<String> selectedSavedSessions = new java.util.LinkedHashSet<>();
+    private ArrayList<String> pendingSessionExportIds = new ArrayList<>();
     private String projectName = "On-device project";
     private boolean busy;
     private boolean projectOperation;
@@ -183,7 +192,7 @@ public final class MainActivity extends Activity {
     private int pendingProjectTreeFlags;
     private Uri pendingProjectZip;
     private String projectRestoreMessage = "";
-    private String projectSyncIssue = "";
+    private boolean projectWorkspaceBlocked;
     private TextView projectPageStatus;
     private TextView serverResult;
     private EditText serverPasswordInput;
@@ -267,7 +276,6 @@ public final class MainActivity extends Activity {
         restoreProjectTree();
         buildUi();
         createSession();
-        syncPendingProjectChangesOnLaunch();
         if (Build.VERSION.SDK_INT >= 33) {
             android.window.OnBackInvokedCallback callback = this::handleSystemBack;
             backCallback = callback;
@@ -304,18 +312,55 @@ public final class MainActivity extends Activity {
     private void restoreProjectTree() {
         android.content.SharedPreferences preferences = getPreferences(MODE_PRIVATE);
         String saved = preferences.getString(PREF_PROJECT_TREE_URI, "");
-        if (saved == null || saved.isEmpty()) return;
+        if (saved == null || saved.isEmpty()) {
+            if (preferences.getBoolean(PREF_PROJECT_LOCAL_REQUIRED, false)) {
+                blockUnavailableProject(preferences,
+                        "A local Project folder still needs to be connected. Grant any required storage access, then choose a supported local folder; Dcode will not use its app-private workspace as a substitute.");
+            }
+            return;
+        }
         Uri restored = Uri.parse(saved);
         if (workspaceManager.hasReadWriteTreePermission(restored)) {
-            projectTree = restored;
-            projectName = preferences.getString(PREF_PROJECT_TREE_NAME, "");
-            if (projectName == null || projectName.isEmpty()) {
-                projectName = "Folder · " + folderDisplayName(restored);
+            try {
+                File selectedRoot = LocalProjectPathResolver.resolveWithAccessCheck(this, restored);
+                if (selectedRoot == null || !selectedRoot.isDirectory())
+                    throw new java.io.IOException("The saved folder is not available as a local directory.");
+                workspace = selectedRoot;
+                projectTree = restored;
+                projectName = preferences.getString(PREF_PROJECT_TREE_NAME, "");
+                if (projectName == null || projectName.isEmpty()) {
+                    projectName = "Folder · " + folderDisplayName(restored);
+                }
+                projectWorkspaceBlocked = false;
+                preferences.edit().putBoolean(PREF_PROJECT_LOCAL_REQUIRED, false).apply();
+            } catch (Exception error) {
+                blockUnavailableProject(preferences, "Direct access to the saved Project folder is unavailable: "
+                        + error.getMessage() + " Reconnect it before using the agent; Dcode will not switch to a different workspace.");
             }
         } else {
             projectTree = null;
-            projectRestoreMessage = "Android no longer grants access to the previously connected folder. Choose it again to reconnect; the app's local working copy is preserved.";
-            preferences.edit().remove(PREF_PROJECT_TREE_URI).remove(PREF_PROJECT_TREE_NAME).apply();
+            blockUnavailableProject(preferences, "Android no longer grants access to the previously connected Project folder. Choose it again to reconnect; agent work is paused so it cannot continue in a different workspace.");
+        }
+    }
+
+    private void blockUnavailableProject(android.content.SharedPreferences preferences, String message) {
+        projectWorkspaceBlocked = true;
+        preferences.edit().putBoolean(PREF_PROJECT_LOCAL_REQUIRED, true).apply();
+        String savedName = preferences.getString(PREF_PROJECT_TREE_NAME, "");
+        projectName = savedName == null || savedName.isEmpty()
+                ? "Project folder needs access" : savedName + " · reconnect required";
+        projectRestoreMessage = message;
+        closeSession();
+        updateProjectHeaderLabel();
+    }
+
+    private void updateProjectHeaderLabel() {
+        if (projectLabel != null) {
+            projectLabel.setText(projectName);
+            projectLabel.setContentDescription(projectName);
+        }
+        if (projectHeaderAction != null) {
+            projectHeaderAction.setContentDescription("Open project page. " + projectName);
         }
     }
 
@@ -343,28 +388,6 @@ public final class MainActivity extends Activity {
         return "selected folder";
     }
 
-    private void syncPendingProjectChangesOnLaunch() {
-        Uri selectedTree = projectTree;
-        if (selectedTree == null) return;
-        projectOperation = true;
-        promptInput.setEnabled(false);
-        sendButton.setEnabled(false);
-        worker.execute(() -> {
-            ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
-            runOnUiThread(() -> {
-                if (isFinishing()) return;
-                projectSyncIssue = result.success ? "" : projectSyncWarning(selectedTree, result);
-                projectOperation = false;
-                promptInput.setEnabled(true);
-                sendButton.setEnabled(true);
-                if (projectPageStatus != null && "project".equals(currentPage)) {
-                    projectPageStatus.setText(projectPageStatusText());
-                }
-                if (!result.success) toast(projectSyncNotice(selectedTree, result));
-            });
-        });
-    }
-
     private void buildUi() {
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         root = new LinearLayout(this);
@@ -389,13 +412,18 @@ public final class MainActivity extends Activity {
         identity.setOrientation(LinearLayout.VERTICAL);
         identity.setGravity(Gravity.CENTER_VERTICAL);
         identity.setPadding(dp(UiTokens.SPACE_12), 0, dp(UiTokens.SPACE_8), 0);
+        identity.setMinimumHeight(dp(UiTokens.TOUCH_TARGET));
+        identity.setFocusable(true);
+        identity.setContentDescription("Open project page. " + projectName);
+        identity.setBackground(rippleRound(Color.TRANSPARENT, withAlpha(COLOR_TEXT, 28), UiTokens.RADIUS_MD));
+        identity.setOnClickListener(v -> navigateToPage("project"));
+        projectHeaderAction = identity;
         TextView title = text("Dcode", 20, COLOR_TEXT, true);
         identity.addView(title);
         projectLabel = text(projectName, 11, COLOR_MUTED, false);
         projectLabel.setSingleLine(true);
         projectLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        projectLabel.setContentDescription("Open project page. " + projectName);
-        projectLabel.setOnClickListener(v -> navigateToPage("project"));
+        projectLabel.setContentDescription(projectName);
         identity.addView(projectLabel);
         header.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
         FrameLayout newChat = new FrameLayout(this);
@@ -762,10 +790,14 @@ public final class MainActivity extends Activity {
     private TextView addPageButton(LinearLayout content, String label, Runnable action) {
         TextView button = actionButton(label, COLOR_SURFACE_2, COLOR_TEXT);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setMaxLines(3);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = dp(10);
         content.addView(button, params);
-        if (action != null) button.setOnClickListener(v -> action.run());
+        if (action != null) button.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            action.run();
+        });
         return button;
     }
 
@@ -787,16 +819,15 @@ public final class MainActivity extends Activity {
         name.setMaxLines(3);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         content.addView(name, new LinearLayout.LayoutParams(-1, -2));
-        boolean linked = projectTree != null;
-        String rootDescription = "Rust engine working directory (app-private edit copy):\n" + workspace.getAbsolutePath()
-                + (linked
-                ? "\n\nSelected output folder: " + folderDisplayName(projectTree) + ". Android's document provider does not expose a normal filesystem path to Rust, so Dcode edits this private copy and automatically copies changed/new files to the selected folder after each completed reply and when the app opens. If the selected folder changed outside Dcode, syncing pauses before writing; existing files are never deleted."
-                : "\n\nNo external output folder is selected, so changes stay only in this app-private workspace. Choose a folder and import it to make that folder the auto-sync destination.");
+        String rootDescription = projectWorkspaceBlocked
+                ? "A local Project folder is not connected for direct access. Dcode pauses agent and file operations rather than using its app-private workspace as a substitute."
+                : (projectTree == null ? "Dcode workspace:\n" : "Agent working directory · selected folder directly:\n")
+                        + workspace.getAbsolutePath()
+                        + (projectTree == null
+                        ? "\n\nChoose a local project folder to make it the actual working directory for agent tools, shell commands, Git, and the built-in editor."
+                        : "\n\nAgent reads and writes this folder directly. File edits do not pass through an app-private copy or sync step.");
         addPageNote(content, rootDescription);
         if (!projectRestoreMessage.isEmpty()) addPageNote(content, projectRestoreMessage);
-        if (!projectSyncIssue.isEmpty()) {
-            addPageNote(content, projectSyncIssue + " Dcode keeps the edit copy locally; export it before re-importing or reconciling files.");
-        }
         projectPageStatus = text(projectPageStatusText(),
                 12, COLOR_ACCENT, true);
         projectPageStatus.setPadding(dp(2), dp(6), dp(2), dp(12));
@@ -804,17 +835,21 @@ public final class MainActivity extends Activity {
 
         if (pendingProjectTree != null) {
             String pendingName = folderDisplayName(pendingProjectTree);
-            addPageNote(content, "Selected folder: " + pendingName + "\nIt is not active until you tap “Import & use this folder.” Import replaces Dcode's current working copy; sync or export unsynced edits you want to keep first.");
-            addPageButton(content, "Import & use this folder", this::activatePendingProjectTree);
+            addPageNote(content, "Selected local folder: " + pendingName + "\nIt becomes the actual working directory; Dcode will not copy files into it during setup.");
+            if (!projectStoragePermissionMissing()) {
+                addPageButton(content, "Use this folder directly", this::activatePendingProjectTree);
+            } else {
+                addPageNote(content, "Grant the required storage permission before connecting this folder.");
+            }
             addPageButton(content, "Cancel folder selection", () -> {
                 pendingProjectTree = null;
                 pendingProjectTreeFlags = 0;
                 renderPage("project");
             });
         }
-        if (pendingProjectZip != null) {
-            addPageNote(content, "The selected ZIP will replace the active working copy. Export any changes you want to keep first.");
-            addPageButton(content, "Replace project with selected ZIP", () -> {
+        if (pendingProjectZip != null && !projectWorkspaceBlocked) {
+            addPageNote(content, "The selected ZIP will merge into the active project. Files with matching paths are replaced; files not in the ZIP are kept.");
+            addPageButton(content, "Merge ZIP into active project", () -> {
                 importProject(pendingProjectZip);
             });
             addPageButton(content, "Cancel ZIP import", () -> {
@@ -823,17 +858,37 @@ public final class MainActivity extends Activity {
             });
         }
 
-        addPageButton(content, "Choose or change folder…", this::chooseProjectTree);
-        addPageButton(content, "Import project ZIP…", this::chooseProjectZip);
-        TextView sync = addPageButton(content, linked ? "Sync now to selected folder" : "Sync to folder (choose a folder first)", linked ? this::syncBack : null);
-        if (!linked) {
-            sync.setEnabled(false);
-            sync.setAlpha(0.55f);
+        if (projectWorkspaceBlocked) {
+            if (projectStoragePermissionMissing()) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    addPageButton(content, "Grant All files access…", this::openAllFilesAccessSettings);
+                } else {
+                    addPageButton(content, "Grant read/write storage access…", this::chooseProjectTree);
+                }
+            } else if (pendingProjectTree == null) {
+                addPageButton(content, "Reconnect or choose a local Project folder…", this::chooseProjectTree);
+            }
+        } else {
+            addPageButton(content, "Choose or change project folder…", this::chooseProjectTree);
         }
-        addPageButton(content, "Export project ZIP…", this::chooseExportLocation);
-        addPageNote(content, linked
-                ? "Auto-sync runs after each completed reply and when the app opens. It checks the selected folder for outside edits before writing; on conflict, Dcode pauses rather than overwrite external changes. It copies changed/new files and never deletes files there. “Sync now” retries after temporary provider errors. For conflicts, export the private edit copy before re-importing or reconciling files."
-                : "Without a selected folder, generated files stay only in the app-private workspace. Choose and import a folder to enable auto-sync.");
+        if (projectWorkspaceBlocked) {
+            addPageNote(content, projectStoragePermissionMissing()
+                    ? "Grant storage access, then connect a local Project folder. The app-private workspace is not being used as a substitute."
+                    : "Connect a local Project folder to resume agent work and open its files. The app-private workspace is not being used as a substitute.");
+        } else {
+            try {
+                ProjectFileBrowserView browser = new ProjectFileBrowserView(this, workspace);
+                LinearLayout.LayoutParams browserParams = new LinearLayout.LayoutParams(-1, dp(440));
+                browserParams.bottomMargin = dp(14);
+                content.addView(browser, browserParams);
+            } catch (Exception error) {
+                addPageNote(content, "Could not open the built-in file browser: " + error.getMessage());
+            }
+            addPageButton(content, "Import project ZIP…", this::chooseProjectZip);
+            addPageButton(content, "Export project ZIP…", this::chooseExportLocation);
+        }
+        addPageButton(content, "Termux shell setup…", this::showTermuxSetup);
+        addPageNote(content, "The file browser and Rust agent use the same directory shown above. Termux must be installed and authorized separately for its packages and commands to be available.");
         return page;
     }
 
@@ -843,6 +898,7 @@ public final class MainActivity extends Activity {
         addPageNote(content, "Choose a destination. Project files, provider settings, sessions, and server controls live on their own pages.");
         addPageButton(content, "Provider settings", this::showSettings);
         addPageButton(content, "Saved sessions", this::showSessions);
+        addPageButton(content, "Termux shell setup", this::showTermuxSetup);
         addPageButton(content, "Server & tunnel", this::showServer);
         addPageButton(content, "Accessibility actions", this::accessibilityMenu);
         addPageButton(content, "Check for updates", this::checkUpdate);
@@ -872,79 +928,129 @@ public final class MainActivity extends Activity {
                 dp(screenMargin()), dp(UiTokens.SPACE_12));
 
         if (voiceModeActive) {
-            voiceCallTimer = text(formatVoiceDuration(), 14, COLOR_MUTED, false);
-            voiceCallTimer.setGravity(Gravity.CENTER);
-            voiceCallTimer.setContentDescription("Voice call duration");
-            content.addView(voiceCallTimer, new LinearLayout.LayoutParams(-1, dp(28)));
+            LinearLayout callMeta = new LinearLayout(this);
+            callMeta.setGravity(Gravity.CENTER);
+            callMeta.setPadding(dp(14), dp(7), dp(14), dp(7));
+            callMeta.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_CAPSULE));
+            View liveDot = new View(this);
+            GradientDrawable liveDotShape = new GradientDrawable();
+            liveDotShape.setShape(GradientDrawable.OVAL);
+            liveDotShape.setColor(Color.rgb(89, 220, 225));
+            liveDot.setBackground(liveDotShape);
+            liveDot.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            callMeta.addView(liveDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+            TextView onDevice = text("ON-DEVICE", 10, COLOR_MUTED, true);
+            LinearLayout.LayoutParams onDeviceParams = new LinearLayout.LayoutParams(-2, -2);
+            onDeviceParams.leftMargin = dp(8);
+            callMeta.addView(onDevice, onDeviceParams);
+            voiceCallTimer = text(formatVoiceDuration(), 13, COLOR_TEXT, true);
+            voiceCallTimer.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            voiceCallTimer.setContentDescription("Voice call duration " + formatVoiceDuration());
+            LinearLayout.LayoutParams timerParams = new LinearLayout.LayoutParams(-2, -2);
+            timerParams.leftMargin = dp(12);
+            callMeta.addView(voiceCallTimer, timerParams);
+            LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(-2, -2);
+            metaParams.gravity = Gravity.CENTER_HORIZONTAL;
+            metaParams.bottomMargin = dp(14);
+            content.addView(callMeta, metaParams);
         }
 
+        int orbSize = voiceOrbSizeDp();
+        FrameLayout orbStage = new FrameLayout(this);
+        orbStage.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_XL));
+        orbStage.setClipChildren(false);
+        orbStage.setClipToPadding(false);
         AnimatedOrbView avatar = new AnimatedOrbView(this);
         avatar.setContentDescription("Dcode voice assistant status orb");
         avatar.setState(voiceMuted ? DcodeBridge.VOICE_EVENT_MUTE : voiceCurrentEvent, 0f);
         voiceOrb = avatar;
-        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(116), dp(116));
+        orbStage.addView(avatar, new FrameLayout.LayoutParams(
+                dp(orbSize), dp(orbSize), Gravity.CENTER));
+        LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(
+                responsiveVoiceWidthPx(420), dp(orbSize + 28));
         avatarParams.gravity = Gravity.CENTER_HORIZONTAL;
-        avatarParams.topMargin = dp(voiceModeActive ? 4 : 8);
-        avatarParams.bottomMargin = dp(12);
-        content.addView(avatar, avatarParams);
+        avatarParams.topMargin = dp(voiceModeActive ? 2 : 8);
+        avatarParams.bottomMargin = dp(14);
+        content.addView(orbStage, avatarParams);
 
         TextView agent = text("Dcode", 21, COLOR_TEXT, true);
         agent.setGravity(Gravity.CENTER);
-        content.addView(agent, new LinearLayout.LayoutParams(-1, -2));
-        TextView subtitle = text("Voice call · private, on-device speech", 13, COLOR_MUTED, false);
+        content.addView(agent, new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2));
+        TextView subtitle = text("Your voice stays on this device", 13, COLOR_MUTED, false);
         subtitle.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-1, -2);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
         subtitleParams.topMargin = dp(4);
         content.addView(subtitle, subtitleParams);
 
         if (voiceModeActive) {
+            LinearLayout meterCard = new LinearLayout(this);
+            meterCard.setOrientation(LinearLayout.VERTICAL);
+            meterCard.setGravity(Gravity.CENTER_HORIZONTAL);
+            meterCard.setPadding(dp(16), dp(10), dp(16), dp(8));
+            meterCard.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_LG));
+            TextView meterLabel = text("LIVE MICROPHONE LEVEL", 10, COLOR_MUTED, true);
+            meterLabel.setGravity(Gravity.CENTER);
+            meterCard.addView(meterLabel, new LinearLayout.LayoutParams(-1, -2));
             voiceWaveform = new VoiceWaveformView(this);
-            voiceWaveform.setContentDescription("Microphone audio level, active only while listening");
-            LinearLayout.LayoutParams waveformParams = new LinearLayout.LayoutParams(dp(144), dp(26));
-            waveformParams.topMargin = dp(8);
-            waveformParams.bottomMargin = dp(2);
-            content.addView(voiceWaveform, waveformParams);
+            voiceWaveform.setContentDescription("Live microphone level, active only while listening");
+            LinearLayout.LayoutParams waveformParams = new LinearLayout.LayoutParams(-1, dp(34));
+            waveformParams.topMargin = dp(3);
+            meterCard.addView(voiceWaveform, waveformParams);
+            LinearLayout.LayoutParams meterParams = new LinearLayout.LayoutParams(
+                    responsiveVoiceWidthPx(440), -2);
+            meterParams.gravity = Gravity.CENTER_HORIZONTAL;
+            meterParams.bottomMargin = dp(12);
+            content.addView(meterCard, meterParams);
         }
 
         if (voiceOfflineUnavailable) {
-            voiceStateLabel = text("Offline speech unavailable", 17, COLOR_TEXT, true);
+            voiceStateLabel = text("Offline speech unavailable", 16, COLOR_TEXT, true);
             voiceStateLabel.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
+            voiceStateLabel.setMaxLines(2);
+            LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
             stateParams.topMargin = dp(18);
             content.addView(voiceStateLabel, stateParams);
             voiceStatus = text("This device does not provide Android on-device speech recognition. No online speech service was used. You can continue by typing in chat.", 14, COLOR_MUTED, false);
             voiceStatus.setGravity(Gravity.CENTER);
             voiceStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
             voiceStatus.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_LG));
-            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+            LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
+            statusParams.gravity = Gravity.CENTER_HORIZONTAL;
             statusParams.topMargin = dp(12);
             statusParams.bottomMargin = dp(14);
             content.addView(voiceStatus, statusParams);
-            addPageButton(content, "Return to text chat", () -> {
+            addCenteredVoiceButton(content, "Return to text chat", () -> {
                 voiceOfflineUnavailable = false;
                 renderPage("chat");
             });
             return page;
         }
 
-        voiceStateLabel = text(voiceModeActive ? "Connecting…" : "Call ended", 18, COLOR_ACCENT, true);
-        voiceStateLabel.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-1, -2);
+        int displayVoiceEvent = voiceModeActive
+                ? (voiceMuted ? DcodeBridge.VOICE_EVENT_MUTE : voiceCurrentEvent)
+                : DcodeBridge.VOICE_EVENT_READY;
+        LinearLayout stateBadge = voiceStateBadge(
+                voiceModeActive ? (voiceMuted ? "Microphone muted" : "Connecting…") : "Call ended",
+                displayVoiceEvent);
+        LinearLayout.LayoutParams stateParams = new LinearLayout.LayoutParams(-2, -2);
         stateParams.topMargin = dp(18);
-        content.addView(voiceStateLabel, stateParams);
+        stateParams.gravity = Gravity.CENTER_HORIZONTAL;
+        content.addView(stateBadge, stateParams);
         voiceStatus = text(voiceModeActive
                 ? "On-device speech only · microphone activates during listening turns."
                 : "The microphone is off. Start a new call from the chat composer.", 14, COLOR_MUTED, false);
         voiceStatus.setGravity(Gravity.CENTER);
-        voiceStatus.setPadding(dp(16), dp(14), dp(16), dp(14));
+        voiceStatus.setPadding(dp(18), dp(16), dp(18), dp(16));
+        voiceStatus.setLineSpacing(dp(3), 1.04f);
         voiceStatus.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_LG));
-        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, -2);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
+        statusParams.gravity = Gravity.CENTER_HORIZONTAL;
         statusParams.topMargin = dp(12);
         statusParams.bottomMargin = dp(16);
         content.addView(voiceStatus, statusParams);
 
         if (!voiceModeActive) {
-            addPageButton(content, "Return to text chat", () -> renderPage("chat"));
+            addCenteredVoiceButton(content, "Return to text chat", () -> renderPage("chat"));
             return page;
         }
 
@@ -953,11 +1059,13 @@ public final class MainActivity extends Activity {
         voiceMuteButton = actionButton(voiceMuted ? "Unmute mic" : "Mute mic", COLOR_SURFACE_2, COLOR_TEXT);
         voiceMuteButton.setContentDescription(voiceMuted ? "Unmute microphone" : "Mute microphone");
         voiceMuteButton.setMinHeight(dp(UiTokens.TOUCH_TARGET));
+        voiceMuteButton.setMaxLines(2);
+        voiceMuteButton.setPadding(dp(10), dp(12), dp(10), dp(12));
         voiceMuteButton.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             toggleVoiceMute();
         });
-        LinearLayout.LayoutParams muteParams = new LinearLayout.LayoutParams(0, dp(54), 1);
+        LinearLayout.LayoutParams muteParams = new LinearLayout.LayoutParams(0, -2, 1);
         muteParams.rightMargin = dp(8);
         controls.addView(voiceMuteButton, muteParams);
         TextView end = actionButton("End call", Color.rgb(218, 77, 83), Color.WHITE);
@@ -968,12 +1076,15 @@ public final class MainActivity extends Activity {
             renderPage("chat");
         });
         end.setMinHeight(dp(UiTokens.TOUCH_TARGET));
-        controls.addView(end, new LinearLayout.LayoutParams(0, dp(54), 1));
-        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-1, -2);
+        end.setMaxLines(2);
+        end.setPadding(dp(10), dp(12), dp(10), dp(12));
+        controls.addView(end, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
+        controlsParams.gravity = Gravity.CENTER_HORIZONTAL;
         controlsParams.topMargin = dp(4);
         content.addView(controls, controlsParams);
 
-        voiceRetryButton = addPageButton(content, "Listen again", this::retryVoiceListening);
+        voiceRetryButton = addCenteredVoiceButton(content, "Listen again", this::retryVoiceListening);
         voiceRetryButton.setVisibility(View.GONE);
         TextView privacyNote = text(
                 "Speech stays on this device. Only recognized text is sent to your configured model.",
@@ -981,10 +1092,61 @@ public final class MainActivity extends Activity {
         privacyNote.setGravity(Gravity.CENTER);
         privacyNote.setPadding(dp(14), dp(12), dp(14), dp(12));
         privacyNote.setBackground(round(COLOR_SURFACE, UiTokens.RADIUS_MD));
-        LinearLayout.LayoutParams privacyParams = new LinearLayout.LayoutParams(-1, -2);
+        LinearLayout.LayoutParams privacyParams = new LinearLayout.LayoutParams(responsiveVoiceWidthPx(440), -2);
+        privacyParams.gravity = Gravity.CENTER_HORIZONTAL;
         privacyParams.topMargin = dp(10);
         content.addView(privacyNote, privacyParams);
         return page;
+    }
+
+    private TextView addCenteredVoiceButton(LinearLayout content, String label, Runnable action) {
+        TextView button = addPageButton(content, label, action);
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) button.getLayoutParams();
+        params.width = responsiveVoiceWidthPx(360);
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private LinearLayout voiceStateBadge(String title, int event) {
+        LinearLayout badge = new LinearLayout(this);
+        badge.setOrientation(LinearLayout.HORIZONTAL);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(14), dp(9), dp(14), dp(9));
+        badge.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_CAPSULE));
+        voiceStateIndicator = new View(this);
+        voiceStateIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams indicatorParams = new LinearLayout.LayoutParams(dp(8), dp(8));
+        indicatorParams.rightMargin = dp(8);
+        badge.addView(voiceStateIndicator, indicatorParams);
+        voiceStateLabel = text(title, 14, voiceStageColor(event), true);
+        voiceStateLabel.setGravity(Gravity.CENTER);
+        voiceStateLabel.setMaxLines(2);
+        badge.addView(voiceStateLabel, new LinearLayout.LayoutParams(-2, -2));
+        updateVoiceStateAppearance(event);
+        return badge;
+    }
+
+    private int voiceStageColor(int event) {
+        if (event == DcodeBridge.VOICE_EVENT_LISTEN) return Color.rgb(89, 220, 225);
+        if (event == DcodeBridge.VOICE_EVENT_THINK) return Color.rgb(174, 137, 255);
+        if (event == DcodeBridge.VOICE_EVENT_SPEAK) return Color.rgb(182, 243, 106);
+        if (event == DcodeBridge.VOICE_EVENT_MUTE) return COLOR_MUTED;
+        return COLOR_ACCENT;
+    }
+
+    private void updateVoiceStateAppearance(int event) {
+        int color = voiceStageColor(event);
+        if (voiceStateIndicator != null) {
+            GradientDrawable dot = new GradientDrawable();
+            dot.setShape(GradientDrawable.OVAL);
+            dot.setColor(color);
+            voiceStateIndicator.setBackground(dot);
+        }
+        if (voiceStateLabel != null) {
+            voiceStateLabel.setTextColor(color);
+            voiceStateLabel.setContentDescription("Call state: " + voiceStateLabel.getText());
+        }
     }
 
     private LinearLayout buildSettingsPage() {
@@ -1069,13 +1231,52 @@ public final class MainActivity extends Activity {
         runServerAction(action, password, port);
     }
 
+    private void showTermuxSetup() {
+        String setup = "Dcode sends approved shell commands to the official Termux app through RUN_COMMAND (Termux 0.109 or newer). Install Termux (package com.termux), then:\n\n"
+                + "1. Give Termux “Manage all files” access and run `termux-setup-storage` once.\n"
+                + "2. In Termux, set `allow-external-apps=true` in `~/.termux/termux.properties`, then restart Termux.\n"
+                + "3. Install Python in Termux with `pkg install python`; Dcode uses its bundled helper for long-lived processes and LSP/MCP stdio.\n"
+                + "4. In Dcode App info → Permissions → Additional permissions, allow “Run commands in Termux environment”.\n"
+                + "5. Grant Dcode “Manage all files” access too, so its Rust file tools and built-in editor share the selected local project folder.\n\n"
+                + "Dcode installs the helper under Termux's private home when first needed and starts it on demand over an authenticated loopback connection. Command approvals remain in Dcode; commands use the exact selected Project path, with no app-private fallback. Cloud document providers and protected Android/data or Android/obb folders are not supported. Device-specific helper, loopback, permission, and path behavior still needs validation on a real Android device with Termux.";
+        new AlertDialog.Builder(this)
+                .setTitle("Termux shell setup")
+                .setMessage(setup)
+                .setPositiveButton("Dcode app settings", (dialog, which) -> openDcodeAppSettings())
+                .setNeutralButton("Open Termux", (dialog, which) -> openTermuxApp())
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void openDcodeAppSettings() {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()));
+        try { startActivity(intent); }
+        catch (Exception error) { toast("Could not open Dcode app settings."); }
+    }
+
+    private void openTermuxApp() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage("com.termux");
+        if (launch == null) {
+            toast("Install the official Termux app first.");
+            return;
+        }
+        try { startActivity(launch); }
+        catch (Exception error) { toast("Could not open Termux."); }
+    }
+
     private TextView actionButton(String label, int background, int foreground) {
         TextView view = text(label, 14, foreground, true);
         view.setGravity(Gravity.CENTER);
-        view.setMaxLines(4);
+        view.setMaxLines(3);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.END);
         view.setPadding(dp(UiTokens.SPACE_16), dp(UiTokens.SPACE_12),
                 dp(UiTokens.SPACE_16), dp(UiTokens.SPACE_12));
         view.setMinHeight(dp(UiTokens.TOUCH_TARGET));
+        view.setMinimumHeight(dp(UiTokens.TOUCH_TARGET));
+        view.setMinWidth(dp(UiTokens.TOUCH_TARGET));
+        view.setMinimumWidth(dp(UiTokens.TOUCH_TARGET));
+        view.setContentDescription(label);
         view.setFocusable(true);
         view.setBackground(rippleRound(background, withAlpha(foreground, 24), UiTokens.RADIUS_SM));
         return view;
@@ -1126,8 +1327,28 @@ public final class MainActivity extends Activity {
     }
 
     private int screenMargin() {
-        return getResources().getConfiguration().screenWidthDp >= UiTokens.LARGE_WIDTH_DP
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        if (widthDp >= 840) return 48;
+        if (widthDp >= 600) return 32;
+        return widthDp >= UiTokens.LARGE_WIDTH_DP
                 ? UiTokens.SCREEN_MARGIN_LARGE : UiTokens.SCREEN_MARGIN;
+    }
+
+    private int responsiveVoiceWidthPx(int preferredWidthDp) {
+        int screenWidthDp = getResources().getConfiguration().screenWidthDp;
+        int availableWidthDp = screenWidthDp > 0
+                ? Math.max(120, screenWidthDp - 2 * screenMargin()) : preferredWidthDp;
+        return dp(Math.min(preferredWidthDp, availableWidthDp));
+    }
+
+    private int voiceOrbSizeDp() {
+        Configuration configuration = getResources().getConfiguration();
+        int availableWidthDp = configuration.screenWidthDp > 0
+                ? configuration.screenWidthDp - 2 * screenMargin() - 32 : 176;
+        int availableHeightDp = configuration.screenHeightDp > 0
+                ? Math.max(128, configuration.screenHeightDp / 4) : 176;
+        return Math.max(120, Math.min(176, Math.min(
+                Math.max(120, availableWidthDp), availableHeightDp)));
     }
 
     private void updateDockClearance() {
@@ -1428,6 +1649,11 @@ public final class MainActivity extends Activity {
 
     private void createSession() {
         closeSession();
+        if (projectWorkspaceBlocked) {
+            sessionId = 0;
+            setStatusMessage("PROJECT ACCESS REQUIRED");
+            return;
+        }
         try {
             String model = getPreferences(MODE_PRIVATE).getString("model", "gpt-4o-mini");
             String baseUrl = getPreferences(MODE_PRIVATE).getString("base_url", "https://api.openai.com/v1");
@@ -1455,6 +1681,12 @@ public final class MainActivity extends Activity {
     }
 
     private void sendPrompt() {
+        if (projectWorkspaceBlocked) {
+            speakNextResponse = false;
+            Toast.makeText(this, "Reconnect the previously selected Project folder before asking Dcode to work.", Toast.LENGTH_LONG).show();
+            if (!voiceModeActive) renderPage("project");
+            return;
+        }
         if (busy || projectOperation) {
             speakNextResponse = false;
             if (voiceModeActive) toast("Wait for the current response before speaking again.");
@@ -1494,7 +1726,6 @@ public final class MainActivity extends Activity {
         setComposerProcessing(true);
         long activeSession = sessionId;
         long submittedVoiceCall = voiceCallGeneration;
-        Uri selectedProjectTree = projectTree;
         worker.execute(() -> {
             String response;
             try {
@@ -1505,11 +1736,6 @@ public final class MainActivity extends Activity {
             } catch (Throwable error) {
                 response = "Dcode error: " + error.getMessage();
             }
-            ProjectWorkspaceManager.OperationResult syncResult = null;
-            if (selectedProjectTree != null) {
-                syncResult = workspaceManager.syncBack(selectedProjectTree, workspace, null);
-            }
-            ProjectWorkspaceManager.OperationResult finalSyncResult = syncResult;
             String finalResponse = response;
             runOnUiThread(() -> {
                 if (isFinishing()) {
@@ -1517,13 +1743,6 @@ public final class MainActivity extends Activity {
                 }
                 removeThinkingIndicator();
                 appendMessage("DCODE", finalResponse, false);
-                if (finalSyncResult != null) {
-                    projectSyncIssue = finalSyncResult.success ? "" : projectSyncWarning(selectedProjectTree, finalSyncResult);
-                    if (!finalSyncResult.success) appendMessage("SAVE STATUS", projectSyncNotice(selectedProjectTree, finalSyncResult), false);
-                    if (projectPageStatus != null && "project".equals(currentPage)) {
-                        projectPageStatus.setText(projectPageStatusText());
-                    }
-                }
                 busy = false;
                 promptInput.setEnabled(true);
                 setComposerProcessing(false);
@@ -1547,6 +1766,11 @@ public final class MainActivity extends Activity {
 
     private void startVoiceConversation() {
         if (voiceModeActive) return;
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before starting agent voice work.");
+            renderPage("project");
+            return;
+        }
         if (busy || projectOperation) {
             toast("Wait for the current Dcode operation before starting a voice call.");
             return;
@@ -1694,7 +1918,11 @@ public final class MainActivity extends Activity {
         voiceTimerRunnable = new Runnable() {
             @Override public void run() {
                 if (!voiceModeActive) return;
-                if (voiceCallTimer != null) voiceCallTimer.setText(formatVoiceDuration());
+                if (voiceCallTimer != null) {
+                    String duration = formatVoiceDuration();
+                    voiceCallTimer.setText(duration);
+                    voiceCallTimer.setContentDescription("Voice call duration " + duration);
+                }
                 voiceTimerHandler.postDelayed(this, 1000);
             }
         };
@@ -1710,6 +1938,7 @@ public final class MainActivity extends Activity {
         }
         if (voiceOrb != null) voiceOrb.setState(event, 0f);
         if (voiceStateLabel != null) voiceStateLabel.setText(title);
+        updateVoiceStateAppearance(event);
         if (voiceStatus != null) voiceStatus.setText(detail);
         if (voiceRetryButton != null) {
             voiceRetryButton.setVisibility("Listening paused".equals(title) && !voiceMuted ? View.VISIBLE : View.GONE);
@@ -1754,18 +1983,23 @@ public final class MainActivity extends Activity {
             if (voiceWaveform != null) voiceWaveform.setLevel(0f);
             if (voiceOrb != null) voiceOrb.setState(DcodeBridge.VOICE_EVENT_MUTE, 0f);
             DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_MUTE);
+            voiceCurrentEvent = DcodeBridge.VOICE_EVENT_MUTE;
             if (localVoiceChat != null) {
                 localVoiceChat.stopListening();
                 localVoiceChat.stopSpeech();
             }
-            voiceCurrentEvent = DcodeBridge.VOICE_EVENT_READY;
             if (voiceStateLabel != null) voiceStateLabel.setText("Microphone muted");
+            updateVoiceStateAppearance(DcodeBridge.VOICE_EVENT_MUTE);
             if (voiceStatus != null) voiceStatus.setText("Microphone is off. Tap Unmute mic to resume on-device listening.");
             if (voiceRetryButton != null) voiceRetryButton.setVisibility(View.GONE);
         } else {
             DcodeBridge.nativeVoiceCallTransition(DcodeBridge.VOICE_EVENT_UNMUTE);
-            if (busy || (localVoiceChat != null && localVoiceChat.isSpeaking())) {
-                if (voiceStatus != null) voiceStatus.setText("Microphone unmuted; it stays off while Dcode finishes this reply.");
+            if (busy) {
+                setVoiceStage(DcodeBridge.VOICE_EVENT_THINK, "Thinking",
+                        "Microphone is off while Dcode finishes this reply.");
+            } else if (localVoiceChat != null && localVoiceChat.isSpeaking()) {
+                setVoiceStage(DcodeBridge.VOICE_EVENT_SPEAK, "Speaking",
+                        "Offline voice output is playing. The microphone is off.");
             } else {
                 startVoiceListening();
             }
@@ -1790,6 +2024,7 @@ public final class MainActivity extends Activity {
         }
         voiceStatus = null;
         voiceStateLabel = null;
+        voiceStateIndicator = null;
         voiceCallTimer = null;
         voiceMuteButton = null;
         voiceRetryButton = null;
@@ -1808,6 +2043,19 @@ public final class MainActivity extends Activity {
                 openVoicePanel();
             } else {
                 toast("Microphone permission was not granted. Dcode did not start listening.");
+            }
+        } else if (requestCode == REQUEST_LEGACY_STORAGE) {
+            boolean granted = grantResults.length >= 2
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && grantResults[1] == PackageManager.PERMISSION_GRANTED;
+            if (granted) chooseProjectTree();
+            else {
+                if (shouldBlockLocalProject(hasConfiguredLocalProject(), projectWorkspaceBlocked)) {
+                    blockUnavailableProject(getPreferences(MODE_PRIVATE),
+                            "Read and write storage access was denied. Grant it, then choose a local Project folder; Dcode will not substitute its app-private workspace.");
+                    renderPage("project");
+                }
+                toast("Grant storage access to connect a local Project folder.");
             }
         }
     }
@@ -2099,10 +2347,12 @@ public final class MainActivity extends Activity {
         TextView copy = text("Copy", 11, COLOR_MUTED, true);
         copy.setGravity(Gravity.CENTER);
         copy.setPadding(dp(10), dp(4), dp(4), dp(4));
+        copy.setMinWidth(dp(UiTokens.TOUCH_TARGET));
+        copy.setMinHeight(dp(UiTokens.TOUCH_TARGET));
         copy.setContentDescription("Copy this message");
         String safeCopyContent = copyContent;
         copy.setOnClickListener(v -> copyTextToClipboard("message", safeCopyContent));
-        header.addView(copy, new LinearLayout.LayoutParams(-2, dp(28)));
+        header.addView(copy, new LinearLayout.LayoutParams(-2, dp(UiTokens.TOUCH_TARGET)));
         message.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout bubble = new LinearLayout(this);
@@ -2419,9 +2669,11 @@ public final class MainActivity extends Activity {
         TextView copy = text("Copy", 11, COLOR_TEXT, true);
         copy.setGravity(Gravity.CENTER);
         copy.setPadding(dp(8), dp(4), dp(4), dp(4));
+        copy.setMinWidth(dp(UiTokens.TOUCH_TARGET));
+        copy.setMinHeight(dp(UiTokens.TOUCH_TARGET));
         copy.setOnClickListener(v -> copyTextToClipboard("code", code));
         copy.setContentDescription("Copy code block");
-        heading.addView(copy, new LinearLayout.LayoutParams(-2, dp(28)));
+        heading.addView(copy, new LinearLayout.LayoutParams(-2, dp(UiTokens.TOUCH_TARGET)));
         card.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         HorizontalScrollView horizontal = new HorizontalScrollView(this);
         horizontal.setHorizontalScrollBarEnabled(true);
@@ -2499,8 +2751,24 @@ public final class MainActivity extends Activity {
     }
 
     private void showSessions() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before opening its saved sessions.");
+            renderPage("project");
+            return;
+        }
+        selectingSavedSessions = false;
+        selectedSavedSessions.clear();
         navigateToPage("sessions");
         LinearLayout list = pageContent;
+        loadSavedSessions(list);
+    }
+
+    private void loadSavedSessions(final LinearLayout list) {
+        if (projectWorkspaceBlocked) {
+            list.removeAllViews();
+            addPageNote(list, "Reconnect the previously selected Project folder before opening saved sessions.");
+            return;
+        }
         worker.execute(() -> {
             final String json;
             try {
@@ -2516,56 +2784,253 @@ public final class MainActivity extends Activity {
             }
             runOnUiThread(() -> {
                 if (pageContent != list || !"sessions".equals(currentPage)) return;
-                list.removeAllViews();
-                addPageButton(list, "Start a new session", () -> {
-                    createSession();
-                    resetConversation();
-                    renderPage("chat");
-                });
                 try {
                     JSONArray rows = new JSONObject(json).optJSONArray("sessions");
-                    if (rows == null || rows.length() == 0) {
-                        addPageNote(list, "No saved sessions found yet.");
-                        return;
-                    }
-                    for (int i = 0; i < rows.length(); i++) {
-                        JSONObject row = rows.getJSONObject(i);
-                        String id = row.optString("id");
-                        String prompt = row.optString("prompt");
-                        if (prompt.length() > 72) prompt = prompt.substring(0, 69) + "…";
-                        String label = row.optString("model", "model") + " · "
-                                + (prompt.isEmpty() ? "Saved session" : prompt)
-                                + " · " + row.optInt("message_count") + " messages";
-                        final String savedId = id;
-                        addPageButton(list, label, () -> resumeSession(savedId));
-                    }
+                    renderSavedSessionRows(list, rows);
                 } catch (Exception e) {
+                    list.removeAllViews();
+                    addPageButton(list, "Start a new session", () -> {
+                        createSession();
+                        resetConversation();
+                        renderPage("chat");
+                    });
                     addPageNote(list, "Could not parse the saved session list.");
                 }
             });
         });
     }
 
-    private void resumeSession(String savedId) {
-        if (savedId == null || savedId.isEmpty()) { toast("Session ID is missing."); return; }
-        worker.execute(() -> { final String result; try { result=DcodeBridge.nativeResumeSession(sessionId,savedId); } catch(Throwable e) { runOnUiThread(()->toast("Resume failed: "+e.getMessage())); return; }
-            runOnUiThread(() -> { setStatusMessage(""); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
+    private void renderSavedSessionRows(final LinearLayout list, final JSONArray rows) {
+        if (pageContent != list || !"sessions".equals(currentPage)) return;
+        list.removeAllViews();
+        addPageButton(list, "Start a new session", () -> {
+            createSession();
+            resetConversation();
+            renderPage("chat");
+        });
+        addPageButton(list, selectingSavedSessions ? "Cancel selection" : "Select sessions", () -> {
+            selectingSavedSessions = !selectingSavedSessions;
+            if (!selectingSavedSessions) selectedSavedSessions.clear();
+            renderSavedSessionRows(list, rows);
+        });
+        if (rows == null || rows.length() == 0) {
+            selectedSavedSessions.clear();
+            addPageNote(list, "No saved sessions found yet.");
+            return;
+        }
+
+        if (selectingSavedSessions) {
+            int validCount = 0;
+            for (int i = 0; i < rows.length(); i++) {
+                String id = rows.optJSONObject(i) == null ? "" : rows.optJSONObject(i).optString("id");
+                if (isSafeSavedSessionId(id)) validCount++;
+            }
+            boolean allSelected = validCount > 0 && selectedSavedSessions.size() == validCount;
+            addPageButton(list, allSelected ? "Clear selection" : "Select all", () -> {
+                if (allSelected) {
+                    selectedSavedSessions.clear();
+                } else {
+                    for (int i = 0; i < rows.length(); i++) {
+                        JSONObject row = rows.optJSONObject(i);
+                        String id = row == null ? "" : row.optString("id");
+                        if (isSafeSavedSessionId(id)) selectedSavedSessions.add(id);
+                    }
+                }
+                renderSavedSessionRows(list, rows);
+            });
+            addPageNote(list, selectedSavedSessions.size() + " selected. Rename works with one session; delete and export can use multiple.");
+            TextView delete = addPageButton(list, "Delete selected", () -> confirmDeleteSavedSessions(list));
+            delete.setEnabled(!selectedSavedSessions.isEmpty());
+            delete.setAlpha(selectedSavedSessions.isEmpty() ? 0.48f : 1f);
+            TextView rename = addPageButton(list, "Rename selected", () -> {
+                if (selectedSavedSessions.size() == 1) {
+                    renameSavedSession(list, selectedSavedSessions.iterator().next());
+                }
+            });
+            rename.setEnabled(selectedSavedSessions.size() == 1);
+            rename.setAlpha(selectedSavedSessions.size() == 1 ? 1f : 0.48f);
+            TextView export = addPageButton(list, "Export selected to ZIP", this::chooseSavedSessionsExport);
+            export.setEnabled(!selectedSavedSessions.isEmpty());
+            export.setAlpha(selectedSavedSessions.isEmpty() ? 0.48f : 1f);
+        }
+
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            String id = row.optString("id");
+            String prompt = row.optString("prompt");
+            if (prompt.length() > 72) prompt = prompt.substring(0, 69) + "…";
+            String label = row.optString("model", "model") + " · "
+                    + (prompt.isEmpty() ? "Saved session" : prompt)
+                    + " · " + row.optInt("message_count") + " messages";
+            boolean selected = selectedSavedSessions.contains(id);
+            String buttonLabel = selectingSavedSessions
+                    ? (selected ? "[✓] " : "[ ] ") + label : label;
+            TextView rowButton = addPageButton(list, buttonLabel, () -> {
+                if (!selectingSavedSessions) {
+                    resumeSession(id);
+                    return;
+                }
+                if (!isSafeSavedSessionId(id)) {
+                    toast("This saved session has an invalid name and cannot be managed.");
+                    return;
+                }
+                if (!selectedSavedSessions.remove(id)) selectedSavedSessions.add(id);
+                renderSavedSessionRows(list, rows);
+            });
+            if (selectingSavedSessions) {
+                rowButton.setTextColor(selected ? COLOR_ACCENT : COLOR_TEXT);
+                rowButton.setBackground(rippleRound(selected ? COLOR_ACCENT_CONTAINER : COLOR_SURFACE_2,
+                        withAlpha(COLOR_TEXT, 24), UiTokens.RADIUS_SM));
+                rowButton.setContentDescription((selected ? "Selected. " : "Not selected. ")
+                        + label + ". Tap to toggle selection.");
+            }
+        }
+    }
+
+    private boolean isSafeSavedSessionId(String id) {
+        return id != null && id.matches("[A-Za-z0-9_-]+");
+    }
+
+    private void confirmDeleteSavedSessions(LinearLayout list) {
+        if (projectWorkspaceBlocked) { toast("Reconnect the Project folder before managing saved sessions."); renderPage("project"); return; }
+        ArrayList<String> ids = new ArrayList<>(selectedSavedSessions);
+        if (ids.isEmpty()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Delete saved sessions?")
+                .setMessage("Delete " + ids.size() + " selected session" + (ids.size() == 1 ? "" : "s")
+                        + " from this device? This cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, which) -> worker.execute(() -> {
+                    int deleted = 0;
+                    String firstError = "";
+                    for (String id : ids) {
+                        try {
+                            String result = DcodeBridge.nativeDeleteSavedSession(workspace.getAbsolutePath(), id);
+                            if (result != null && !result.startsWith("Dcode error:")) {
+                                deleted++;
+                            } else if (firstError.isEmpty()) {
+                                firstError = result == null ? "Delete failed." : result;
+                            }
+                        } catch (Throwable error) {
+                            if (firstError.isEmpty()) firstError = "Delete failed: " + error.getMessage();
+                        }
+                    }
+                    final int deletedCount = deleted;
+                    final String errorText = firstError;
+                    runOnUiThread(() -> {
+                        selectedSavedSessions.clear();
+                        selectingSavedSessions = false;
+                        loadSavedSessions(list);
+                        toast(deletedCount + " session" + (deletedCount == 1 ? "" : "s") + " deleted"
+                                + (errorText.isEmpty() ? "." : ". " + errorText));
+                    });
+                }))
+                .show();
+    }
+
+    private void renameSavedSession(LinearLayout list, String oldId) {
+        if (projectWorkspaceBlocked) { toast("Reconnect the Project folder before managing saved sessions."); renderPage("project"); return; }
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        name.setTextColor(COLOR_TEXT);
+        name.setHintTextColor(COLOR_MUTED);
+        name.setHint("Letters, numbers, - or _");
+        name.setText(oldId);
+        name.setSelection(name.length());
+        name.setPadding(dp(14), dp(12), dp(14), dp(12));
+        name.setBackground(round(COLOR_SURFACE_2, UiTokens.RADIUS_SM));
+        new AlertDialog.Builder(this)
+                .setTitle("Rename session")
+                .setView(name)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Rename", (dialog, which) -> {
+                    String newId = name.getText().toString().trim();
+                    if (!isSafeSavedSessionId(newId)) {
+                        toast("Use only letters, numbers, - and _ in a session name.");
+                        return;
+                    }
+                    worker.execute(() -> {
+                        final String result;
+                        try {
+                            result = DcodeBridge.nativeRenameSavedSession(sessionId,
+                                    workspace.getAbsolutePath(), oldId, newId);
+                        } catch (Throwable error) {
+                            runOnUiThread(() -> toast("Rename failed: " + error.getMessage()));
+                            return;
+                        }
+                        runOnUiThread(() -> {
+                            selectedSavedSessions.clear();
+                            selectingSavedSessions = false;
+                            loadSavedSessions(list);
+                            if (result != null && !result.startsWith("Dcode error:")) toast("Session renamed.");
+                            else toast(result == null ? "Rename failed." : result);
+                        });
+                    });
+                })
+                .show();
+    }
+
+    private void chooseSavedSessionsExport() {
+        if (projectWorkspaceBlocked) { toast("Reconnect the Project folder before exporting saved sessions."); renderPage("project"); return; }
+        if (selectedSavedSessions.isEmpty()) return;
+        pendingSessionExportIds = new ArrayList<>(selectedSavedSessions);
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "dcode-sessions.zip");
+        startActivityForResult(intent, REQUEST_SESSION_EXPORT);
+    }
+
+    private void exportSavedSessions(Uri uri) {
+        ArrayList<String> ids = new ArrayList<>(pendingSessionExportIds);
+        pendingSessionExportIds.clear();
+        if (projectWorkspaceBlocked) { toast("Reconnect the Project folder before exporting saved sessions."); renderPage("project"); return; }
+        worker.execute(() -> {
+            try {
+                File root = workspace.getCanonicalFile();
+                File directory = new File(root, ".dcode/sessions").getCanonicalFile();
+                String rootPrefix = root.getPath() + File.separator;
+                if (!directory.getPath().startsWith(rootPrefix) || !directory.isDirectory()) {
+                    throw new IllegalStateException("The private session folder is unavailable.");
+                }
+                OutputStream destination = getContentResolver().openOutputStream(uri);
+                if (destination == null) throw new IllegalStateException("Could not open the selected ZIP destination.");
+                try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(destination))) {
+                    byte[] buffer = new byte[16 * 1024];
+                    for (String id : ids) {
+                        if (!isSafeSavedSessionId(id)) throw new IllegalArgumentException("Invalid saved session name.");
+                        File source = new File(directory, id + ".json");
+                        String canonical = source.getCanonicalPath();
+                        if (!canonical.equals(source.getAbsolutePath()) || !source.isFile()) {
+                            throw new IllegalStateException("A selected session file is missing or unsafe.");
+                        }
+                        zip.putNextEntry(new ZipEntry(".dcode/sessions/" + id + ".json"));
+                        try (InputStream input = new BufferedInputStream(new FileInputStream(source))) {
+                            int read;
+                            while ((read = input.read(buffer)) != -1) zip.write(buffer, 0, read);
+                        }
+                        zip.closeEntry();
+                    }
+                    zip.finish();
+                }
+                runOnUiThread(() -> toast("Selected sessions exported to ZIP."));
+            } catch (Exception error) {
+                runOnUiThread(() -> toast("Session ZIP export failed: " + error.getMessage()));
+            }
         });
     }
 
-    private void syncBack() {
-        if (projectTree == null) { toast("Choose a project folder first."); return; }
-        if (!beginProjectOperation("SYNCING TO SELECTED FOLDER…")) return;
-        Uri selectedTree = projectTree;
-        worker.execute(() -> {
-            ProjectWorkspaceManager.OperationResult result = workspaceManager.syncBack(selectedTree, workspace, null);
-            runOnUiThread(() -> {
-                projectSyncIssue = result.success ? "" : projectSyncWarning(selectedTree, result);
-                finishProjectOperation(result.message);
-                if (projectPageStatus != null && "project".equals(currentPage)) {
-                    projectPageStatus.setText(projectPageStatusText());
-                }
-            });
+    private void resumeSession(String savedId) {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before resuming a session.");
+            renderPage("project");
+            return;
+        }
+        if (savedId == null || savedId.isEmpty()) { toast("Session ID is missing."); return; }
+        worker.execute(() -> { final String result; try { result=DcodeBridge.nativeResumeSession(sessionId,savedId); } catch(Throwable e) { runOnUiThread(()->toast("Resume failed: "+e.getMessage())); return; }
+            runOnUiThread(() -> { setStatusMessage(""); renderPage("chat"); appendMessage("DCODE", "Resumed saved session " + savedId + (result==null||result.isEmpty()?"":"\n"+result), false); toast("Session resumed. You can continue in the composer."); });
         });
     }
 
@@ -2574,6 +3039,11 @@ public final class MainActivity extends Activity {
     }
 
     private void runServerAction(int action, String password, int port) {
+        if (action == 0 && projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before starting the server.");
+            renderPage("project");
+            return;
+        }
         worker.execute(() -> {
             String result;
             try {
@@ -3124,9 +3594,58 @@ public final class MainActivity extends Activity {
         return field;
     }
 
+    private boolean projectStoragePermissionMissing() {
+        if (Build.VERSION.SDK_INT >= 30) return !android.os.Environment.isExternalStorageManager();
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasActiveLocalProject() {
+        return !projectWorkspaceBlocked && projectTree != null && workspace != null && workspace.isDirectory();
+    }
+
+    private static boolean shouldBlockLocalProject(boolean hasSavedTree, boolean hasInMemoryTree) {
+        return hasSavedTree || hasInMemoryTree;
+    }
+
+    private boolean hasConfiguredLocalProject() {
+        String savedTree = getPreferences(MODE_PRIVATE).getString(PREF_PROJECT_TREE_URI, "");
+        return shouldBlockLocalProject(savedTree != null && !savedTree.isEmpty(), projectTree != null);
+    }
+
+    private void openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < 30) {
+            chooseProjectTree();
+            return;
+        }
+        Intent appSettings = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        try {
+            startActivityForResult(appSettings, REQUEST_STORAGE_ACCESS);
+        } catch (Exception appSettingsError) {
+            try {
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQUEST_STORAGE_ACCESS);
+            } catch (Exception settingsError) {
+                toast("Open Android Settings and grant Dcode All files access, then return and reconnect a local Project folder.");
+            }
+        }
+    }
+
     private void chooseProjectTree() {
         if (busy || projectOperation) {
-            toast("Wait for the current task to finish first.");
+            Toast.makeText(this, "Wait for the current task to finish first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (projectStoragePermissionMissing()) {
+            if (shouldBlockLocalProject(hasConfiguredLocalProject(), projectWorkspaceBlocked)) {
+                blockUnavailableProject(getPreferences(MODE_PRIVATE), Build.VERSION.SDK_INT >= 30
+                        ? "All files access is required before connecting a local Project folder. Grant it, then choose the folder again."
+                        : "Read and write storage access is required before connecting a local Project folder. Grant it, then choose the folder again.");
+                renderPage("project");
+            }
+            if (Build.VERSION.SDK_INT >= 30) openAllFilesAccessSettings();
+            else requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_LEGACY_STORAGE);
             return;
         }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -3136,70 +3655,58 @@ public final class MainActivity extends Activity {
 
     private void activatePendingProjectTree() {
         if (pendingProjectTree == null) return;
-        if (!beginProjectOperation("IMPORTING FOLDER INTO WORKING COPY…")) return;
-        final AtomicBoolean cancelRequested = new AtomicBoolean(false);
-        showFolderImportProgressDialog(cancelRequested);
+        if (!beginProjectOperation("CONNECTING PROJECT FOLDER…")) return;
         final Uri selected = pendingProjectTree;
         final int selectedFlags = pendingProjectTreeFlags;
-        final Uri previousTree = projectTree;
+        final String savedTreeUri = getPreferences(MODE_PRIVATE).getString(PREF_PROJECT_TREE_URI, "");
+        final boolean hadActiveLocalProject = hasActiveLocalProject();
+        final Uri previousTree = projectTree != null ? projectTree
+                : (savedTreeUri == null || savedTreeUri.isEmpty() ? null : Uri.parse(savedTreeUri));
         worker.execute(() -> {
             boolean hadPermission = workspaceManager.hasReadWriteTreePermission(selected);
-            ProjectWorkspaceManager.OperationResult result;
+            File selectedRoot;
             try {
                 workspaceManager.persistTreePermission(selected, selectedFlags);
-                result = workspaceManager.importTree(selected, workspace, new ProjectWorkspaceManager.ProgressListener() {
-                    private long lastUpdateAt;
-                    @Override public boolean onProgress(int entries, long bytes, String relativePath) {
-                        if (cancelRequested.get()) return true;
-                        long now = android.os.SystemClock.elapsedRealtime();
-                        if (lastUpdateAt == 0 || now - lastUpdateAt >= 250L) {
-                            lastUpdateAt = now;
-                            runOnUiThread(() -> updateFolderImportProgress(entries, bytes, relativePath));
-                        }
-                        return cancelRequested.get();
-                    }
-                });
+                selectedRoot = LocalProjectPathResolver.resolveWithAccessCheck(this, selected);
+                if (selectedRoot == null) throw new java.io.IOException("Choose a folder from local Android shared storage, not a cloud provider.");
+                if (!selectedRoot.isDirectory()) throw new java.io.IOException("The selected project folder is not available as a local directory.");
             } catch (Exception error) {
-                result = ProjectWorkspaceManager.OperationResult.fail("Folder access failed: " + error.getMessage());
-            }
-            if (!result.success && !hadPermission) workspaceManager.releaseTreePermission(selected);
-            if (result.success) {
-                String nextName = "Folder · " + folderDisplayName(selected);
-                getPreferences(MODE_PRIVATE).edit()
-                        .putString(PREF_PROJECT_TREE_URI, selected.toString())
-                        .putString(PREF_PROJECT_TREE_NAME, nextName)
-                        .apply();
-                if (previousTree != null && !previousTree.equals(selected)) workspaceManager.releaseTreePermission(previousTree);
+                if (!hadPermission) workspaceManager.releaseTreePermission(selected);
+                final String message = error.getMessage() == null ? "Folder access failed." : error.getMessage();
                 runOnUiThread(() -> {
-                    if (isFinishing()) return;
-                    projectTree = selected;
-                    projectSyncIssue = "";
-                    pendingProjectTree = null;
-                    pendingProjectTreeFlags = 0;
-                    pendingProjectZip = null;
-                    projectRestoreMessage = "";
-                    projectName = nextName;
-                    projectLabel.setText(projectName);
-                    projectLabel.setContentDescription("Open project page. " + projectName);
-                    resetConversation();
-                    renderPage("project");
-                    createSession();
-                    finishProjectOperation("Imported " + folderDisplayName(selected) + ". Dcode edits a private copy and auto-syncs changed/new files to this folder after each reply.");
-                });
-            } else {
-                final String message = result.message;
-                runOnUiThread(() -> {
-                    boolean cancelled = "Operation cancelled.".equals(message);
-                    finishProjectOperation(cancelled
-                            ? "Folder import cancelled; the previous project remains active."
-                            : "Folder import failed: " + message + " The previous project remains active.");
-                    if (projectPageStatus != null && "project".equals(currentPage)) {
-                        projectPageStatus.setText(cancelled
-                                ? "Import cancelled; previous project remains active. You can retry or cancel."
-                                : "Import failed; previous project remains active. You can retry or cancel.");
+                    if (!hadActiveLocalProject) {
+                        blockUnavailableProject(getPreferences(MODE_PRIVATE),
+                                "The selected folder could not be connected directly: " + message
+                                        + " Choose a supported local folder after granting the required access. Dcode will not use its app-private workspace as a substitute.");
+                        renderPage("project");
                     }
+                    finishProjectOperation("Could not connect the selected folder: " + message);
                 });
+                return;
             }
+            String nextName = "Folder · " + folderDisplayName(selected);
+            getPreferences(MODE_PRIVATE).edit()
+                    .putString(PREF_PROJECT_TREE_URI, selected.toString())
+                    .putString(PREF_PROJECT_TREE_NAME, nextName)
+                    .putBoolean(PREF_PROJECT_LOCAL_REQUIRED, false)
+                    .apply();
+            if (previousTree != null && !previousTree.equals(selected)) workspaceManager.releaseTreePermission(previousTree);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                workspace = selectedRoot;
+                projectTree = selected;
+                projectWorkspaceBlocked = false;
+                pendingProjectTree = null;
+                pendingProjectTreeFlags = 0;
+                pendingProjectZip = null;
+                projectRestoreMessage = "";
+                projectName = nextName;
+                updateProjectHeaderLabel();
+                resetConversation();
+                createSession();
+                renderPage("project");
+                finishProjectOperation("Connected " + folderDisplayName(selected) + ". The agent, shell, Git, and built-in editor now use this folder directly.");
+            });
         });
     }
     private void showFolderImportProgressDialog(AtomicBoolean cancelRequested) {
@@ -3363,6 +3870,11 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseImageAttachment() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before adding file-backed attachments.");
+            renderPage("project");
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
@@ -3370,6 +3882,11 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseTextAttachment() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before adding file-backed attachments.");
+            renderPage("project");
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
@@ -3428,34 +3945,23 @@ public final class MainActivity extends Activity {
     }
 
     private String projectPageStatusText() {
-        if (pendingProjectTree != null || pendingProjectZip != null) {
-            return "Folder selected, not active yet. Tap “Import & use this folder” below to make it the auto-sync destination.";
+        if (projectWorkspaceBlocked) return projectStoragePermissionMissing()
+                ? "Storage permission required · grant access, then connect a local Project folder."
+                : "Local Project folder required · connect one before using agent or file operations.";
+        if (pendingProjectTree != null) {
+            return "Folder selected, not active yet. Tap “Use this folder directly” to make it the agent's actual working directory.";
         }
-        if (projectTree == null) return "No external folder connected · changes stay in this app-private workspace.";
-        return projectSyncIssue.isEmpty()
-                ? "Engine edits a private copy · auto-sync destination: " + folderDisplayName(projectTree)
-                : "Auto-sync paused · changes remain in the private copy · destination: " + folderDisplayName(projectTree);
-    }
-
-    private String projectSyncWarning(Uri tree, ProjectWorkspaceManager.OperationResult result) {
-        String destination = folderDisplayName(tree);
-        if (!result.conflicts.isEmpty()) {
-            return "Auto-sync to " + destination + " paused: " + result.conflicts.size()
-                    + " path(s) changed outside Dcode; nothing was written.";
-        }
-        return "Auto-sync to " + destination + " failed: " + result.message;
-    }
-
-    private String projectSyncNotice(Uri tree, ProjectWorkspaceManager.OperationResult result) {
-        String message = projectSyncWarning(tree, result)
-                + " Dcode's edits remain in its app-private workspace. Open Project and use Export project ZIP to preserve them before re-importing or reconciling the selected folder.";
-        if (result.conflicts.isEmpty()) {
-            message += " A document-provider error may have written some files before failing; retry after checking the destination.";
-        }
-        return message;
+        if (pendingProjectZip != null) return "ZIP selected, not imported yet. Confirm below to merge its files into the active project.";
+        if (projectTree == null) return "Using Dcode's app-private workspace · choose a local folder to work directly in your project.";
+        return "Direct workspace · " + workspace.getAbsolutePath();
     }
 
     private boolean beginAttachmentProcessing() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before adding file-backed attachments.");
+            renderPage("project");
+            return false;
+        }
         return beginProjectOperation("ADDING ATTACHMENT…");
     }
 
@@ -3483,18 +3989,24 @@ public final class MainActivity extends Activity {
                 preview.setContentDescription("Selected image preview unavailable");
             }
             card.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-            TextView remove = text("×", 18, COLOR_TEXT, true);
-            remove.setGravity(Gravity.CENTER);
-            remove.setBackground(rippleRound(COLOR_SURFACE_2, withAlpha(COLOR_TEXT, 36), UiTokens.RADIUS_CAPSULE));
-            remove.setContentDescription("Remove selected image");
-            remove.setFocusable(true);
-            remove.setOnClickListener(v -> {
+            FrameLayout removeTarget = new FrameLayout(this);
+            removeTarget.setContentDescription("Remove selected image");
+            removeTarget.setFocusable(true);
+            TextView removeIcon = text("×", 18, COLOR_TEXT, true);
+            removeIcon.setGravity(Gravity.CENTER);
+            removeIcon.setBackground(rippleRound(COLOR_SURFACE_2,
+                    withAlpha(COLOR_TEXT, 36), UiTokens.RADIUS_CAPSULE));
+            removeTarget.addView(removeIcon,
+                    new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
+            removeTarget.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
                 pendingImageAttachments.remove(file);
                 renderAttachmentTray();
             });
-            FrameLayout.LayoutParams removeParams = new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.TOP | Gravity.END);
+            FrameLayout.LayoutParams removeParams = new FrameLayout.LayoutParams(
+                    dp(UiTokens.TOUCH_TARGET), dp(UiTokens.TOUCH_TARGET), Gravity.TOP | Gravity.END);
             removeParams.setMargins(0, dp(2), dp(2), 0);
-            card.addView(remove, removeParams);
+            card.addView(removeTarget, removeParams);
             LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(dp(104), dp(76));
             cardParams.setMarginEnd(dp(8));
             attachmentPreviewTray.addView(card, cardParams);
@@ -3632,6 +4144,11 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseProjectZip() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before importing a ZIP.");
+            renderPage("project");
+            return;
+        }
         if (busy || projectOperation) {
             Toast.makeText(this, "Wait for the current task to finish first.", Toast.LENGTH_SHORT).show();
             return;
@@ -3644,6 +4161,11 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseExportLocation() {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before exporting it.");
+            renderPage("project");
+            return;
+        }
         if (busy || projectOperation) {
             Toast.makeText(this, "Wait for the current task to finish first.", Toast.LENGTH_SHORT).show();
             return;
@@ -3656,8 +4178,31 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (projectTree != null && !projectWorkspaceBlocked && projectStoragePermissionMissing()) {
+            blockUnavailableProject(getPreferences(MODE_PRIVATE),
+                    "Android no longer grants storage access to the connected Project folder. Agent work is paused; grant access and reconnect the folder before continuing.");
+            renderPage("project");
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_STORAGE_ACCESS) {
+            if (Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager()) {
+                chooseProjectTree();
+            } else {
+                if (shouldBlockLocalProject(hasConfiguredLocalProject(), projectWorkspaceBlocked)) {
+                    blockUnavailableProject(getPreferences(MODE_PRIVATE),
+                            "All files access was not granted. Use the button below to open Settings, then choose a local Project folder. Dcode will not use its app-private workspace as a substitute.");
+                    renderPage("project");
+                }
+                toast("Grant All files access, then connect a local Project folder.");
+            }
+            return;
+        }
         if (requestCode == REQUEST_INSTALL_PERMISSION) {
             if (Build.VERSION.SDK_INT >= 26 && getPackageManager().canRequestPackageInstalls()) {
                 continueInstallIfAllowed();
@@ -3668,7 +4213,10 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) { return; }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            if (requestCode == REQUEST_SESSION_EXPORT) pendingSessionExportIds.clear();
+            return;
+        }
         Uri uri = data.getData();
         if (requestCode == REQUEST_ATTACHMENT_IMAGE) {
             attachImage(uri);
@@ -3686,16 +4234,24 @@ public final class MainActivity extends Activity {
             renderPage("project");
         } else if (requestCode == REQUEST_EXPORT) {
             exportProject(uri);
+        } else if (requestCode == REQUEST_SESSION_EXPORT) {
+            exportSavedSessions(uri);
         }
     }
 
     private void importProject(Uri uri) {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before importing a ZIP.");
+            renderPage("project");
+            return;
+        }
         if (!beginProjectOperation("IMPORTING ZIP…")) return;
         Uri previousTree = projectTree;
         worker.execute(() -> importProjectWorker(uri, previousTree));
     }
 
     private void importProjectWorker(Uri uri, Uri previousTree) {
+        final boolean mergeIntoSelectedFolder = previousTree != null;
         File staging = new File(getFilesDir(), "workspace-importing");
         File rollback = new File(getFilesDir(), "workspace-import-rollback");
         deleteRecursively(staging);
@@ -3748,47 +4304,127 @@ public final class MainActivity extends Activity {
             if (entries == 0) {
                 throw new IllegalArgumentException("The selected ZIP is empty.");
             }
-            if (rollback.exists() && !deleteRecursively(rollback)) throw new IllegalStateException("Could not prepare project rollback.");
             closeSession();
             sessionClosed = true;
-            if (workspace.exists() && !workspace.renameTo(rollback)) throw new IllegalStateException("Could not preserve the current project before import.");
-            if (!staging.renameTo(workspace)) {
-                if (rollback.exists()) rollback.renameTo(workspace);
-                throw new IllegalStateException("Could not activate the imported project; the previous workspace was restored.");
+            if (mergeIntoSelectedFolder) {
+                mergeStagedFolderIntoWorkspace(staging, staging, workspace);
+                if (!deleteRecursively(staging)) throw new IllegalStateException("ZIP contents were merged, but temporary import files could not be cleaned up.");
+            } else {
+                if (rollback.exists() && !deleteRecursively(rollback)) throw new IllegalStateException("Could not prepare project rollback.");
+                if (workspace.exists() && !workspace.renameTo(rollback)) throw new IllegalStateException("Could not preserve the current project before import.");
+                if (!staging.renameTo(workspace)) {
+                    if (rollback.exists()) rollback.renameTo(workspace);
+                    throw new IllegalStateException("Could not activate the imported project; the previous workspace was restored.");
+                }
+                deleteRecursively(rollback);
             }
-            deleteRecursively(rollback);
-            if (previousTree != null) {
+            if (!mergeIntoSelectedFolder && previousTree != null) {
                 getPreferences(MODE_PRIVATE).edit().remove(PREF_PROJECT_TREE_URI).remove(PREF_PROJECT_TREE_NAME).apply();
                 workspaceManager.releaseTreePermission(previousTree);
             }
-            final String importedName = "Imported project · " + Math.max(1, entries - 1) + " entries";
+            final String importedName = mergeIntoSelectedFolder
+                    ? projectName : "Imported project · " + Math.max(1, entries - 1) + " entries";
             runOnUiThread(() -> {
                 if (isFinishing()) return;
                 projectName = importedName;
-                projectTree = null;
+                if (!mergeIntoSelectedFolder) projectTree = null;
                 pendingProjectZip = null;
-                projectLabel.setText(projectName);
-                projectLabel.setContentDescription("Open project page. " + projectName);
+                updateProjectHeaderLabel();
                 resetConversation();
                 renderPage("project");
                 createSession();
-                finishProjectOperation("Project imported into app storage.");
+                finishProjectOperation(mergeIntoSelectedFolder
+                        ? "ZIP files merged into the selected project folder; unrelated files were kept."
+                        : "Project imported into app storage.");
             });
         } catch (Exception error) {
             deleteRecursively(staging);
-            boolean restored = workspace.exists() || !rollback.exists() || rollback.renameTo(workspace);
+            boolean restored = mergeIntoSelectedFolder
+                    ? workspace.isDirectory()
+                    : workspace.exists() || !rollback.exists() || rollback.renameTo(workspace);
             boolean reopenSession = sessionClosed && restored;
+            final boolean reportPartialMerge = mergeIntoSelectedFolder && sessionClosed;
             runOnUiThread(() -> {
                 if (isFinishing()) return;
                 if (reopenSession) createSession();
                 String message = "Import failed: " + error.getMessage();
+                if (reportPartialMerge) {
+                    message += " Some matching files may already have been replaced; files not in the ZIP were kept.";
+                }
                 if (!restored) message += " The previous project is still in rollback storage; close and reopen Dcode to retry recovery.";
                 finishProjectOperation(message);
             });
         }
     }
 
+    private void mergeStagedFolderIntoWorkspace(File stagingRoot, File sourceFolder, File workspaceRoot) throws Exception {
+        File[] children = sourceFolder.listFiles();
+        if (children == null) throw new java.io.IOException("Could not read the staged ZIP contents.");
+        String canonicalRoot = workspaceRoot.getCanonicalPath();
+        String rootPrefix = canonicalRoot + File.separator;
+        for (File child : children) {
+            String relative = stagingRoot.toURI().relativize(child.toURI()).getPath();
+            if (relative.isEmpty() || relative.startsWith("/") || relative.contains("\\")) {
+                throw new java.io.IOException("ZIP contains an unsafe path.");
+            }
+            File destination = new File(workspaceRoot, relative);
+            String absolute = destination.getAbsolutePath();
+            String canonical = destination.getCanonicalPath();
+            if (!canonical.equals(absolute) || !(canonical.equals(canonicalRoot) || canonical.startsWith(rootPrefix))) {
+                throw new java.io.IOException("A project path resolves outside the selected folder; refusing to merge.");
+            }
+            if (child.isDirectory()) {
+                if (destination.exists() && !destination.isDirectory()) {
+                    throw new java.io.IOException("A project file conflicts with ZIP folder " + relative);
+                }
+                if (!destination.exists() && !destination.mkdirs()) {
+                    throw new java.io.IOException("Could not create project folder " + relative);
+                }
+                mergeStagedFolderIntoWorkspace(stagingRoot, child, workspaceRoot);
+            } else if (child.isFile()) {
+                if (destination.exists() && !destination.isFile()) {
+                    throw new java.io.IOException("A project folder conflicts with ZIP file " + relative);
+                }
+                copyProjectFileAtomically(child, destination);
+            }
+        }
+    }
+
+    private void copyProjectFileAtomically(File source, File destination) throws Exception {
+        File parent = destination.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new java.io.IOException("Could not create a project folder for " + destination.getName());
+        }
+        File temporary = new File(parent, destination.getName() + ".dcode-import-" + System.nanoTime());
+        try {
+            try (InputStream input = new BufferedInputStream(new FileInputStream(source));
+                 FileOutputStream raw = new FileOutputStream(temporary);
+                 OutputStream output = new BufferedOutputStream(raw)) {
+                byte[] buffer = new byte[16 * 1024];
+                int read;
+                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                output.flush();
+                raw.getFD().sync();
+            }
+            try {
+                java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (temporary.exists()) temporary.delete();
+        }
+    }
+
     private void exportProject(Uri uri) {
+        if (projectWorkspaceBlocked) {
+            toast("Reconnect the previously selected Project folder before exporting it.");
+            renderPage("project");
+            return;
+        }
         if (!beginProjectOperation("EXPORTING ZIP…")) return;
         worker.execute(() -> exportProjectWorker(uri));
     }
@@ -3818,6 +4454,7 @@ public final class MainActivity extends Activity {
             return;
         }
         for (File child : children) {
+            if (java.nio.file.Files.isSymbolicLink(child.toPath())) continue;
             String canonical = child.getCanonicalPath();
             if (!canonical.startsWith(canonicalRoot + File.separator) || shouldSkipExport(child, root)) {
                 continue;
@@ -3870,6 +4507,14 @@ public final class MainActivity extends Activity {
             }
         }
         return file.delete();
+    }
+
+    public String runTermuxCommand(String command, String workingDirectory, long timeoutMillis) {
+        return TermuxCommandBridge.run(this, command, workingDirectory, timeoutMillis);
+    }
+
+    public String startTermuxBroker(int port, String token, String workingDirectory) {
+        return TermuxCommandBridge.startBroker(this, port, token, workingDirectory);
     }
 
     public boolean requestApproval(String description) {

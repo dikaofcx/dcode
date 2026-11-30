@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use dl_cloudflare_quick_tunnel::QuickTunnelManager;
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -125,6 +126,15 @@ pub fn start_server(
     requested_port: u16,
     password: Option<&str>,
 ) -> Result<u16> {
+    start_server_with_hook(workspace, requested_port, password, None)
+}
+
+fn start_server_with_hook(
+    workspace: &FsPath,
+    requested_port: u16,
+    password: Option<&str>,
+    startup_hook: Option<fn() -> Result<()>>,
+) -> Result<u16> {
     if manager()
         .lock()
         .map_err(|_| anyhow!("server state lock poisoned"))?
@@ -170,9 +180,17 @@ pub fn start_server(
     };
     let app = build_router(api_state);
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
     let worker = thread::Builder::new()
         .name("dcode-http-api".into())
         .spawn(move || {
+            if let Some(hook) = startup_hook {
+                if let Err(error) = hook() {
+                    let _ =
+                        ready_tx.send(Err(format!("server worker initialization failed: {error}")));
+                    return;
+                }
+            }
             let runtime = match Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -180,6 +198,7 @@ pub fn start_server(
             {
                 Ok(runtime) => runtime,
                 Err(error) => {
+                    let _ = ready_tx.send(Err(format!("server runtime failed: {error}")));
                     log_line(&format!("server runtime failed: {error}"));
                     return;
                 }
@@ -188,10 +207,14 @@ pub fn start_server(
                 let listener = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => listener,
                     Err(error) => {
+                        let _ = ready_tx.send(Err(format!("server listener failed: {error}")));
                         log_line(&format!("server listener failed: {error}"));
                         return;
                     }
                 };
+                if ready_tx.send(Ok(())).is_err() {
+                    return;
+                }
                 let result = axum::serve(listener, app)
                     .with_graceful_shutdown(async {
                         let _ = stop_rx.await;
@@ -203,6 +226,20 @@ pub fn start_server(
             });
             log_line("server stopped");
         })?;
+
+    match ready_rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = worker.join();
+            return Err(anyhow!(error));
+        }
+        Err(error) => {
+            let _ = worker.join();
+            return Err(anyhow!(
+                "Dcode server worker exited before becoming ready: {error}"
+            ));
+        }
+    }
 
     let mut server = Some(ServerHandle {
         port: actual_port,
@@ -290,7 +327,9 @@ pub fn set_server_password(password: Option<&str>) -> Result<()> {
 
 fn ensure_tunnel_password(auth: &ServerAuth) -> Result<()> {
     if !auth.permits_public_tunnel() {
-        return Err(anyhow!("Change the default/short password before starting a public tunnel"));
+        return Err(anyhow!(
+            "Change the default/short password before starting a public tunnel"
+        ));
     }
     Ok(())
 }
@@ -431,6 +470,108 @@ pub fn session_list_json(workspace: &FsPath) -> String {
         Ok(items) => json!({"sessions": items}).to_string(),
         Err(_) => json!({"sessions": [], "error": "could not read saved sessions"}).to_string(),
     }
+}
+
+pub fn rename_saved_session(workspace: &FsPath, old_id: &str, new_id: &str) -> Result<()> {
+    if !valid_session_id(old_id) || !valid_session_id(new_id) {
+        return Err(anyhow!(
+            "session names may contain only letters, numbers, - and _"
+        ));
+    }
+    if old_id == new_id {
+        return Ok(());
+    }
+    let directory = checked_sessions_directory(workspace)?;
+    let _locks = lock_saved_sessions(&directory, &[old_id, new_id])?;
+    let source = checked_session_file(&directory, old_id)?;
+    let destination = directory.join(format!("{new_id}.json"));
+    let mut record: Value = serde_json::from_str(&fs::read_to_string(&source)?)
+        .context("saved session is not valid JSON")?;
+    let object = record
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("saved session record must be a JSON object"))?;
+    object.insert("id".to_owned(), Value::String(new_id.to_owned()));
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = directory.join(format!(".rename-{old_id}-{new_id}-{stamp}.tmp"));
+    let mut staged = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    staged.write_all(&serde_json::to_vec_pretty(&record)?)?;
+    staged.sync_all()?;
+    drop(staged);
+
+    if let Err(error) = fs::hard_link(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error).context("a session with that name already exists or cannot be created");
+    }
+    if let Err(error) = fs::remove_file(&temporary) {
+        let _ = fs::remove_file(&destination);
+        return Err(error).context("could not finish renaming the session");
+    }
+    if let Err(error) = fs::remove_file(&source) {
+        let _ = fs::remove_file(&destination);
+        return Err(error).context("could not remove the old session file");
+    }
+    Ok(())
+}
+
+pub fn delete_saved_session(workspace: &FsPath, id: &str) -> Result<()> {
+    if !valid_session_id(id) {
+        return Err(anyhow!("invalid saved session name"));
+    }
+    let directory = checked_sessions_directory(workspace)?;
+    let _lock = lock_saved_sessions(&directory, &[id])?;
+    let path = checked_session_file(&directory, id)?;
+    fs::remove_file(path).context("could not delete saved session")
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+}
+
+fn checked_sessions_directory(workspace: &FsPath) -> Result<PathBuf> {
+    let root = fs::canonicalize(workspace)?;
+    let directory = fs::canonicalize(root.join(".dcode").join("sessions"))?;
+    if !directory.starts_with(&root) || !directory.is_dir() {
+        return Err(anyhow!("session directory is outside the workspace"));
+    }
+    Ok(directory)
+}
+
+fn checked_session_file(directory: &FsPath, id: &str) -> Result<PathBuf> {
+    let path = directory.join(format!("{id}.json"));
+    let metadata = fs::symlink_metadata(&path).context("saved session was not found")?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_SESSION_FILE_BYTES {
+        return Err(anyhow!("saved session is not a regular session file"));
+    }
+    Ok(path)
+}
+
+fn lock_saved_sessions(directory: &FsPath, ids: &[&str]) -> Result<Vec<fs::File>> {
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut locks = Vec::with_capacity(sorted.len());
+    for id in sorted {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(format!("{id}.lock")))?;
+        file.try_lock()
+            .map_err(|_| anyhow!("session {id} is currently in use"))?;
+        locks.push(file);
+    }
+    Ok(locks)
 }
 
 fn build_router(state: ApiState) -> Router {
@@ -663,11 +804,7 @@ fn list_sessions(workspace: &FsPath) -> Result<Vec<Value>> {
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or(fallback_id);
-        if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        if !valid_session_id(fallback_id) {
             continue;
         }
         let prompt = value
@@ -685,7 +822,7 @@ fn list_sessions(workspace: &FsPath) -> Result<Vec<Value>> {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         items.push(json!({
-            "id": id,
+            "id": fallback_id,
             "model": value.get("model").and_then(Value::as_str).unwrap_or_default(),
             "prompt": truncate(prompt, 240),
             "final": truncate(final_text, 320),
@@ -721,6 +858,18 @@ fn unix_seconds(time: SystemTime) -> u64 {
 mod tests {
     use super::*;
 
+    static SERVER_LIFECYCLE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn server_lifecycle_guard() -> std::sync::MutexGuard<'static, ()> {
+        SERVER_LIFECYCLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fail_worker_initialization() -> Result<()> {
+        Err(anyhow!("injected initialization failure"))
+    }
+
     #[test]
     fn tunnel_policy_checks_the_active_server_password_after_save() {
         let auth = ServerAuth::new(None);
@@ -746,6 +895,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::net::TcpStream;
 
+        let _lifecycle = server_lifecycle_guard();
         let root =
             std::env::temp_dir().join(format!("dcode-server-runtime-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -784,6 +934,36 @@ mod tests {
     }
 
     #[test]
+    fn worker_initialization_failure_is_returned_and_allows_retry() {
+        let _lifecycle = server_lifecycle_guard();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode-server-startup-failure-{stamp}"));
+        fs::create_dir_all(&root).unwrap();
+
+        let error = start_server_with_hook(
+            &root,
+            0,
+            Some("retry-test-password"),
+            Some(fail_worker_initialization),
+        )
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("injected initialization failure"));
+        let status: Value = serde_json::from_str(&server_status_json()).unwrap();
+        assert_eq!(status["running"], false);
+
+        start_server(&root, 0, Some("retry-test-password")).unwrap();
+        let status: Value = serde_json::from_str(&server_status_json()).unwrap();
+        assert_eq!(status["running"], true);
+        stop_server();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn session_list_skips_malformed_and_unsafe_names() {
         let root = std::env::temp_dir().join(format!("dcode-sessions-test-{}", std::process::id()));
         let dir = root.join(".dcode").join("sessions");
@@ -794,9 +974,63 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("bad.json"), "not json").unwrap();
+        fs::write(
+            dir.join("renamed.json"),
+            r#"{"id":"stale-old-name","model":"m","prompt":"renamed","messages":[]}"#,
+        )
+        .unwrap();
         let listed = list_sessions(&root).unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0]["id"], "ok");
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|row| row["id"] == "ok"));
+        assert!(listed.iter().any(|row| row["id"] == "renamed"));
+        assert!(!listed.iter().any(|row| row["id"] == "stale-old-name"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_session_rename_preserves_record_and_updates_its_id() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode-session-rename-{stamp}"));
+        let directory = root.join(".dcode").join("sessions");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("before.json"),
+            r#"{"id":"before","model":"m","prompt":"hello","messages":[1]}"#,
+        )
+        .unwrap();
+
+        rename_saved_session(&root, "before", "after_name").unwrap();
+
+        assert!(!directory.join("before.json").exists());
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(directory.join("after_name.json")).unwrap())
+                .unwrap();
+        assert_eq!(record["id"], "after_name");
+        assert_eq!(record["prompt"], "hello");
+        assert_eq!(record["messages"][0], 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saved_session_delete_validates_ids_and_removes_only_the_record() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode-session-delete-{stamp}"));
+        let directory = root.join(".dcode").join("sessions");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("keep.json"), r#"{"id":"keep"}"#).unwrap();
+        fs::write(directory.join("remove.json"), r#"{"id":"remove"}"#).unwrap();
+
+        assert!(delete_saved_session(&root, "../keep").is_err());
+        delete_saved_session(&root, "remove").unwrap();
+
+        assert!(directory.join("keep.json").exists());
+        assert!(!directory.join("remove.json").exists());
         let _ = fs::remove_dir_all(root);
     }
 }

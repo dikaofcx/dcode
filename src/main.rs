@@ -1640,7 +1640,7 @@ async fn run_cli(
                 continue;
             }
             if let Err(e) = agent.run(&prompt).await {
-                eprintln!("error: {e}");
+                report_agent_error(e, interactive)?;
             }
         }
         if !interactive {
@@ -1651,6 +1651,15 @@ async fn run_cli(
     drop(agent);
     let _ = printer.await;
     Ok(())
+}
+
+fn report_agent_error(error: anyhow::Error, interactive: bool) -> Result<()> {
+    if interactive {
+        eprintln!("error: {error}");
+        Ok(())
+    } else {
+        Err(error)
+    }
 }
 
 /// Shared slash-command dispatcher. Returns true when the input was consumed.
@@ -1761,7 +1770,7 @@ fn slash_runs_agent_prompt(outcome: &SlashOutcome) -> bool {
 
 #[cfg(test)]
 mod slash_dispatch_tests {
-    use super::{slash_runs_agent_prompt, SlashOutcome};
+    use super::{report_agent_error, slash_runs_agent_prompt, SlashOutcome};
 
     #[test]
     fn only_unhandled_and_retry_slashes_run_agent_prompts() {
@@ -1775,6 +1784,13 @@ mod slash_dispatch_tests {
         assert!(!slash_runs_agent_prompt(&SlashOutcome::Model(
             "openai/test".into()
         )));
+    }
+
+    #[test]
+    fn one_shot_agent_errors_propagate_but_interactive_errors_do_not() {
+        assert!(report_agent_error(anyhow::anyhow!("offline"), true).is_ok());
+        let error = report_agent_error(anyhow::anyhow!("offline"), false).unwrap_err();
+        assert_eq!(error.to_string(), "offline");
     }
 }
 

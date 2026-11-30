@@ -11,8 +11,8 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.14` (version code 17); debug-signed review build, not production-signed or a GitHub Release asset |
-| Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one user-reported source install on Termux at commit `0828268` | No Android CLI release binary; `dcode update` fast-forwards a clean source checkout and rebuilds; not yet verified on a device |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.15` (version code 18); debug-signed review build, not production-signed or a GitHub Release asset |
+| Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one older user-reported install at commit `0828268`; current installer behavior is covered only by mocks | No Android CLI release binary; latest reported two-job source build ended in rustc `SIGKILL`; one-job retry and runtime remain unverified |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
 workflow targets Linux, macOS and Windows x86_64/ARM64; check [GitHub
@@ -22,8 +22,11 @@ The public [`install.sh` bootstrap](install.sh) detects Termux and builds its CL
 from source instead of selecting a GNU/Linux release binary. By default it uses
 `~/.local/share/dcode` for the checkout, then runs `packaging/install.sh`; set
 `DCODE_SOURCE_DIR` to choose another checkout path. The source installer needs
-Rust and Cargo in Termux. Mocked tests cover clean bootstrap and safe checkout
-reuse, but this commit has not been installed on a physical Android device.
+Rust and Cargo in Termux. It defaults to one Cargo build job, and a failed build
+can be retried from the retained checkout without recloning or cleaning it.
+Mocked tests cover clean bootstrap, safe checkout reuse, failure/retry, and
+preservation of occupied non-checkout paths; this code has not passed a complete
+physical-device Termux build.
 
 The GitHub-hosted runner labels in the workflow are documented by GitHub for
 public repositories: [runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
@@ -47,28 +50,22 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.14-universal-debug.apk`](../artifacts/android/dcode-0.4.0-beta.14-universal-debug.apk), version code 17. Its [`latest.json` manifest](../artifacts/android/latest.json) is read by the in-app beta updater; the app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.14 retains beta.13's debug signing certificate and can update beta.13 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.15-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk), version code 18. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk.sha256) are published on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.15 retains beta.14's debug signing certificate and can update beta.14 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
-The app keeps its active workspace in private app storage. A folder selected
-through Android's Storage Access Framework is streamed file by file into a
-staging copy; the engine edits this private imported copy, and the selected
-folder is only an import source and copy-back destination. Folder imports have
-no fixed byte ceiling and are constrained by available app storage and a
-10,000-entry cap. Imports show progress, can be cancelled, and keep the previous
-workspace active unless the full import succeeds. Its read/write grant is
-restored after restart when Android retains permission. Current verified
-partial behavior is import, new/changed-file copy-back sync (automatically after
-a completed reply and on startup), an outside-change conflict check that pauses
-before writing, and no deletion of destination files. This is not a SAF-backed
-VFS: JNI/Rust tools use ordinary `PathBuf` filesystem operations, not SAF
-document URIs. A full implementation would need a filesystem abstraction across
-the engine and tooling, including shell, Git, config, index, session, rewind,
-and path validation; more frequent or faster sync cannot provide direct access.
-SAF provider/device behavior is unverified because no Android device is
-connected. Project ZIP import/export remains available; ZIP imports are capped
-at 256 MiB unpacked. Settings expose `openai`,
-`anthropic`, and `google` protocol choices with an HTTPS API endpoint; an
-optional vision model can process image attachments.
+The Android implementation resolves supported SAF URIs to local shared-storage
+paths and is designed to route Rust file tools and the Project browser/editor to
+that path rather than an imported app-private copy; this direct route has not been
+verified on a physical device. This is ordinary filesystem access, not a
+provider-backed VFS: cloud document providers and protected `Android/data` or
+`Android/obb` locations are unsupported. Recent Android versions require Dcode's
+all-files access permission; Android 8–10 use legacy storage permission. The app
+code is intended to block work when the selected path or permissions are
+unavailable instead of silently falling back. ZIP import/export code is present
+with imports capped at 256 MiB unpacked. Direct path resolution, permission
+restoration, ZIP behavior, and Termux/process/LSP/MCP integration remain
+unverified on a physical device. Settings expose `openai`, `anthropic`, and
+`google` protocol choices with an HTTPS API endpoint; an optional vision model
+can process image attachments.
 
 A separate icon-only phone button beside the note-and-pencil action in the
 upper-right of the Chat header starts a voice call independently from Send. It
@@ -77,14 +74,18 @@ permission; recognition uses Android's
 on-device service when supported (API 31+), and speech output uses installed
 non-network voices. There is no cloud-voice fallback; when local speech is
 unavailable, replies remain text while model requests still use the configured
-endpoint. Chat renders Markdown and copyable code, opens HTTP(S) links only when
+endpoint. The Call page shows elapsed/on-device status, color-coded live state,
+an adaptive orb and a microphone-level meter; Mute and End call are its only
+active controls. Primary actions keep 48dp targets and wrap labels, but these UI
+changes are compile-validated only, not tested on a physical device. Chat renders
+Markdown and copyable code, opens HTTP(S) links only when
 tapped, and previews PNG, JPEG, GIF, and WebP attachments up to 4 MiB. The app does not bundle
 Git, language servers, compilers, test runners, MCP servers, or a general Linux
 environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.14 APK retains the beta.13 debug signer and raises the version code to 17, so beta.13 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.14, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
+The beta.15 APK retains the beta.14 debug signer and raises the version code to 18, so beta.14 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.15, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android
@@ -132,8 +133,8 @@ non-destructive package-manager repair path is `pkg upgrade`, which updates all
 installed Termux packages; check `pkg list-upgradable` first. This preflight
 is covered by mocked tests, not broad device testing. One user reported a
 successful Termux source build and install from commit `0828268`; the device
-and other configurations have not been independently verified. To reduce peak memory use,
-the installer limits Termux builds to two Cargo jobs by default; set
+and other configurations have not been independently verified. To reduce peak
+memory use, the installer limits Termux builds to one Cargo job by default; set
 `DCODE_BUILD_JOBS` to an integer from 1 to 64 to override it. This limit does not
 change Linux or macOS builds. CI uses mocked installer tests, so a successful
 test alone is not evidence of a successful build on a physical Android device.
