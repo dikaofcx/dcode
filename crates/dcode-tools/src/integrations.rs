@@ -755,6 +755,10 @@ impl Integrations {
         let result = conn
             .request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await?;
+        Self::mcp_result_text(&result)
+    }
+
+    fn mcp_result_text(result: &Value) -> Result<String> {
         let text = result
             .get("content")
             .and_then(Value::as_array)
@@ -765,7 +769,15 @@ impl Integrations {
                     .collect::<Vec<_>>()
                     .join("\n")
             })
-            .unwrap_or_else(|| result.to_string());
+            .unwrap_or_default();
+        let text = if text.is_empty() {
+            result.to_string()
+        } else {
+            text
+        };
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(anyhow!("MCP tool reported an error: {text}"));
+        }
         Ok(cap(&text, 20_000))
     }
 
@@ -1483,6 +1495,24 @@ mod tests {
             "required": ["query"]
         })))
         .is_ok());
+    }
+
+    #[test]
+    fn mcp_tool_error_flag_is_not_reported_as_success() {
+        let failed = Integrations::mcp_result_text(&json!({
+            "isError": true,
+            "content": [{"type": "text", "text": "permission denied"}]
+        }))
+        .unwrap_err();
+        assert!(failed.to_string().contains("MCP tool reported an error"));
+        assert!(failed.to_string().contains("permission denied"));
+
+        let succeeded = Integrations::mcp_result_text(&json!({
+            "isError": false,
+            "content": [{"type": "text", "text": "completed"}]
+        }))
+        .unwrap();
+        assert_eq!(succeeded, "completed");
     }
 
     #[test]

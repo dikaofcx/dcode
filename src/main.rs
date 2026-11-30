@@ -1803,6 +1803,7 @@ async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Re
     let base = config.clone();
     let workspace = config.workspace.clone();
     let model = config.model.clone();
+    let theme = settings.theme.clone();
     let sessions = Agent::list_sessions(&workspace)?;
     let (tx, rx) = mpsc::unbounded_channel();
     let (approval_tx, approval_rx) = mpsc::unbounded_channel();
@@ -1853,6 +1854,7 @@ async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Re
         model,
         sessions,
         workspace.to_string_lossy().to_string(),
+        theme,
     )
     .await
 }

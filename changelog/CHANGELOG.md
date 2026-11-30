@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+- Fixed Android prompts that contained user-authored `@attachments/...` text being stripped as though it were an internal image marker.
+- Fixed stale Android replies appearing in a newly started chat; reset now invalidates old callbacks and restores composer availability.
+- Fixed plan-mode transport failures not reaching the UI and MCP tool responses marked `isError` being treated as successful.
+- Fixed TUI Markdown links hiding their destination, project indexing dropping terms beyond 2,000 unique terms per file, and startup ignoring the configured theme.
+- Fixed rewind path aliases that could create duplicate checkpoint entries and symlinked-parent paths that could be marked restorable; atomic writes now preserve existing Unix permission modes.
+- Added regression coverage for each corrected path.
+- Prepared Android `0.4.0-beta.17` (version code 20; 49,494,533 bytes) and CLI/Termux `0.3.2`. The universal debug APK matches beta.16's signing certificate; SHA-256: `85142fbb727f3c638b80dfc29926ef9490279debd530e7832a3718a64625b868`.
+- Passed Rust formatting, strict Clippy, workspace tests/release build, installer and site checks, the 11/11 example harness, host-side Java regressions, and four-ABI APK assembly. Gradle's Android unit-test task had no test source (`NO-SOURCE`); no physical-device or emulator runtime testing was performed. Formal release notes remain under Unreleased pending owner approval.
+
 ## 0.4.0-beta.16
 - Added a bounded incremental Rust Project index that honors root and nested `.gitignore` rules, prunes ignored subtrees, refreshes changed files using robust change tokens, searches filenames and contents, and performs Unicode-aware case-insensitive matching.
 - Added a native Project search dialog with debounced queries, stale-result suppression, a dedicated worker, bounded result previews, and direct opening of hits in the existing Project editor. Activity teardown cancels pending work.

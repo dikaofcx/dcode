@@ -218,6 +218,7 @@ fn inline(text: &str) -> Vec<Span<'static>> {
                         text[label_start..label_end].to_string(),
                         Style::new().fg(Color::LightBlue).underlined(),
                     ));
+                    spans.push(Span::raw(format!(" <{}>", &text[url_start..end])));
                     i = end + 1;
                     continue;
                 }
@@ -320,6 +321,9 @@ mod tests {
     #[test]
     fn markdown_links_keep_balanced_parentheses_in_the_destination() {
         let rendered = render("[guide](https://example.com/a_(b))");
-        assert_eq!(text(&rendered[0].spans), "guide");
+        assert_eq!(
+            text(&rendered[0].spans),
+            "guide <https://example.com/a_(b)>"
+        );
     }
 }

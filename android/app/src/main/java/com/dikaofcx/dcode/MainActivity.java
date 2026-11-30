@@ -181,6 +181,7 @@ public final class MainActivity extends Activity {
     private File workspace;
     private ProjectFileBrowserView projectBrowserView;
     private long sessionId;
+    private final ConversationGeneration conversationGeneration = new ConversationGeneration();
     private boolean selectingSavedSessions;
     private final java.util.LinkedHashSet<String> selectedSavedSessions = new java.util.LinkedHashSet<>();
     private ArrayList<String> pendingSessionExportIds = new ArrayList<>();
@@ -1890,7 +1891,7 @@ public final class MainActivity extends Activity {
             else if (projectOperation) toast("Wait for the current file operation to finish.");
             return;
         }
-        String prompt = AttachmentPrompt.forDisplay(promptInput.getText().toString().trim());
+        String prompt = AttachmentPrompt.forUserInput(promptInput.getText().toString());
         ArrayList<File> attachedImages = new ArrayList<>(pendingImageAttachments);
         if (prompt.isEmpty() && attachedImages.isEmpty()) {
             speakNextResponse = false;
@@ -1923,6 +1924,7 @@ public final class MainActivity extends Activity {
         setComposerProcessing(true);
         long activeSession = sessionId;
         long submittedVoiceCall = voiceCallGeneration;
+        long submittedConversation = conversationGeneration.current();
         worker.execute(() -> {
             String response;
             try {
@@ -1935,7 +1937,7 @@ public final class MainActivity extends Activity {
             }
             String finalResponse = response;
             runOnUiThread(() -> {
-                if (isFinishing()) {
+                if (isFinishing() || !conversationGeneration.isCurrent(submittedConversation)) {
                     return;
                 }
                 removeThinkingIndicator();
@@ -2939,7 +2941,12 @@ public final class MainActivity extends Activity {
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
 
     private void resetConversation() {
+        conversationGeneration.invalidate();
+        busy = false;
+        speakNextResponse = false;
         removeThinkingIndicator();
+        if (promptInput != null) promptInput.setEnabled(true);
+        if (sendButton != null) setComposerProcessing(false);
         messages.removeAllViews();
         messages.setGravity(Gravity.BOTTOM);
         messages.addView(emptyState, new LinearLayout.LayoutParams(-1, -2));

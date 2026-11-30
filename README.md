@@ -122,8 +122,8 @@ or cleaning it. An occupied non-checkout path is preserved unchanged and
 rejected; choose an unused `DCODE_SOURCE_DIR` or inspect and move the existing
 files yourself. The installer never deletes or overwrites them.
 In Termux, `DCODE_VERSION` can select a source tag for a new checkout; on desktop
-it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.1"` and
-POSIX uses `DCODE_VERSION=v0.3.1` before running the script.
+it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.2"` and
+POSIX uses `DCODE_VERSION=v0.3.2` before running the script.
 
 ### From source
 
@@ -167,12 +167,12 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The universal debug APK `0.4.0-beta.16` (version code 19) is available at
-[`dcode-0.4.0-beta.16-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.16-universal-debug.apk)
+The universal debug APK `0.4.0-beta.17` (version code 20) is available at
+[`dcode-0.4.0-beta.17-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.17-universal-debug.apk)
 for review only; it is not production-signed or a GitHub Release asset. It compiles
 against Android API 37.0, targets API 36, requires API 26 or newer, and packages
-`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.16 retains beta.15's debug
-signer, so beta.15 can update in place. The older `0.3.0` beta has a different
+`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.17 retains beta.16's debug
+signer, so beta.16 can update in place. The older `0.3.0` beta has a different
 signer; export its project ZIP and uninstall it before installing this APK.
 
 Call is an icon-only handset beside the note-and-pencil control at the upper-right
@@ -194,7 +194,7 @@ Project search uses a bounded incremental Rust index to search filenames and tex
 honor root and nested `.gitignore` rules, prune ignored folders, detect same-size
 file changes, and match Unicode text without ASCII-only case limits. The native
 dialog debounces queries, discards stale results, and opens hits in the existing
-Project editor. CLI and Termux remain at version `0.3.1`.
+Project editor. CLI and Termux remain at version `0.3.2`.
 
 The Android implementation resolves supported SAF selections to local
 shared-storage paths and is designed to route Rust file tools and the in-app
@@ -202,7 +202,7 @@ Project browser/editor there directly. This is not a provider-backed VFS: cloud
 document providers and protected Android data folders are unsupported, and
 recent Android versions require Dcode's all-files access permission. Direct
 Project path handling and Termux integration remain unverified on a physical
-device. Beta.16 is a debug review APK, not production signed. See
+device. Beta.17 is a debug review APK, not production signed. See
 [`android/README.md`](android/README.md) for its checksum, build steps, signer
 migration, and limitations.
 
