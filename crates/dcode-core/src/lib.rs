@@ -164,7 +164,9 @@ pub fn try_acquire_file_lock(path: &Path) -> std::io::Result<Option<FileLock>> {
     try_acquire_file_lock_with(path, std::fs::File::try_lock, cfg!(target_os = "android"))
 }
 
-fn try_acquire_file_lock_with(
+/// Lower-level lock acquisition used by workspace crates and deterministic regression tests.
+#[doc(hidden)]
+pub fn try_acquire_file_lock_with(
     path: &Path,
     try_os_lock: impl FnOnce(&std::fs::File) -> Result<(), std::fs::TryLockError>,
     portable_fallback: bool,

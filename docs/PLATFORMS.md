@@ -5,9 +5,9 @@ compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.22` (version code 25). It is not a tagged GitHub Release. The latest
-CLI release remains `v0.3.4`; beta.22 is a debug-signed review APK, not a
-production-signed Android release.
+`0.4.0-beta.23` (version code 26). It is not a tagged GitHub Release. The latest
+CLI release remains `v0.3.4`; beta.23 is a debug-signed review APK published on
+the beta branch and updater feed, not a production-signed Android release.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
@@ -16,7 +16,7 @@ production-signed Android release.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archives and checksums published; automatic updater path is not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.4` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.4` archive and checksum published; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.22 (version code 25) is the current debug-signed review APK; not production-signed or a GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.23 (version code 26) is the current debug-signed review APK; beta updater feed is published; not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.5`; real-device compilation and runtime remain unverified |
 | Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app `0.1.0`; Arch `PKGBUILD` and vendored source archive are provided under `packaging/arch`; `makepkg`/`pacman` are unavailable here |
 
@@ -56,7 +56,7 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.22-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.22-universal-debug.apk), version code 25. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.22-universal-debug.apk.sha256) are stored on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. `apksigner` verifies the APK v2 signature, and the signer fingerprint matches beta.21; no physical Android device was available to test an in-place update. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.23-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk), version code 26. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk.sha256) are stored on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Its APK v2 signature was verified, and the signer fingerprint matches beta.22; no physical Android device was available to test an in-place update. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
 Project search uses a bounded incremental Rust index for filename and text matches. It respects root and nested `.gitignore` rules, prunes ignored trees, detects file changes, and matches Unicode text case-insensitively. The native dialog debounces queries, discards stale results, and opens hits in the Project editor. Host-side tests and APK compilation passed; no Android device or emulator runtime test was performed.
 
@@ -93,7 +93,7 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-Beta.22 retains beta.21's debug signer and raises the version code to 25. An update from beta.21 is expected to be eligible, but no in-place installation was tested on a device. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.22, or its private app data may be lost. This remains a debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
+Beta.23 retains beta.22's debug signer and raises the version code to 26. An update from beta.22 is expected to be eligible, but no in-place installation was tested on a device. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.23, or its private app data may be lost. This remains a debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android

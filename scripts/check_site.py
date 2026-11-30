@@ -420,7 +420,8 @@ def check(site_root: Path = DOCS) -> int:
         errors.append("website HTML and metadata must not publish the personal author photo")
     page_hrefs = {element["attrs"].get("href", "") for element in by_tag.get("a", [])}
     required_download_assets = (
-        "dcode-0.4.0-beta.22-universal-debug.apk",
+        "dcode-0.4.0-beta.23-universal-debug.apk",
+        "dcode-0.4.0-beta.23-universal-debug.apk.sha256",
         "dcode-0.3.4-x86_64-unknown-linux-gnu.tar.gz",
         "dcode-0.3.4-aarch64-unknown-linux-gnu.tar.gz",
         "dcode-0.3.4-x86_64-pc-windows-msvc.tar.gz",

@@ -25,8 +25,9 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.22` (version code 25); it is not a public desktop release or a
-production-signed APK until separately approved and published.
+`0.4.0-beta.23` (version code 26). The Android review APK and in-app updater
+feed are published on the `beta` branch; it is not production-signed or a
+GitHub Release. Desktop downloads remain at the separately approved `v0.3.4`.
 
 ---
 
@@ -195,15 +196,19 @@ Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
 
 ### Android app (universal beta preview)
 
-The universal debug review APK `0.4.0-beta.22` (version code 25) is the
-current local candidate. It compiles against Android API 37.0, targets API 36,
-requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and
-`x86`. It is 50,524,601 bytes with SHA-256
-`fe9c22780a4590e6e77a76eec19af51c1dd25620ce917df4882c4b72a1f83d97`. The APK
-is debug-signed; `apksigner` verifies its APK v2 signature and its certificate
-fingerprint matches beta.21. No physical-device or in-place update test was
-available. It is not production-signed or a GitHub Release asset. Previous APKs
-remain preserved.
+The universal debug review APK `0.4.0-beta.23` (version code 26) is published on
+the `beta` branch at
+[`dcode-0.4.0-beta.23-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk).
+The [in-app updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json)
+and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk.sha256)
+now point to beta.23. It compiles against Android API 37 (Android 17), targets
+API 36, requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`,
+`x86_64`, and `x86`. It is 50,546,641 bytes with SHA-256
+`c26960232212cdb68dce4b4e86ef8f896ea66296b79eb448649147a6eb265449`. The APK
+is debug-signed; its APK v2 signature was verified and signer fingerprint
+matches beta.22. Beta.22 was version code 25, so an in-place update is expected
+to be eligible, but installation has not been tested on a device. Beta.23 is
+not production-signed or a GitHub Release asset. Previous APKs remain preserved.
 
 Beta.21 introduced ten independently reproduced, regression-tested fixes
 retained in this candidate: release checksums use the correct basename;
@@ -217,11 +222,16 @@ export of non-secret provider metadata through `.dcode/provider.json`; API keys
 remain in Android Keystore or private CLI/GUI configuration and are not shared.
 See the [changelog](changelog/CHANGELOG.md) for the candidate record.
 
-Host-side Rust tests and four-ABI APK assembly passed. No Android device or
-emulator runtime test was available, so direct selected-Project access,
-Termux/process/LSP/MCP runtime integration, and the reported Android error 38
-remain unverified on a device. The owner’s Linux PC was not tested. Call and
-Android UI details and limitations are documented in
+The reported error 38 was traced to agent session and project-index locks using
+OS file-lock calls directly, bypassing Dcode's existing Android fallback. Both
+now use the shared `dcode-core` lock helper; selected Project files remain the
+working destination. When the OS lock is unsupported, the fallback only
+coordinates within the app process, not across separate processes. A regression
+test injects errno 38 and verifies the lock lifecycle. Full host Rust tests,
+strict Clippy, 32 Android bridge tests, and four-ABI APK assembly passed. No
+Android device or emulator runtime test was available, so the error's resolution
+on the Infinix HOT 60i and direct selected-Project behavior are still unverified.
+The owner’s Linux PC was not tested. Call and Android UI details and limitations are documented in
 [`android/README.md`](android/README.md).
 
 CLI and Termux source are now `0.3.5`; desktop release archives currently

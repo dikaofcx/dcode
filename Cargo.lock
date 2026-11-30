@@ -532,6 +532,7 @@ name = "dcode-index"
 version = "0.3.5"
 dependencies = [
  "anyhow",
+ "dcode-core",
  "ignore",
  "serde",
  "serde_json",
