@@ -192,7 +192,7 @@ fn open_at(parent: &File, component: &std::ffi::OsStr, flags: libc::c_int) -> io
             parent.as_raw_fd(),
             component.as_ptr(),
             flags,
-            0 as libc::mode_t,
+            0 as libc::c_uint,
         )
     };
     if descriptor < 0 {
