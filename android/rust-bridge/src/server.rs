@@ -555,21 +555,15 @@ fn checked_session_file(directory: &FsPath, id: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn lock_saved_sessions(directory: &FsPath, ids: &[&str]) -> Result<Vec<fs::File>> {
+fn lock_saved_sessions(directory: &FsPath, ids: &[&str]) -> Result<Vec<dcode_core::FileLock>> {
     let mut sorted = ids.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
     let mut locks = Vec::with_capacity(sorted.len());
     for id in sorted {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join(format!("{id}.lock")))?;
-        file.try_lock()
-            .map_err(|_| anyhow!("session {id} is currently in use"))?;
-        locks.push(file);
+        let lock = dcode_core::try_acquire_file_lock(&directory.join(format!("{id}.lock")))?
+            .ok_or_else(|| anyhow!("session {id} is currently in use"))?;
+        locks.push(lock);
     }
     Ok(locks)
 }
