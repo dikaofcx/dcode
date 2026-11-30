@@ -90,6 +90,17 @@ public class ProjectFileBrowserView extends LinearLayout {
         }
     }
 
+    public void openRelativeFile(String relativePath) throws IOException {
+        if (relativePath == null || relativePath.trim().isEmpty()) {
+            throw new IOException("Search result path is empty.");
+        }
+        File file = safe(new File(root, relativePath));
+        if (!file.isFile()) throw new IOException("Search result is no longer a regular file.");
+        current = file.getParentFile() == null ? root : file.getParentFile();
+        refresh();
+        inspect(file);
+    }
+
     private void addEntry(File file) {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(HORIZONTAL);

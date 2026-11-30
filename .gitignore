@@ -15,5 +15,6 @@
 /android/local.properties
 /android/build/
 /android/app/build/
+/android/rust-bridge/target/
 __pycache__/
 *.pyc

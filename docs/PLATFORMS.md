@@ -11,7 +11,7 @@ all runtime integrations work on that operating system.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | Check release assets for matching targets; updater target selection is implemented but not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | Check release assets for a matching target; updater target selection is implemented, but replacing the running executable is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | Check release assets for a matching target; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.15` (version code 18); debug-signed review build, not production-signed or a GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.16` (version code 19); debug-signed review build, not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one older user-reported install at commit `0828268`; current installer behavior is covered only by mocks | No Android CLI release binary; latest reported two-job source build ended in rustc `SIGKILL`; one-job retry and runtime remain unverified |
 
 The `v0.2.18` release has only a Linux x86_64 archive. The source release
@@ -50,7 +50,9 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.15-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk), version code 18. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk.sha256) are published on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.15 retains beta.14's debug signing certificate and can update beta.14 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.16-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.16-universal-debug.apk), version code 19. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.16-universal-debug.apk.sha256) are published on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.16 retains beta.15's debug signing certificate and can update beta.15 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+
+Project search uses a bounded incremental Rust index for filename and text matches. It respects root and nested `.gitignore` rules, prunes ignored trees, detects file changes, and matches Unicode text case-insensitively. The native dialog debounces queries, discards stale results, and opens hits in the Project editor. Host-side tests and APK compilation passed; no Android device or emulator runtime test was performed.
 
 The Android implementation resolves supported SAF URIs to local shared-storage
 paths and is designed to route Rust file tools and the Project browser/editor to
@@ -85,7 +87,7 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.15 APK retains the beta.14 debug signer and raises the version code to 18, so beta.14 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.15, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
+The beta.16 APK retains the beta.15 debug signer and raises the version code to 19, so beta.15 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.16, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android

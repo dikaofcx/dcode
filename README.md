@@ -167,12 +167,12 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The universal debug APK `0.4.0-beta.15` (version code 18) is available at
-[`dcode-0.4.0-beta.15-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.15-universal-debug.apk)
+The universal debug APK `0.4.0-beta.16` (version code 19) is available at
+[`dcode-0.4.0-beta.16-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.16-universal-debug.apk)
 for review only; it is not production-signed or a GitHub Release asset. It compiles
 against Android API 37.0, targets API 36, requires API 26 or newer, and packages
-`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.15 retains beta.14's debug
-signer, so beta.14 can update in place. The older `0.3.0` beta has a different
+`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.16 retains beta.15's debug
+signer, so beta.15 can update in place. The older `0.3.0` beta has a different
 signer; export its project ZIP and uninstall it before installing this APK.
 
 Call is an icon-only handset beside the note-and-pencil control at the upper-right
@@ -190,13 +190,19 @@ processes with separate sessions, workspaces and updaters. Speech recognition an
 speech output stay on-device only when supported; model requests still use the
 configured endpoint.
 
+Project search uses a bounded incremental Rust index to search filenames and text,
+honor root and nested `.gitignore` rules, prune ignored folders, detect same-size
+file changes, and match Unicode text without ASCII-only case limits. The native
+dialog debounces queries, discards stale results, and opens hits in the existing
+Project editor. CLI and Termux remain at version `0.3.1`.
+
 The Android implementation resolves supported SAF selections to local
 shared-storage paths and is designed to route Rust file tools and the in-app
 Project browser/editor there directly. This is not a provider-backed VFS: cloud
 document providers and protected Android data folders are unsupported, and
 recent Android versions require Dcode's all-files access permission. Direct
 Project path handling and Termux integration remain unverified on a physical
-device. Beta.15 is a debug review APK, not production signed. See
+device. Beta.16 is a debug review APK, not production signed. See
 [`android/README.md`](android/README.md) for its checksum, build steps, signer
 migration, and limitations.
 
@@ -490,8 +496,12 @@ dcode index          # build or refresh .dcode/index.json
 dcode index --json   # files, updated, reused, removed, terms
 ```
 
-`semantic_search` and `/search` use the index and only re-read files whose size
-or mtime changed. The index is workspace-local and git-ignored.
+`semantic_search` and `/search` use the shared Rust index, honor root and nested
+`.gitignore` rules, and prune ignored directories before walking their files.
+The index reuses entries when size, modified time, and a platform change token
+match (Unix inode/change-time metadata; a content fingerprint on other targets).
+`dcode index --json` reports the number of files scanned after ignore rules.
+The index is workspace-local and git-ignored.
 
 Symbol search uses the configured LSP server:
 
