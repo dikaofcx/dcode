@@ -104,6 +104,14 @@ fn palette(name: &str) -> Palette {
     }
 }
 
+fn normalize_theme_name(name: &str) -> &'static str {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "mint" => "mint",
+        "rose" => "rose",
+        _ => "dark",
+    }
+}
+
 /// Routes approval requests to the UI and waits for the y/n answer.
 pub struct TuiApprover {
     events: UnboundedSender<AgentEvent>,
@@ -177,6 +185,7 @@ fn activity_frame(index: usize) -> &'static str {
     ACTIVITY_FRAMES[index % ACTIVITY_FRAMES.len()]
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     mut events: UnboundedReceiver<AgentEvent>,
     commands: UnboundedSender<String>,
@@ -185,6 +194,7 @@ pub async fn run(
     model: String,
     sessions: Vec<String>,
     workspace: String,
+    theme: String,
 ) -> Result<()> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
@@ -212,6 +222,7 @@ pub async fn run(
         model,
         sessions,
         workspace,
+        theme,
     )
     .await;
 
@@ -235,6 +246,7 @@ async fn ui_loop(
     model: String,
     sessions: Vec<String>,
     workspace: String,
+    theme: String,
 ) -> Result<()> {
     let mut welcome = mascot::lines();
     welcome.push(styled(
@@ -261,7 +273,7 @@ async fn ui_loop(
         model,
         sessions,
         workspace,
-        theme_name: "dark".into(),
+        theme_name: normalize_theme_name(&theme).into(),
         show_sidebar: false,
         welcome: true,
         active_tool: None,
@@ -1144,8 +1156,8 @@ fn context_pct(usage: &Usage) -> u16 {
 mod tests {
     use super::{
         activity_frame, context_pct, handle_agent_event, handle_key, handle_paste,
-        matching_commands, next_char_boundary, previous_char_boundary, scroll_offset,
-        short_session, view, App, MAX_PASTE_BYTES,
+        matching_commands, next_char_boundary, normalize_theme_name, previous_char_boundary,
+        scroll_offset, short_session, view, App, MAX_PASTE_BYTES,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dcode_core::{AgentEvent, Usage};
@@ -1194,6 +1206,13 @@ mod tests {
     fn activity_indicator_has_multiple_frames_for_live_state() {
         assert_ne!(activity_frame(0), activity_frame(1));
         assert_eq!(activity_frame(0), activity_frame(4));
+    }
+
+    #[test]
+    fn configured_theme_is_normalized_and_unknown_values_fall_back_to_dark() {
+        assert_eq!(normalize_theme_name("mint"), "mint");
+        assert_eq!(normalize_theme_name(" ROSE "), "rose");
+        assert_eq!(normalize_theme_name("unknown"), "dark");
     }
 
     #[test]

@@ -10,6 +10,15 @@ public final class AttachmentPromptTest {
                 "only a safe internal image marker should be added to the engine prompt");
         check(AttachmentPrompt.forDisplay(enginePrompt).equals("Please describe this"),
                 "image marker paths must be removed from user-facing text");
+        String literalPath = "What does @attachments/readme.png mean?";
+        check(AttachmentPrompt.forUserInput("  " + literalPath + "  ").equals(literalPath),
+                "user-authored attachment-like paths must be preserved");
+        ConversationGeneration generation = new ConversationGeneration();
+        long oldConversation = generation.current();
+        check(generation.isCurrent(oldConversation), "a new conversation token should be current");
+        long newConversation = generation.invalidate();
+        check(!generation.isCurrent(oldConversation), "resetting must invalidate pending reply tokens");
+        check(generation.isCurrent(newConversation), "the reset conversation token should be current");
         check(AttachmentPrompt.withImageMarkers("", Arrays.asList("image.webp"))
                         .equals("@attachments/image.webp"),
                 "image-only prompts should still include the internal marker");

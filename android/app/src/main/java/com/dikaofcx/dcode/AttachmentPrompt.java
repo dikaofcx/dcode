@@ -18,6 +18,10 @@ final class AttachmentPrompt {
         return prompt.toString();
     }
 
+    static String forUserInput(String text) {
+        return text == null ? "" : text.trim();
+    }
+
     static String forDisplay(String text) {
         if (text == null || text.isEmpty()) return "";
         return text.replaceAll("(?<!\\S)@attachments/[A-Za-z0-9._-]+", " ").trim();

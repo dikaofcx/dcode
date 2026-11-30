@@ -2198,9 +2198,23 @@ impl ToolRegistry {
     /// Write via temp file + rename: a crash mid-write cannot truncate the target.
     async fn atomic_write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         self.ensure_parent(path).await?;
+        let existing_permissions = match tokio::fs::metadata(path).await {
+            Ok(metadata) => Some(metadata.permissions()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
         let temp = path.with_extension(format!("dcode-tmp-{}", std::process::id()));
         tokio::fs::write(&temp, bytes).await?;
-        tokio::fs::rename(&temp, path).await?;
+        if let Some(permissions) = existing_permissions {
+            if let Err(error) = tokio::fs::set_permissions(&temp, permissions).await {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(error.into());
+            }
+        }
+        if let Err(error) = tokio::fs::rename(&temp, path).await {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -2889,6 +2903,38 @@ mod tests {
         ] {
             assert!(!registry.is_parallel_safe(name), "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_file_preserves_existing_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_write_permissions_{stamp}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let path = workspace.join("restricted.txt");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+
+        registry
+            .execute(
+                "write_file",
+                &json!({"path": "restricted.txt", "content": "replacement"}),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "replacement");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 
     #[test]

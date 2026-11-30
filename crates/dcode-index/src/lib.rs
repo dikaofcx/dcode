@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 const VERSION: u32 = 2;
-const MAX_TERMS: usize = 2_000;
 const MAX_FILE: u64 = 512_000;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -160,12 +159,6 @@ fn terms(text: &str) -> BTreeMap<String, u32> {
         if token.len() > 1 {
             *counts.entry(token.to_lowercase()).or_default() += 1;
         }
-    }
-    if counts.len() > MAX_TERMS {
-        let mut ranked: Vec<(String, u32)> = counts.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        ranked.truncate(MAX_TERMS);
-        return ranked.into_iter().collect();
     }
     counts
 }
@@ -492,6 +485,23 @@ mod tests {
         let index = WorkspaceIndex::load_or_build(&root).unwrap();
         let hits = index.search("lib", 10);
         assert!(hits.iter().any(|hit| hit.path == "src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn indexes_terms_beyond_the_old_per_file_cap() {
+        let root = workspace("high_vocabulary");
+        let contents = (0..=2_000)
+            .map(|number| format!("word{number:04}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        std::fs::write(root.join("src/vocabulary.txt"), contents).unwrap();
+
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+        assert!(index
+            .search("word2000", 10)
+            .iter()
+            .any(|hit| hit.path == "src/vocabulary.txt"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

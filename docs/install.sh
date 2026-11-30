@@ -4,7 +4,7 @@
 #   curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
 #
 # Env:
-#   DCODE_VERSION=v0.3.1   pin a desktop release or Termux source tag
+#   DCODE_VERSION=v0.3.2   pin a desktop release or Termux source tag
 #   DCODE_DIR=~/.local/bin  desktop install destination
 #   DCODE_REPO=owner/name   override repo (default dikaofcx/dcode)
 #   DCODE_SOURCE_DIR=path   Termux source checkout (default ~/.local/share/dcode)

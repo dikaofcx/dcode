@@ -167,9 +167,14 @@ impl Turn {
             return Ok(());
         }
         let rel = relative(reference)?;
-        if self.manifest.files.iter().any(|e| e.path == reference) {
+        if self.manifest.files.iter().any(|entry| {
+            relative(&entry.path)
+                .map(|stored| stored == rel)
+                .unwrap_or(false)
+        }) {
             return Ok(());
         }
+        let normalized_reference = rel.to_string_lossy().into_owned();
         let oversize = self.manifest.files.len() >= MAX_FILES
             || self.bytes >= MAX_TOTAL
             || existed && before.is_none()
@@ -177,9 +182,7 @@ impl Turn {
                 .map(|b| b.len() as u64 > MAX_BYTES || self.bytes + b.len() as u64 > MAX_TOTAL)
                 .unwrap_or(false);
         let full = self.workspace.join(&rel);
-        let symlink = fs::symlink_metadata(&full)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
+        let symlink = has_symlink_component(&self.workspace, &rel);
         #[cfg(unix)]
         let mode = fs::metadata(&full)
             .ok()
@@ -187,7 +190,7 @@ impl Turn {
         #[cfg(not(unix))]
         let mode = None;
         let mut entry = Entry {
-            path: reference.to_string(),
+            path: normalized_reference,
             existed,
             blob: None,
             mode,
@@ -244,18 +247,40 @@ fn ignored(reference: &str) -> bool {
 
 fn relative(reference: &str) -> Result<PathBuf> {
     let path = Path::new(reference);
-    if path.as_os_str().is_empty()
-        || path.is_absolute()
-        || path.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    if path.as_os_str().is_empty() || path.is_absolute() {
         bail!("unsafe rewind path: {reference}");
     }
-    Ok(path.to_path_buf())
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(name) => normalized.push(name),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!("unsafe rewind path: {reference}");
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        bail!("unsafe rewind path: {reference}");
+    }
+    Ok(normalized)
+}
+
+fn has_symlink_component(workspace: &Path, relative: &Path) -> bool {
+    let mut path = workspace.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return true;
+        };
+        path.push(name);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 fn checked(workspace: &Path, reference: &str) -> Result<PathBuf> {
@@ -599,6 +624,51 @@ mod tests {
         let list = list(&dir).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].files, 1);
+    }
+
+    #[test]
+    fn equivalent_relative_paths_share_one_restorable_entry() {
+        let dir = scratch();
+        let path = dir.join("a.txt");
+        fs::write(&path, b"before").unwrap();
+        let mut turn = Turn::new(&dir, "same file twice");
+        turn.record("./a.txt", Some(b"before"), true).unwrap();
+        turn.record("a.txt", Some(b"before"), true).unwrap();
+        assert_eq!(turn.manifest.files.len(), 1);
+        assert_eq!(turn.manifest.files[0].path, "a.txt");
+        let id = turn.id().to_string();
+        drop(turn);
+
+        fs::write(&path, b"after").unwrap();
+        restore(&dir, &id).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"before");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_parent_never_produces_a_complete_checkpoint() {
+        use std::os::unix::fs::symlink;
+
+        let dir = scratch();
+        let outside = scratch();
+        let path = outside.join("file.txt");
+        fs::write(&path, b"before").unwrap();
+        symlink(&outside, dir.join("linked")).unwrap();
+
+        let mut turn = Turn::new(&dir, "edit through linked parent");
+        turn.record("linked/file.txt", Some(b"before"), true)
+            .unwrap();
+        assert!(!turn.complete());
+        let id = turn.id().to_string();
+        drop(turn);
+
+        fs::write(&path, b"after").unwrap();
+        let error = restore(&dir, &id).unwrap_err();
+        assert!(error.to_string().contains("incomplete"));
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        fs::remove_dir_all(dir).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]

@@ -780,7 +780,10 @@ impl Agent {
             let result = tokio::select! {
                 response = self.transport.chat(&plan_messages, &[], &self.events) => match response {
                     Ok(r) => r,
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        let _ = self.events.send(AgentEvent::Error(e.to_string()));
+                        return Err(e);
+                    }
                 },
                 _ = cancel_rx.changed() => return self.cancelled(prompt).await,
             };
@@ -2889,6 +2892,52 @@ mod tests {
         assert!(parts.iter().any(|part| {
             part["type"] == "text" && part["text"] == "Return a short numbered plan only."
         }));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    struct FailingPlanTransport;
+
+    #[async_trait::async_trait]
+    impl Transport for FailingPlanTransport {
+        async fn chat(
+            &self,
+            _messages: &[Value],
+            _tools: &[Value],
+            _events: &UnboundedSender<AgentEvent>,
+        ) -> Result<dcode_core::StreamResult> {
+            Err(anyhow!("planned request failed"))
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_mode_transport_failure_emits_an_error_event() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode_plan_error_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        config.plan_mode = true;
+        let (events, mut receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(FailingPlanTransport),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let error = agent.run("plan this task").await.unwrap_err();
+        assert!(error.to_string().contains("planned request failed"));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(AgentEvent::Error(message)) if message.contains("planned request failed")
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
