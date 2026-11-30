@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dcode
+Comment=Native desktop client for the Dcode coding agent
+Exec=dcode-desktop
+Icon=dcode-desktop
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true

@@ -125,6 +125,7 @@ const MAX_SSE_FRAME_BYTES: usize = 1_048_576;
 struct SseDecoder {
     line: Vec<u8>,
     frame: Vec<u8>,
+    skip_lf_after_cr: bool,
 }
 
 impl SseDecoder {
@@ -134,7 +135,14 @@ impl SseDecoder {
         mut on_frame: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         for byte in bytes {
-            if *byte != b'\n' {
+            let byte = *byte;
+            if self.skip_lf_after_cr {
+                self.skip_lf_after_cr = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            if byte != b'\n' && byte != b'\r' {
                 if self
                     .frame
                     .len()
@@ -144,13 +152,10 @@ impl SseDecoder {
                 {
                     return Err(anyhow!("SSE frame exceeds {MAX_SSE_FRAME_BYTES} bytes"));
                 }
-                self.line.push(*byte);
+                self.line.push(byte);
                 continue;
             }
 
-            if self.line.last() == Some(&b'\r') {
-                self.line.pop();
-            }
             if self.line.is_empty() {
                 let frame = std::mem::take(&mut self.frame);
                 on_frame(&frame)?;
@@ -168,6 +173,7 @@ impl SseDecoder {
                 self.frame.push(b'\n');
                 self.line.clear();
             }
+            self.skip_lf_after_cr = byte == b'\r';
         }
         Ok(())
     }
@@ -1168,6 +1174,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!(complete.unwrap().text, "café");
+    }
+
+    #[test]
+    fn sse_decoder_accepts_cr_line_endings_before_eof() {
+        let mut decoder = SseDecoder::default();
+        let mut complete = None;
+        decoder
+            .push_chunk(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\r\r",
+                |frame| {
+                    complete = Some(parse_test_frame(&test_client(), frame)?);
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            complete
+                .expect("CR-only event should be dispatched without waiting for EOF")
+                .text,
+            "hello"
+        );
     }
 
     #[test]

@@ -1,0 +1,33 @@
+[package]
+name = "dcode-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Native Linux desktop GUI for Dcode"
+license = "MIT"
+
+[[bin]]
+name = "dcode-desktop"
+path = "src/main.rs"
+
+[features]
+default = []
+native-gui = [
+    "dep:anyhow",
+    "dep:async-trait",
+    "dep:dcode-core",
+    "dep:dcode-sdk",
+    "dep:gtk4",
+    "dep:serde_json",
+    "dep:tokio",
+]
+
+[dependencies]
+anyhow = { version = "1", optional = true }
+async-trait = { version = "0.1", optional = true }
+dcode-core = { path = "../dcode-core", optional = true }
+dcode-sdk = { path = "../dcode-sdk", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { version = "0.10", optional = true }

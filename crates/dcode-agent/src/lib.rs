@@ -347,6 +347,14 @@ impl Agent {
                     }
                 };
                 let path = dir.join(&session_file);
+                match std::fs::symlink_metadata(&path) {
+                    Ok(metadata) if metadata.file_type().is_file() => {}
+                    Ok(_) => return Handled("session path is not a regular file".into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Handled(format!("session not found: {arg}"));
+                    }
+                    Err(error) => return Handled(format!("cannot read session: {error}")),
+                }
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     return Handled(format!("session not found: {arg}"));
                 };
@@ -1564,8 +1572,31 @@ impl Agent {
             && self.history.len() > 4
         {
             let system = self.history[0].clone();
-            let tail: Vec<Value> = self.history[self.history.len() - 2..].to_vec();
-            let old: Vec<Value> = self.history[1..self.history.len() - 2].to_vec();
+            let mut tail_start = self.history.len() - 2;
+            if self.history[tail_start].get("role").and_then(Value::as_str) == Some("tool") {
+                let mut group_start = tail_start;
+                while group_start > 1
+                    && self.history[group_start]
+                        .get("role")
+                        .and_then(Value::as_str)
+                        == Some("tool")
+                {
+                    group_start -= 1;
+                }
+                if self.history[group_start]
+                    .get("role")
+                    .and_then(Value::as_str)
+                    == Some("assistant")
+                    && self.history[group_start]
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some()
+                {
+                    tail_start = group_start;
+                }
+            }
+            let tail: Vec<Value> = self.history[tail_start..].to_vec();
+            let old: Vec<Value> = self.history[1..tail_start].to_vec();
             let messages = vec![
                 json!({"role": "system", "content": "Compress the conversation into <=1500 chars. Preserve decisions, paths, edits and pending work. Output only the summary."}),
                 json!({"role": "user", "content": serde_json::to_string(&old).unwrap_or_default()}),
@@ -1778,6 +1809,51 @@ impl Agent {
         }
     }
 
+    fn checked_export_target(workspace: &Path, relative: &Path) -> Result<PathBuf> {
+        let workspace = workspace.canonicalize()?;
+        let components = relative
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name.to_os_string()),
+                Component::CurDir => None,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if components.is_empty() {
+            return Err(anyhow!("export refused: a file path is required"));
+        }
+
+        let mut current = workspace;
+        let mut missing_parent = false;
+        for (index, component) in components.iter().enumerate() {
+            current.push(component);
+            let is_target = index + 1 == components.len();
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(anyhow!("export refused: symlink path component"));
+                }
+                Ok(metadata) if !is_target && !metadata.is_dir() => {
+                    return Err(anyhow!(
+                        "export refused: parent component is not a directory"
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !is_target {
+                        missing_parent = true;
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if missing_parent {
+            if let Some(parent) = current.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        Ok(current)
+    }
+
     fn export(&self, arg: &str) -> String {
         let rel = if arg.is_empty() {
             ".dcode/export.md".to_string()
@@ -1804,10 +1880,10 @@ impl Agent {
                 .unwrap_or("[tool call]");
             out.push_str(&format!("## {role}\n\n{content}\n\n"));
         }
-        let target = self.config.workspace.join(path);
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+        let target = match Self::checked_export_target(&self.config.workspace, &path) {
+            Ok(target) => target,
+            Err(error) => return error.to_string(),
+        };
         match std::fs::write(&target, out) {
             Ok(()) => format!("exported {}", target.display()),
             Err(e) => format!("export failed: {e}"),
@@ -2533,6 +2609,45 @@ mod tests {
         }));
     }
 
+    #[tokio::test]
+    async fn summarizing_history_keeps_tool_call_and_results_as_one_group() {
+        let mut agent = session_test_agent(Path::new("/tmp"));
+        agent.config.summarize = true;
+        agent.transport = Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+            text: "summary retained".into(),
+            ..Default::default()
+        }]));
+        agent.history = vec![
+            json!({"role":"system","content":"system"}),
+            json!({"role":"user","content":"run two tools"}),
+            json!({"role":"assistant","content":null,"tool_calls":[
+                {"id":"tool-a","type":"function","function":{"name":"read_file","arguments":"{}"}},
+                {"id":"tool-b","type":"function","function":{"name":"read_file","arguments":"{}"}}
+            ]}),
+            json!({"role":"tool","tool_call_id":"tool-a","content":"result A"}),
+            json!({"role":"tool","tool_call_id":"tool-b","content":"result B"}),
+        ];
+        agent.config.max_chars = history_size(&agent.history).saturating_sub(1);
+
+        agent.compact().await;
+
+        let call_ids = agent
+            .history
+            .iter()
+            .filter_map(|message| message.get("tool_calls").and_then(Value::as_array))
+            .flat_map(|calls| calls.iter())
+            .filter_map(|call| call.get("id").and_then(Value::as_str))
+            .collect::<HashSet<_>>();
+        for message in agent
+            .history
+            .iter()
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+        {
+            let id = message["tool_call_id"].as_str().unwrap();
+            assert!(call_ids.contains(id), "orphan tool result remained: {id}");
+        }
+    }
+
     #[test]
     fn context_token_total_saturates_on_overflow() {
         let mut agent = session_test_agent(Path::new("/tmp"));
@@ -2545,6 +2660,29 @@ mod tests {
             }
             _ => panic!("/context should return a handled status message"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_rejects_symlinked_parent_outside_workspace() {
+        use std::os::unix::fs::symlink;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_export_symlink_{stamp}"));
+        let outside = std::env::temp_dir().join(format!("dcode_export_outside_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+        let agent = session_test_agent(&root);
+
+        let result = agent.export("link/transcript.md");
+
+        assert!(result.contains("refused"), "{result}");
+        assert!(!outside.join("transcript.md").exists());
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
@@ -3210,6 +3348,52 @@ mod tests {
         assert_eq!(user_count, 3);
         assert_eq!(saved["prompt"], "third prompt");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_rejects_symlinked_session_file() {
+        use std::os::unix::fs::symlink;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_resume_symlink_{stamp}"));
+        let outside = std::env::temp_dir().join(format!("dcode_resume_outside_{stamp}"));
+        let sessions = root.join(".dcode").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            outside.join("external.json"),
+            serde_json::to_vec(&json!({
+                "id": "external",
+                "messages": [{"role":"assistant","content":"external conversation"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        symlink(outside.join("external.json"), sessions.join("linked.json")).unwrap();
+
+        {
+            let mut agent = session_test_agent(&root);
+            let previous_id = agent.session_id().to_string();
+            let text = match agent.slash("/resume linked") {
+                SlashOutcome::Handled(text) => text,
+                _ => panic!("resume should return a user-facing result"),
+            };
+            assert!(
+                text.contains("regular file") || text.contains("symlink"),
+                "unexpected response: {text}"
+            );
+            assert_eq!(agent.session_id(), previous_id);
+            assert_eq!(agent.history.len(), 1);
+            assert!(!agent
+                .history
+                .iter()
+                .any(|message| message.to_string().contains("external conversation")));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 
     #[tokio::test]

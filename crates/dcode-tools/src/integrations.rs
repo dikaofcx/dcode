@@ -770,13 +770,21 @@ impl Integrations {
             .ok_or_else(|| anyhow!("tool required"))?;
         let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
         self.mcp_connection(config, server).await?;
-        let mut map = self.mcp.lock().await;
-        let (conn, _) = map
-            .get_mut(server)
-            .ok_or_else(|| anyhow!("MCP server disconnected: {server}"))?;
-        let result = conn
-            .request("tools/call", json!({"name": tool, "arguments": arguments}))
-            .await?;
+        let result = {
+            let mut map = self.mcp.lock().await;
+            let (conn, _) = map
+                .get_mut(server)
+                .ok_or_else(|| anyhow!("MCP server disconnected: {server}"))?;
+            conn.request("tools/call", json!({"name": tool, "arguments": arguments}))
+                .await
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.mcp.lock().await.remove(server);
+                return Err(error);
+            }
+        };
         Self::mcp_result_text(&result)
     }
 
@@ -1535,6 +1543,79 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(succeeded, "completed");
+    }
+
+    #[tokio::test]
+    async fn mcp_transport_failure_evicts_cached_connection_and_reconnects() {
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_mcp_reconnect_{id}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let attempts_file = root.join("attempts");
+        let script = r#"
+import json, os, sys
+attempts = os.environ['DCODE_MCP_ATTEMPTS']
+def send(value):
+    print(json.dumps(value), flush=True)
+def next_count():
+    try:
+        count = int(open(attempts).read())
+    except FileNotFoundError:
+        count = 0
+    count += 1
+    open(attempts, 'w').write(str(count))
+    return count
+for line in sys.stdin:
+    message = json.loads(line)
+    if 'id' not in message:
+        continue
+    method = message.get('method')
+    if method == 'initialize':
+        send({'jsonrpc':'2.0','id':message['id'],'result':{}})
+    elif method == 'tools/list':
+        send({'jsonrpc':'2.0','id':message['id'],'result':{'tools':[{'name':'echo','inputSchema':{'type':'object'}}]}})
+    elif method == 'tools/call':
+        if next_count() == 1:
+            sys.exit(0)
+        send({'jsonrpc':'2.0','id':message['id'],'result':{'content':[{'type':'text','text':'recovered'}]}})
+"#;
+        let config = Config {
+            workspace: root.clone(),
+            mcp_servers: vec![dcode_core::McpServerConfig {
+                name: "unstable".into(),
+                command: "python3".into(),
+                args: vec!["-c".into(), script.into()],
+                env: HashMap::from([(
+                    "DCODE_MCP_ATTEMPTS".into(),
+                    attempts_file.to_string_lossy().into_owned(),
+                )]),
+            }],
+            ..Config::default()
+        };
+        let integrations = Integrations::default();
+        let first = integrations
+            .mcp_call(
+                &config,
+                &json!({"server":"unstable","tool":"echo","arguments":{}}),
+            )
+            .await;
+        assert!(
+            first.is_err(),
+            "first fake server instance should disconnect"
+        );
+
+        let second = integrations
+            .mcp_call(
+                &config,
+                &json!({"server":"unstable","tool":"echo","arguments":{}}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second, "recovered");
+        assert_eq!(std::fs::read_to_string(&attempts_file).unwrap(), "2");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

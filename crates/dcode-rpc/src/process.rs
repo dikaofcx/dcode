@@ -186,6 +186,11 @@ impl ProcessSpawner for LocalProcessSpawner {
             .current_dir(cwd)
             .stdout(Stdio::piped())
             .kill_on_drop(mode == ProcessMode::Stdio);
+        #[cfg(unix)]
+        if mode == ProcessMode::Background {
+            use std::os::unix::process::CommandExt;
+            command.as_std_mut().process_group(0);
+        }
         match mode {
             ProcessMode::Stdio => {
                 command.stdin(Stdio::piped()).stderr(Stdio::null());
@@ -224,13 +229,17 @@ impl ProcessSpawner for LocalProcessSpawner {
             stdin,
             stdout,
             stderr,
-            control: Box::new(LocalProcessControl { child }),
+            control: Box::new(LocalProcessControl {
+                child,
+                kill_process_tree: mode == ProcessMode::Background,
+            }),
         })
     }
 }
 
 struct LocalProcessControl {
     child: Child,
+    kill_process_tree: bool,
 }
 
 #[async_trait]
@@ -243,6 +252,34 @@ impl ProcessControl for LocalProcessControl {
     }
 
     async fn kill(&mut self) -> Result<()> {
+        if self.kill_process_tree {
+            if let Some(pid) = self.child.id() {
+                #[cfg(unix)]
+                {
+                    // Background commands are launched as a new process group. A
+                    // negative PID targets the shell and every descendant that
+                    // remains in that group.
+                    let result = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+                    if result == 0 {
+                        return Ok(());
+                    }
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::ESRCH) {
+                        return Err(error.into());
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let status = std::process::Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/T", "/F"])
+                        .status()?;
+                    if status.success() {
+                        return Ok(());
+                    }
+                    return Err(anyhow!("taskkill failed to stop process tree {pid}"));
+                }
+            }
+        }
         self.child.kill().await?;
         Ok(())
     }

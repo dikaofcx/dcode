@@ -8,6 +8,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import json
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -114,6 +116,39 @@ def check_css_delimiters(css: str) -> list[str]:
     for char, position in stack:
         errors.append(f"unclosed CSS delimiter {char!r} at character {position}")
     return errors
+
+
+def image_dimensions(path: Path) -> tuple[int, int] | None:
+    data = path.read_bytes()
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24 and data[12:16] == b"IHDR":
+        return struct.unpack(">II", data[16:24])
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    position = 2
+    while position + 4 <= len(data):
+        if data[position] != 0xFF:
+            position += 1
+            continue
+        while position < len(data) and data[position] == 0xFF:
+            position += 1
+        if position >= len(data):
+            break
+        marker = data[position]
+        position += 1
+        if marker in {0xD8, 0xD9, 0x01, *range(0xD0, 0xD8)}:
+            continue
+        if position + 2 > len(data):
+            break
+        length = int.from_bytes(data[position:position + 2], "big")
+        if length < 2 or position + length > len(data):
+            break
+        if marker in sof_markers and length >= 7:
+            height = int.from_bytes(data[position + 3:position + 5], "big")
+            width = int.from_bytes(data[position + 5:position + 7], "big")
+            return width, height
+        position += length
+    return None
 
 
 def resolve_local_url(raw: str, source: Path, label: str, errors: list[str], site_root: Path) -> None:
@@ -228,14 +263,31 @@ def check(site_root: Path = DOCS) -> int:
     description = required_meta("name", "description")
     if len(description) > 200:
         errors.append("meta description should be 200 characters or fewer")
+    author = required_meta("name", "author")
+    if author != "DikaOfc":
+        errors.append("meta author must identify DikaOfc")
+    keywords = required_meta("name", "keywords")
+    for term in ("DikaOfc", "DikaCode", "ObitoGlory"):
+        if term not in keywords:
+            errors.append(f"meta keywords are missing the public brand term {term}")
     og = {
         key: required_meta("property", key)
         for key in (
             "og:title", "og:description", "og:type", "og:url", "og:site_name",
-            "og:image", "og:image:secure_url", "og:image:type", "og:image:width",
-            "og:image:height", "og:image:alt",
         )
     }
+    og_image_elements = [
+        element for element in meta_elements if element["attrs"].get("property") == "og:image"
+    ]
+    if len(og_image_elements) != 2:
+        errors.append(f"expected the social card plus the approved author photo as two og:image values (found {len(og_image_elements)})")
+    og_image_urls = [(element["attrs"].get("content") or "").strip() for element in og_image_elements]
+    og["og:image"] = og_image_urls[0] if og_image_urls else ""
+    og_image_alt_values = [
+        (element["attrs"].get("content") or "").strip()
+        for element in meta_elements if element["attrs"].get("property") == "og:image:alt"
+    ]
+    og["og:image:alt"] = og_image_alt_values[0] if og_image_alt_values else ""
     twitter = {
         key: required_meta("name", key)
         for key in (
@@ -268,41 +320,120 @@ def check(site_root: Path = DOCS) -> int:
         errors.append("canonical URL must be an absolute HTTP(S) URL")
     if og["og:url"] and og["og:url"] != canonical:
         errors.append("og:url must exactly match the canonical URL")
-    if og["og:image"]:
-        image_parts = urlsplit(og["og:image"])
+    image_fields = {
+        field: [
+            (element["attrs"].get("content") or "").strip()
+            for element in meta_elements if element["attrs"].get("property") == field
+        ]
+        for field in ("og:image:secure_url", "og:image:type", "og:image:width", "og:image:height", "og:image:alt")
+    }
+    for field, values in image_fields.items():
+        if len(values) != len(og_image_urls):
+            errors.append(f"{field} must have one value per og:image")
+    base_path = canonical_parts.path.rstrip("/") + "/" if canonical_parts.path else "/"
+    for index, image_url in enumerate(og_image_urls):
+        image_parts = urlsplit(image_url)
         if image_parts.scheme not in {"http", "https"} or not image_parts.netloc:
             errors.append("og:image must be an absolute HTTP(S) URL")
-        if og["og:image:secure_url"] != og["og:image"]:
-            errors.append("og:image:secure_url must match og:image")
-        if og["og:image:type"] != "image/png":
-            errors.append("og:image:type must be image/png")
-        base_path = canonical_parts.path.rstrip("/") + "/" if canonical_parts.path else "/"
+            continue
+        for field, values in image_fields.items():
+            value = values[index] if index < len(values) else ""
+            if not value:
+                errors.append(f"og:image {index + 1} is missing {field}")
+            if field == "og:image:secure_url" and value != image_url:
+                errors.append(f"og:image:secure_url {index + 1} must match its og:image")
         if (image_parts.scheme, image_parts.netloc) != (canonical_parts.scheme, canonical_parts.netloc):
             errors.append("og:image must use the same origin as the canonical URL")
-        elif not image_parts.path.startswith(base_path):
+            continue
+        if not image_parts.path.startswith(base_path):
             errors.append("og:image must be inside the canonical site's path")
-        else:
-            relative_image = unquote(image_parts.path[len(base_path):])
-            image_path = (site_root / relative_image).resolve()
-            try:
-                image_path.relative_to(site_root.resolve())
-            except ValueError:
-                errors.append("og:image path escapes the site root")
-            else:
-                if not image_path.is_file():
-                    errors.append(f"og:image points to missing local file: {relative_image}")
-                else:
-                    with image_path.open("rb") as image_file:
-                        header = image_file.read(24)
-                    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-                        errors.append("og:image asset must be a valid PNG")
-                    else:
-                        width, height = struct.unpack(">II", header[16:24])
-                        if og["og:image:width"] != str(width) or og["og:image:height"] != str(height):
-                            errors.append(
-                                "og:image width/height metadata must match the PNG asset "
-                                f"({width}x{height})"
-                            )
+            continue
+        relative_image = unquote(image_parts.path[len(base_path):])
+        image_path = (site_root / relative_image).resolve()
+        try:
+            image_path.relative_to(site_root.resolve())
+        except ValueError:
+            errors.append("og:image path escapes the site root")
+            continue
+        if not image_path.is_file():
+            errors.append(f"og:image points to missing local file: {relative_image}")
+            continue
+        actual_size = image_dimensions(image_path)
+        if not actual_size:
+            errors.append(f"og:image asset has unsupported or invalid image bytes: {relative_image}")
+            continue
+        width, height = actual_size
+        if image_fields["og:image:width"][index] != str(width) or image_fields["og:image:height"][index] != str(height):
+            errors.append(f"og:image dimensions do not match {relative_image} ({width}x{height})")
+        expected_type = "image/png" if index == 0 else "image/jpeg"
+        if image_fields["og:image:type"][index] != expected_type:
+            errors.append(f"og:image {index + 1} must declare {expected_type}")
+        if index == 1 and image_fields["og:image:alt"][index] != "DikaOfc pictured with a companion.":
+            errors.append("the author photo Open Graph alt text must be neutral and accurate")
+
+    jsonld_elements = [
+        element for element in by_tag.get("script", [])
+        if element["attrs"].get("type", "").lower() == "application/ld+json"
+    ]
+    if len(jsonld_elements) != 1:
+        errors.append(f"document must include one JSON-LD WebSite record (found {len(jsonld_elements)})")
+    else:
+        try:
+            schema = json.loads("".join(jsonld_elements[0]["text"]))
+            publisher = schema.get("publisher", {})
+            person_image = publisher.get("image", {})
+            photo_url = "https://dikaofcx.github.io/dcode/site-assets/dikaofc-profile-photo.jpg"
+            if schema.get("@type") != "WebSite" or publisher.get("name") != "DikaOfc" or publisher.get("alternateName") != "DikaCode":
+                errors.append("JSON-LD must identify the Dcode website and DikaOfc/DikaCode publisher")
+            if person_image.get("url") != photo_url or person_image.get("width") != 1086 or person_image.get("height") != 1448:
+                errors.append("JSON-LD publisher image must reference the approved full-frame author photo")
+        except (json.JSONDecodeError, AttributeError) as exc:
+            errors.append(f"JSON-LD structured data is invalid: {exc}")
+
+    robots = site_root / "robots.txt"
+    sitemap = site_root / "sitemap.xml"
+    if not robots.is_file() or not sitemap.is_file():
+        errors.append("published site must include robots.txt and sitemap.xml")
+    else:
+        robots_text = robots.read_text(encoding="utf-8")
+        expected_sitemap_url = canonical.rstrip("/") + "/sitemap.xml"
+        if "User-agent: *" not in robots_text or "Allow: /" not in robots_text or f"Sitemap: {expected_sitemap_url}" not in robots_text:
+            errors.append("robots.txt must allow crawling and point at the canonical sitemap")
+        try:
+            sitemap_root = ET.parse(sitemap).getroot()
+            sitemap_ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+            image_ns = "{http://www.google.com/schemas/sitemap-image/1.1}"
+            locs = [node.text for node in sitemap_root.findall(f"{sitemap_ns}url/{sitemap_ns}loc")]
+            image_locs = [node.text for node in sitemap_root.findall(f"{sitemap_ns}url/{image_ns}image/{image_ns}loc")]
+            if canonical not in locs:
+                errors.append("sitemap.xml must list the canonical Dcode page")
+            if "https://dikaofcx.github.io/dcode/site-assets/dikaofc-profile-photo.jpg" not in image_locs:
+                errors.append("sitemap.xml must list the approved photo as a page image")
+        except ET.ParseError as exc:
+            errors.append(f"sitemap.xml is invalid XML: {exc}")
+
+    download_cards = [
+        element for element in elements
+        if "download-card" in (element["attrs"].get("class") or "").split()
+    ]
+    platforms = {element["attrs"].get("data-platform") for element in download_cards}
+    if platforms != {"android", "linux", "windows", "macos"} or len(download_cards) != 4:
+        errors.append("platform downloads must have one explicit Android, Linux, Windows, and macOS card")
+    page_hrefs = {element["attrs"].get("href", "") for element in by_tag.get("a", [])}
+    required_download_assets = (
+        "dcode-0.4.0-beta.21-universal-debug.apk",
+        "dcode-0.3.4-x86_64-unknown-linux-gnu.tar.gz",
+        "dcode-0.3.4-aarch64-unknown-linux-gnu.tar.gz",
+        "dcode-0.3.4-x86_64-pc-windows-msvc.tar.gz",
+        "dcode-0.3.4-aarch64-pc-windows-msvc.tar.gz",
+        "dcode-0.3.4-x86_64-apple-darwin.tar.gz",
+        "dcode-0.3.4-aarch64-apple-darwin.tar.gz",
+    )
+    for asset in required_download_assets:
+        if not any(href.endswith(asset) for href in page_hrefs):
+            errors.append(f"platform download is missing verified asset {asset}")
+    if "termux uses the android-compatible source build below, never the linux archive." not in normalized_source:
+        errors.append("platform download copy must route Termux to the Android-compatible CLI source build")
 
     for element in elements:
         tag, attrs = element["tag"], element["attrs"]
@@ -359,6 +490,8 @@ def check(site_root: Path = DOCS) -> int:
             script = "".join(element["text"])
             if not script.strip():
                 continue
+            if element["attrs"].get("type", "").lower() == "application/ld+json":
+                continue
             with tempfile.NamedTemporaryFile("w", suffix=f"-inline-{index}.js", encoding="utf-8") as temp:
                 temp.write(script)
                 temp.flush()
@@ -386,8 +519,8 @@ def check(site_root: Path = DOCS) -> int:
         return 1
 
     print(
-        "Website checks passed: HTML structure and a11y basics, social metadata and PNG preview, "
-        "share behavior, local references, CSS delimiters, and inline JavaScript syntax."
+        "Website checks passed: HTML structure and a11y basics, platform downloads, author metadata, "
+        "social images and JSON-LD, robots/sitemap, share behavior, local references, CSS, and JavaScript."
     )
     return 0
 

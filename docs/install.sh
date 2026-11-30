@@ -106,6 +106,10 @@ if [ "$is_termux" -eq 1 ]; then
     exit 0
 fi
 
+if [ "${ANDROID_ROOT:-}" = /system ] || { [ -x /system/bin/getprop ] && [ -x /system/bin/app_process ]; }; then
+    die "Android without Termux cannot use a GNU/Linux release binary; install the Android APK or run this from Termux to build the compatible CLI"
+fi
+
 need uname
 need tar
 if command -v curl >/dev/null 2>&1; then
