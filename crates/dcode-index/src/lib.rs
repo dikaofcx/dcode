@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
@@ -64,20 +64,8 @@ fn lock_path(root: &Path) -> PathBuf {
     root.join(".dcode").join("index.lock")
 }
 
-fn lock_index(root: &Path) -> Result<File> {
-    let path = index_path(root);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock_path(root))
-        .context("open index lock")?;
-    lock.lock().context("lock workspace index")?;
-    Ok(lock)
+fn lock_index(root: &Path) -> Result<dcode_core::FileLock> {
+    dcode_core::acquire_file_lock(&lock_path(root)).context("lock workspace index")
 }
 
 fn load_data(root: &Path) -> Result<Option<IndexFile>> {

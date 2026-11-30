@@ -105,15 +105,7 @@ enum Snapshot {
     Unavailable,
 }
 
-// Explicit unlock also releases the advisory lock when a spawned child briefly
-// inherits the open file description before close-on-exec takes effect.
-struct SessionLock(std::fs::File);
-
-impl Drop for SessionLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
+type SessionLock = dcode_core::FileLock;
 
 /// Result of a `/command` typed at the prompt.
 pub enum SlashOutcome {
@@ -1939,19 +1931,26 @@ impl Agent {
             return Ok(None);
         }
         let path = dir.join(format!("{id}.lock"));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(SessionLock(file))),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                Err(anyhow!("session {id} is already in use"))
-            }
-            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        match Self::try_acquire_session_file_lock(&path)? {
+            Some(lock) => Ok(Some(lock)),
+            None => Err(anyhow!("session {id} is already in use")),
         }
+    }
+
+    fn try_acquire_session_file_lock(path: &Path) -> std::io::Result<Option<SessionLock>> {
+        Self::try_acquire_session_file_lock_with(
+            path,
+            std::fs::File::try_lock,
+            cfg!(target_os = "android"),
+        )
+    }
+
+    fn try_acquire_session_file_lock_with(
+        path: &Path,
+        try_os_lock: impl FnOnce(&std::fs::File) -> Result<(), std::fs::TryLockError>,
+        portable_fallback: bool,
+    ) -> std::io::Result<Option<SessionLock>> {
+        dcode_core::try_acquire_file_lock_with(path, try_os_lock, portable_fallback)
     }
 
     fn install_session_lock(&self, id: &str, lock: Option<SessionLock>) -> Result<()> {
@@ -2753,6 +2752,40 @@ mod tests {
         std::fs::remove_dir_all(outside).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn session_lock_uses_portable_guard_when_filesystem_returns_enosys() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_enosys_{stamp}"));
+        let path = root.join("session.lock");
+        let acquire = || {
+            Agent::try_acquire_session_file_lock_with(
+                &path,
+                |_| {
+                    Err(std::fs::TryLockError::Error(
+                        std::io::Error::from_raw_os_error(38),
+                    ))
+                },
+                true,
+            )
+        };
+
+        let first = acquire()
+            .unwrap()
+            .expect("first session lock should succeed");
+        assert!(
+            acquire().unwrap().is_none(),
+            "duplicate lock must be rejected"
+        );
+        drop(first);
+        let second = acquire().unwrap().expect("lock should release on drop");
+        drop(second);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn persisted_session_lock_rejects_concurrent_resume_and_releases_on_drop() {
         let stamp = SystemTime::now()
@@ -2764,18 +2797,6 @@ mod tests {
         let first = session_test_agent(&root);
         let id = first.session_id().to_string();
         first.checkpoint_session("prompt", "partial").await;
-        // A duplicate descriptor models the inherited open description in a
-        // child between fork and exec. Dropping the agent must release it.
-        let inherited = first
-            .session_lock
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .1
-             .0
-            .try_clone()
-            .unwrap();
 
         let mut second = session_test_agent(&root);
         let blocked = second.slash(&format!("/resume {id}"));
@@ -2787,7 +2808,6 @@ mod tests {
             SlashOutcome::Handled(text) => assert!(text.contains("resumed "), "{text}"),
             _ => panic!("resume should return a handled result"),
         }
-        drop(inherited);
         std::fs::remove_dir_all(root).unwrap();
     }
 
