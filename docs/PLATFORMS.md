@@ -6,15 +6,15 @@ all runtime integrations work on that operating system.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
-| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | `v0.3.3` archive and checksum published; updater selects it |
-| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.3` archive and checksum published; automatic updater path is not verified end-to-end |
-| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.3` archives and checksums published; automatic updater path is not verified end-to-end |
-| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.3` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
-| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.3` archive and checksum published; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.18` (version code 21); debug-signed review build, not production-signed or a GitHub Release asset |
+| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | `v0.3.4` archive and checksum published; updater selects it |
+| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archive and checksum published; automatic updater path is not verified end-to-end |
+| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archives and checksums published; automatic updater path is not verified end-to-end |
+| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.4` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
+| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.4` archive and checksum published; update installation is unverified |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta APK `0.4.0-beta.20` (version code 23); debug-signed review build, not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Not included in CI; one older user-reported install at commit `0828268`; current installer behavior is covered only by mocks | No Android CLI release binary; latest reported two-job source build ended in rustc `SIGKILL`; one-job retry and runtime remain unverified |
 
-The published `v0.3.3` release includes six target archives (Linux, macOS, and
+The published `v0.3.4` release includes six target archives (Linux, macOS, and
 Windows on x86_64 and ARM64), each with an individual `.sha256` file and the
 combined `SHA256SUMS`. The older `v0.2.18` release had only Linux x86_64. Build
 success does not verify runtime behavior or automatic updater replacement.
@@ -50,7 +50,7 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.18-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.18-universal-debug.apk), version code 21. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.18-universal-debug.apk.sha256) are published on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.18 retains beta.17's debug signing certificate and can update beta.17 in place. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.20-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.20-universal-debug.apk), version code 23. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.20-universal-debug.apk.sha256) are published on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.20 retains beta.19's debug signing certificate and can update beta.19 in place; earlier betas with the same signer can update through that chain. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
 Project search uses a bounded incremental Rust index for filename and text matches. It respects root and nested `.gitignore` rules, prunes ignored trees, detects file changes, and matches Unicode text case-insensitively. The native dialog debounces queries, discards stale results, and opens hits in the Project editor. Host-side tests and APK compilation passed; no Android device or emulator runtime test was performed.
 
@@ -87,7 +87,7 @@ environment. Android's app sandbox is not Bubblewrap; shell/deletion actions
 still require explicit per-action approval, but that approval is not a
 substitute for OS-level command isolation.
 
-The beta.18 APK retains the beta.17 debug signer and raises the version code to 21, so beta.17 can update in place. The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.18, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
+Beta.20 retains beta.19's debug signer and raises the version code to 23, so beta.19 can update in place (as can earlier beta builds with the same signer). The older `0.3.0` beta uses a different signer; export its workspace ZIP and uninstall that older app before installing beta.20, or its private app data may be lost. This is still a locally debug-signed review build, not production signing; a later build that changes signer would require a fresh-install migration.
 
 Rust tests exercise the local server over loopback, including health (200), an
 unauthenticated protected route (401), and running/stopped status. The Android

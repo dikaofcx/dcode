@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.4.0-beta.20
+- Fixed whole-turn history compaction, `process_wait` deadline handling when descendants hold pipes open, updater archive/checksum compatibility checks, and the doctor check for the fixed `/usr/bin/bwrap` path.
+- Fixed `/model` switching to update the live provider endpoint, credentials, and protocol; separated Termux background stdout/stderr while preserving raw full-duplex stdio; and correlated Google function responses to the original tool-call ID/name.
+- Fixed Unix backslash filenames remaining searchable; MCP `tools/list` cursor pagination; and malformed MCP tool-list responses being silently reported as zero tools. Added regression tests for all ten distinct fixes.
+- Passed host-side Rust tests (agent 42, client 18, doctor 5, index 14, RPC 10, tools 64), CLI model-switch tests (3), Termux Python tests (4), Android Rust bridge tests (32), formatting, and `git diff --check`. No Android device or owner-PC runtime test was performed.
+- Prepared Android `0.4.0-beta.20` (version code 23) and CLI/Termux `0.3.4`; the universal APK is a debug-signed review build, not production-signed. It is 50,016,541 bytes, SHA-256 `5a99624f73199e6c08f092aa1fdec227a27c4d364cd2302a0b6092214651df67`, and retains beta.19's signing certificate.
+
+## 0.3.4
+- Updated the shared Rust CLI, crates, and Termux source-build version to `0.3.4` with the ten regression-tested fixes above.
+
 ## 0.4.0-beta.18
 - Fixed Python SDK daemon responses stalling when stderr filled, and made `close()` kill a daemon that ignores SIGTERM.
 - Fixed Android attachment filename collisions; ZIP imports now skip reserved Dcode/Git paths, unreadable export folders fail visibly instead of vanishing from archives, and atomic ZIP replacement preserves POSIX modes.

@@ -512,6 +512,8 @@ async fn main() -> Result<()> {
                         status.latest,
                         if status.available {
                             "update available"
+                        } else if status.has_newer_release() {
+                            "newer release has no installable asset for this target"
                         } else {
                             "up to date"
                         }
@@ -523,6 +525,12 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             if !status.available && !*force {
+                if status.has_newer_release() {
+                    return Err(anyhow::anyhow!(
+                        "newer release {} has no installable asset for this target",
+                        status.latest
+                    ));
+                }
                 println!("dcode {} is up to date", status.current);
                 return Ok(());
             }
@@ -657,14 +665,15 @@ async fn main() -> Result<()> {
         }
         Some(Command::Tui) => {
             let config = make_config(&args, workspace, &settings)?;
-            run_tui(config, settings).await?;
+            run_tui(config, settings, ModelSwitchOverrides::from_args(&args)).await?;
         }
         None => {
             let config = make_config(&args, workspace, &settings)?;
+            let model_overrides = ModelSwitchOverrides::from_args(&args);
             if args.repl || !args.prompt.is_empty() {
-                run_cli(config, &args.prompt, settings).await?;
+                run_cli(config, &args.prompt, settings, model_overrides).await?;
             } else {
-                run_tui(config, settings).await?;
+                run_tui(config, settings, model_overrides).await?;
             }
         }
     }
@@ -1593,13 +1602,14 @@ async fn run_review(
         "Review this git diff against {base}. Prioritize correctness, regressions, security and missing tests. Cite file:line and keep the review actionable.\n\n{}",
         dcode_core::cap(&diff, 80_000)
     );
-    run_cli(config, &[prompt], settings).await
+    run_cli(config, &[prompt], settings, ModelSwitchOverrides::default()).await
 }
 
 async fn run_cli(
     config: Config,
     prompt_args: &[String],
     settings: dcode_core::settings::Settings,
+    model_overrides: ModelSwitchOverrides,
 ) -> Result<()> {
     let base = config.clone();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1634,9 +1644,14 @@ async fn run_cli(
         }
         for prompt in inputs.drain(..) {
             let slash = agent.slash(&prompt);
-            let consumed = apply_slash(slash, &mut agent, &settings, &base, |text| {
-                println!("{text}")
-            })
+            let consumed = apply_slash(
+                slash,
+                &mut agent,
+                &settings,
+                &base,
+                &model_overrides,
+                |text| println!("{text}"),
+            )
             .await?;
             if consumed {
                 if interactive && matches!(prompt.as_str(), "/quit" | "/exit") {
@@ -1673,6 +1688,7 @@ async fn apply_slash<F: Fn(String)>(
     agent: &mut Agent,
     settings: &dcode_core::settings::Settings,
     base: &Config,
+    model_overrides: &ModelSwitchOverrides,
     notify: F,
 ) -> Result<bool> {
     use SlashOutcome::*;
@@ -1683,12 +1699,14 @@ async fn apply_slash<F: Fn(String)>(
             Ok(true)
         }
         Model(reference) => {
-            let resolved = settings.resolve_model(&reference);
-            let url = resolved.base_url.unwrap_or_default();
-            let key = resolved.api_key.unwrap_or_default();
-            let model = resolved.model;
-            agent.set_model(&model, &url, &key);
-            notify(format!("model → {model}"));
+            let selected = resolve_model_switch(&reference, settings, model_overrides)?;
+            agent.set_model(
+                &selected.model,
+                &selected.base_url,
+                &selected.api_key,
+                selected.protocol,
+            );
+            notify(format!("model → {}", selected.model));
             Ok(true)
         }
         Config => {
@@ -1769,6 +1787,79 @@ async fn apply_slash<F: Fn(String)>(
     }
 }
 
+#[derive(Clone, Default)]
+struct ModelSwitchOverrides {
+    base_url: Option<String>,
+    api_key: Option<String>,
+    protocol: Option<String>,
+}
+
+impl ModelSwitchOverrides {
+    fn from_args(args: &Args) -> Self {
+        Self {
+            base_url: args.base_url.clone(),
+            api_key: args.api_key.clone(),
+            protocol: args.protocol.clone(),
+        }
+    }
+}
+
+struct ResolvedModelSwitch {
+    model: String,
+    base_url: String,
+    api_key: String,
+    protocol: ApiProtocol,
+}
+
+fn resolve_model_switch(
+    reference: &str,
+    settings: &dcode_core::settings::Settings,
+    overrides: &ModelSwitchOverrides,
+) -> Result<ResolvedModelSwitch> {
+    resolve_model_switch_with_keys(
+        reference,
+        settings,
+        overrides,
+        std::env::var("DCODE_API_KEY").ok(),
+        std::env::var("OPENAI_API_KEY").ok(),
+    )
+}
+
+fn resolve_model_switch_with_keys(
+    reference: &str,
+    settings: &dcode_core::settings::Settings,
+    overrides: &ModelSwitchOverrides,
+    dcode_api_key: Option<String>,
+    openai_api_key: Option<String>,
+) -> Result<ResolvedModelSwitch> {
+    let resolved = settings.resolve_model(reference);
+    let protocol_name = overrides
+        .protocol
+        .clone()
+        .or(resolved.protocol.clone())
+        .or(settings.protocol.clone())
+        .unwrap_or_else(|| "openai".into());
+    let protocol = protocol_name.parse::<ApiProtocol>()?;
+    let base_url = overrides
+        .base_url
+        .clone()
+        .or(resolved.base_url.clone())
+        .unwrap_or_else(|| "https://api.openai.com/v1".into());
+    let api_key = choose_api_key(
+        overrides.api_key.clone(),
+        dcode_api_key,
+        openai_api_key,
+        resolved.api_key,
+        &protocol_name,
+    );
+    Ok(ResolvedModelSwitch {
+        model: resolved.model,
+        base_url,
+        api_key,
+        protocol,
+    })
+}
+
 fn slash_runs_agent_prompt(outcome: &SlashOutcome) -> bool {
     matches!(outcome, SlashOutcome::NotSlash | SlashOutcome::Retry(_))
 }
@@ -1799,7 +1890,104 @@ mod slash_dispatch_tests {
     }
 }
 
-async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Result<()> {
+#[cfg(test)]
+mod model_switch_tests {
+    use super::{resolve_model_switch_with_keys, ModelSwitchOverrides};
+    use dcode_client::ApiProtocol;
+    use dcode_core::settings::{ProviderConfig, Settings};
+
+    #[test]
+    fn switching_provider_resolves_its_protocol_endpoint_and_key() {
+        let mut settings = Settings::default();
+        settings.providers.insert(
+            "vendor".into(),
+            ProviderConfig {
+                base_url: Some("https://vendor.example/v1".into()),
+                api_key: Some("vendor-key".into()),
+                protocol: Some("anthropic".into()),
+                models: vec!["sonnet".into()],
+                ..ProviderConfig::default()
+            },
+        );
+
+        let selected = resolve_model_switch_with_keys(
+            "vendor/sonnet",
+            &settings,
+            &ModelSwitchOverrides::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(selected.model, "sonnet");
+        assert_eq!(selected.protocol, ApiProtocol::Anthropic);
+        assert_eq!(selected.base_url, "https://vendor.example/v1");
+        assert_eq!(selected.api_key, "vendor-key");
+    }
+
+    #[test]
+    fn missing_provider_key_does_not_reuse_a_previous_provider_credential() {
+        let mut settings = Settings {
+            base_url: Some("https://shared.example/v1".into()),
+            ..Settings::default()
+        };
+        settings.providers.insert(
+            "vendor".into(),
+            ProviderConfig {
+                protocol: Some("anthropic".into()),
+                models: vec!["public".into()],
+                ..ProviderConfig::default()
+            },
+        );
+
+        let selected = resolve_model_switch_with_keys(
+            "vendor/public",
+            &settings,
+            &ModelSwitchOverrides::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(selected.base_url, "https://shared.example/v1");
+        assert!(selected.api_key.is_empty());
+        assert_eq!(selected.protocol, ApiProtocol::Anthropic);
+    }
+
+    #[test]
+    fn command_line_model_overrides_remain_effective_after_switching() {
+        let mut settings = Settings::default();
+        settings.providers.insert(
+            "vendor".into(),
+            ProviderConfig {
+                base_url: Some("https://provider.example/v1".into()),
+                api_key: Some("provider-key".into()),
+                protocol: Some("anthropic".into()),
+                models: vec!["model".into()],
+                ..ProviderConfig::default()
+            },
+        );
+        let overrides = ModelSwitchOverrides {
+            base_url: Some("https://cli.example/v1".into()),
+            api_key: Some("cli-key".into()),
+            protocol: Some("google".into()),
+        };
+
+        let selected =
+            resolve_model_switch_with_keys("vendor/model", &settings, &overrides, None, None)
+                .unwrap();
+
+        assert_eq!(selected.base_url, "https://cli.example/v1");
+        assert_eq!(selected.api_key, "cli-key");
+        assert_eq!(selected.protocol, ApiProtocol::Google);
+    }
+}
+
+async fn run_tui(
+    config: Config,
+    settings: dcode_core::settings::Settings,
+    model_overrides: ModelSwitchOverrides,
+) -> Result<()> {
     let base = config.clone();
     let workspace = config.workspace.clone();
     let model = config.model.clone();
@@ -1823,9 +2011,16 @@ async fn run_tui(config: Config, settings: dcode_core::settings::Settings) -> Re
             if let SlashOutcome::Theme(name) = &outcome {
                 let _ = worker_tx.send(AgentEvent::Theme(name.clone()));
             }
-            let consumed = match apply_slash(outcome, &mut agent, &settings, &base, |text| {
-                let _ = worker_tx.send(AgentEvent::Notice(text));
-            })
+            let consumed = match apply_slash(
+                outcome,
+                &mut agent,
+                &settings,
+                &base,
+                &model_overrides,
+                |text| {
+                    let _ = worker_tx.send(AgentEvent::Notice(text));
+                },
+            )
             .await
             {
                 Ok(consumed) => consumed,

@@ -32,8 +32,6 @@ pub async fn capture_process_output(
 ) -> Result<CapturedProcessOutput> {
     let mut process =
         spawn_process(program, args, &HashMap::new(), cwd, ProcessMode::Background).await?;
-    // The Termux backend uses EOF on this channel as an explicit process-group close.
-    let held_stdin = process.stdin.take();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     if let Some(mut stderr_pipe) = process.stderr.take() {
@@ -46,7 +44,6 @@ pub async fn capture_process_output(
         process.stdout.read_to_end(&mut stdout).await?;
     }
     let exit_code = process.control.wait().await?;
-    drop(held_stdin);
     Ok(CapturedProcessOutput {
         exit_code,
         stdout,
@@ -517,6 +514,16 @@ async fn copy_process_output(
         let mut file = output.lock().await;
         if file.write_all(&buffer[..count]).await.is_err() {
             return;
+        }
+    }
+}
+
+async fn finish_process_output_tasks(tasks: Vec<JoinHandle<()>>, deadline: Instant) {
+    for mut task in tasks {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || tokio::time::timeout(remaining, &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
         }
     }
 }
@@ -1805,9 +1812,7 @@ impl ToolRegistry {
                             .map(|bg| std::mem::take(&mut bg.output_tasks))
                             .unwrap_or_default()
                     };
-                    for task in tasks {
-                        let _ = task.await;
-                    }
+                    finish_process_output_tasks(tasks, deadline).await;
                 }
                 let elapsed_secs = process_started.elapsed().as_secs();
                 let log = read_log_tail(&log, tail).await;
@@ -3174,6 +3179,89 @@ mod tests {
         assert!(truncated.ends_with("... [truncated]"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_discovery_follows_tools_list_next_cursor() {
+        let workspace = std::env::temp_dir().join(format!(
+            "dcode_mcp_pagination_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let script = r#"
+read -r initialize || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"test","version":"1"}}}'
+read -r initialized || exit 2
+read -r first_page || exit 3
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"first_page_tool","description":"first page","inputSchema":{"type":"object","properties":{}}}],"nextCursor":"page-2"}}'
+read -r second_page || exit 4
+case "$second_page" in *'"cursor":"page-2"'*) ;; *) exit 5 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"second_page_tool","description":"second page","inputSchema":{"type":"object","properties":{}}}]}}'
+"#;
+        let config = Config {
+            workspace: workspace.clone(),
+            mcp_servers: vec![dcode_core::McpServerConfig {
+                name: "paged".into(),
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: HashMap::new(),
+            }],
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(workspace.clone(), config);
+
+        let (schemas, errors) = registry.mcp_schemas().await;
+        assert!(errors.is_empty(), "MCP errors: {errors:?}");
+        let names: Vec<_> = schemas
+            .iter()
+            .filter_map(|schema| schema["function"]["name"].as_str())
+            .collect();
+        assert!(names.iter().any(|name| name.contains("_first_page_tool_")));
+        assert!(names.iter().any(|name| name.contains("_second_page_tool_")));
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn malformed_mcp_tools_list_is_reported_not_silently_empty() {
+        let workspace = std::env::temp_dir().join(format!(
+            "dcode_mcp_malformed_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let script = r#"
+read -r initialize || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"test","version":"1"}}}'
+read -r initialized || exit 2
+read -r tools_list || exit 3
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+"#;
+        let config = Config {
+            workspace: workspace.clone(),
+            mcp_servers: vec![dcode_core::McpServerConfig {
+                name: "malformed".into(),
+                command: "sh".into(),
+                args: vec!["-c".into(), script.into()],
+                env: HashMap::new(),
+            }],
+            ..Config::default()
+        };
+        let registry = ToolRegistry::new(workspace.clone(), config);
+
+        let (schemas, errors) = registry.mcp_schemas().await;
+        assert!(schemas.is_empty());
+        assert_eq!(errors.len(), 1, "MCP errors: {errors:?}");
+        assert!(errors[0].contains("missing a tools array"));
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
     #[tokio::test]
     async fn unavailable_mcp_server_is_reported_without_failing_discovery() {
         let config = Config {
@@ -3803,6 +3891,50 @@ mod tests {
         assert_eq!(report["exit_code"], 0);
         assert_eq!(report["success"], true);
         assert!(report["output"].as_str().unwrap().contains("done"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_wait_respects_deadline_when_descendant_keeps_pipe_open() {
+        let root =
+            std::env::temp_dir().join(format!("dcode_wait_inherited_pipe_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command":"sleep 30 & echo $! > child.pid; printf parent-output; exit 0"}),
+            )
+            .await
+            .unwrap();
+        let id = serde_json::from_str::<Value>(&started).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waited = tokio::time::timeout(
+            Duration::from_millis(1_500),
+            registry.execute("process_wait", &json!({"id":id,"timeout_ms":300})),
+        )
+        .await;
+
+        if let Ok(pid) = std::fs::read_to_string(root.join("child.pid")) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+        let waited = waited
+            .expect("process_wait must not wait for an inherited pipe indefinitely")
+            .unwrap();
+        let report: Value = serde_json::from_str(&waited).unwrap();
+        assert_eq!(report["state"], "exited");
+        assert_eq!(report["exit_code"], 0);
+        assert!(report["output"].as_str().unwrap().contains("parent-output"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

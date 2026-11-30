@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use dcode_client::{transport_from_config, Transport};
+use dcode_client::{transport_from_config, ApiProtocol, Transport};
 use dcode_core::{cap, AgentEvent, Approval, Approver, Config, Risk, ToolCall, Usage};
 use dcode_tools::{capture_process_output, shell_command, ToolRegistry};
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -231,17 +231,15 @@ impl Agent {
         self.models = models;
     }
 
-    pub fn set_model(&mut self, model: &str, base_url: &str, api_key: &str) {
+    pub fn set_model(&mut self, model: &str, base_url: &str, api_key: &str, protocol: ApiProtocol) {
         self.config.model = model.to_string();
-        if !base_url.is_empty() {
-            self.config.base_url = base_url.to_string();
-        }
-        if !api_key.is_empty() {
-            self.config.api_key = api_key.to_string();
-        }
+        self.config.base_url = base_url.to_string();
+        self.config.api_key = api_key.to_string();
+        self.config.protocol = protocol.to_string();
         self.transport.set_model(model);
         self.transport
             .set_credentials(&self.config.base_url, &self.config.api_key);
+        self.transport.set_protocol(protocol);
         let _ = self
             .events
             .send(AgentEvent::ModelChanged(model.to_string()));
@@ -294,9 +292,7 @@ impl Agent {
                         }
                     }
                 }
-                while history_size(&self.history) > self.config.max_chars && self.history.len() > 3 {
-                    self.history.remove(1);
-                }
+                trim_history_to_limit(&mut self.history, self.config.max_chars);
                 Handled(format!("context compacted · {} chars", history_size(&self.history)))
             }
             "model" => {
@@ -1588,9 +1584,7 @@ impl Agent {
                 }
             }
         }
-        while history_size(&self.history) > self.config.max_chars && self.history.len() > 3 {
-            self.history.remove(1);
-        }
+        trim_history_to_limit(&mut self.history, self.config.max_chars);
     }
 
     /// Run configured shell hooks. A non-zero `before_tool` exit blocks the tool.
@@ -2367,6 +2361,23 @@ fn history_size(history: &[Value]) -> usize {
     serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
 }
 
+fn trim_history_to_limit(history: &mut Vec<Value>, max_chars: usize) {
+    while history_size(history) > max_chars {
+        let Some(next_turn_start) =
+            history
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find_map(|(index, message)| {
+                    (message.get("role").and_then(Value::as_str) == Some("user")).then_some(index)
+                })
+        else {
+            break;
+        };
+        history.drain(1..next_turn_start);
+    }
+}
+
 fn final_with_verification(text: &str, status: Option<&str>, automatic: bool) -> String {
     let note = if automatic {
         Some(format!(
@@ -2474,6 +2485,52 @@ mod tests {
             Arc::new(AutoApprover),
             events,
         )
+    }
+
+    #[test]
+    fn switching_model_replaces_endpoint_credentials_and_protocol() {
+        let mut agent = session_test_agent(Path::new("/tmp"));
+        agent.config.base_url = "https://old.example/v1".into();
+        agent.config.api_key = "old-provider-key".into();
+
+        agent.set_model(
+            "new-model",
+            "https://new.example/v1",
+            "",
+            ApiProtocol::Anthropic,
+        );
+
+        assert_eq!(agent.config.model, "new-model");
+        assert_eq!(agent.config.base_url, "https://new.example/v1");
+        assert!(agent.config.api_key.is_empty());
+        assert_eq!(agent.config.protocol, "anthropic");
+    }
+
+    #[tokio::test]
+    async fn compaction_removes_complete_turns_with_tool_results() {
+        let mut agent = session_test_agent(Path::new("/tmp"));
+        agent.config.summarize = false;
+        agent.history = vec![
+            json!({"role":"system","content":"system"}),
+            json!({"role":"user","content":"old request"}),
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"old-tool","type":"function","function":{"name":"read_file","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"old-tool","content":"old result"}),
+            json!({"role":"assistant","content":"old response"}),
+            json!({"role":"user","content":"keep this user turn"}),
+        ];
+        agent.config.max_chars = history_size(&agent.history).saturating_sub(1);
+
+        agent.compact().await;
+
+        assert_eq!(
+            agent.history.len(),
+            2,
+            "the older turn is removed atomically"
+        );
+        assert_eq!(agent.history[1]["content"], "keep this user turn");
+        assert!(!agent.history.iter().any(|message| {
+            message.get("tool_call_id").is_some() || message.get("tool_calls").is_some()
+        }));
     }
 
     #[test]

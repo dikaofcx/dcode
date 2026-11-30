@@ -1,10 +1,10 @@
 {
   "app_id": "com.dikaofcx.dcode",
   "channel": "beta",
-  "version_name": "0.4.0-beta.19",
-  "version_code": 22,
+  "version_name": "0.4.0-beta.20",
+  "version_code": 23,
   "min_sdk": 26,
-  "apk_url": "https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.19-hotfix-clean-universal-debug.apk",
-  "sha256": "c2e71be3c713dd915668c097f572a9f062de96b0261fad83573bce503e5adece",
-  "size_bytes": 49892285
+  "apk_url": "https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.20-universal-debug.apk",
+  "sha256": "5a99624f73199e6c08f092aa1fdec227a27c4d364cd2302a0b6092214651df67",
+  "size_bytes": 50016541
 }

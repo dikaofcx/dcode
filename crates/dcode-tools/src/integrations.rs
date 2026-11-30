@@ -11,6 +11,7 @@ use tokio::sync::Mutex;
 
 static NEXT_WORKSPACE_EDIT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_HTTP_RESPONSE_BYTES: usize = 200_000;
+const MAX_MCP_TOOL_PAGES: usize = 128;
 
 async fn read_response_prefix(mut response: reqwest::Response) -> Result<(Vec<u8>, bool)> {
     let mut body = Vec::with_capacity(MAX_HTTP_RESPONSE_BYTES);
@@ -639,13 +640,34 @@ impl Integrations {
         )
         .await?;
         conn.notify("notifications/initialized", json!({})).await?;
-        let tools = conn
-            .request("tools/list", json!({}))
-            .await?
-            .get("tools")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+        for page in 0..MAX_MCP_TOOL_PAGES {
+            let params = cursor
+                .as_ref()
+                .map(|cursor| json!({"cursor": cursor}))
+                .unwrap_or_else(|| json!({}));
+            let response = conn.request("tools/list", params).await?;
+            let page_tools = response
+                .get("tools")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow!("MCP tools/list response is missing a tools array"))?;
+            tools.extend(page_tools.iter().cloned());
+            let Some(next_cursor) = response.get("nextCursor").and_then(Value::as_str) else {
+                break;
+            };
+            let next_cursor = next_cursor.to_owned();
+            if !seen_cursors.insert(next_cursor.clone()) {
+                return Err(anyhow!("MCP tools/list repeated a pagination cursor"));
+            }
+            cursor = Some(next_cursor);
+            if page + 1 == MAX_MCP_TOOL_PAGES {
+                return Err(anyhow!(
+                    "MCP tools/list exceeded the {MAX_MCP_TOOL_PAGES}-page limit"
+                ));
+            }
+        }
         map.insert(name.to_string(), (conn, tools));
         Ok(())
     }
