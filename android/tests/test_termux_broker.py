@@ -200,6 +200,34 @@ class TermuxBrokerTests(unittest.TestCase):
                 sibling.rmdir()
                 outside.rmdir()
 
+    def test_process_uses_exact_selected_project_directory(self):
+        with tempfile.TemporaryDirectory(prefix="dcode-broker-direct-project-") as temporary:
+            workspace = Path(temporary)
+            marker = workspace / "cwd-proof.txt"
+            harness = BrokerHarness(workspace)
+            stream = None
+            try:
+                child_id = harness.spawn(
+                    sys.executable,
+                    ["-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text(str(pathlib.Path.cwd()))", str(marker)],
+                    "stdio",
+                )
+                stream = harness.open_stdio(child_id)
+                deadline = time.monotonic() + 3
+                status = harness.request("status", child_id=child_id)
+                while status.get("running") and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    status = harness.request("status", child_id=child_id)
+                self.assertTrue(status.get("ok"), status)
+                self.assertFalse(status.get("running"), status)
+                self.assertEqual(status.get("exit_code"), 0)
+                self.assertEqual(marker.read_text(), str(workspace.resolve()))
+                self.assertEqual(marker.parent, workspace)
+            finally:
+                if stream is not None:
+                    stream.close()
+                harness.close()
+
     def test_oversized_and_malformed_frames_are_rejected(self):
         receiver, sender = socket.socketpair()
         sender.sendall(b"123456789")

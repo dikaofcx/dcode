@@ -8,9 +8,8 @@ import android.provider.DocumentsContract;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.Locale;
 
-/** Resolves external-storage SAF tree URIs to safe local filesystem paths. */
+/** Resolves supported external-storage SAF tree URIs to their existing local filesystem paths. */
 public final class LocalProjectPathResolver {
     private static final String AUTHORITY = "com.android.externalstorage.documents";
 
@@ -29,58 +28,13 @@ public final class LocalProjectPathResolver {
         return resolveId(context, treeId);
     }
 
-    /** Resolve a tree document id (volume:relative/path), primarily useful for validation/testing. */
+    /** Resolve a SAF document ID against the matching mounted external-storage volume. */
     private static File resolveId(Context context, String documentId) throws IOException {
-        if (documentId == null) return null;
-        int colon = documentId.indexOf(':');
-        if (colon <= 0 || colon != documentId.lastIndexOf(':')) return null;
-        String volume = documentId.substring(0, colon);
-        String relative = documentId.substring(colon + 1);
-        if (!validVolume(volume) || !validRelativePath(relative)) return null;
-
+        String volume = LocalProjectPathMapper.volumeId(documentId);
+        if (volume == null) return null;
         File root = findVolumeRoot(context, volume);
         if (root == null) return null;
-        File canonicalRoot = root.getCanonicalFile();
-        File selected = canonicalRoot;
-        if (!relative.isEmpty()) {
-            java.nio.file.Path cursor = canonicalRoot.toPath();
-            for (String part : relative.split("/")) {
-                cursor = cursor.resolve(part);
-                if (java.nio.file.Files.isSymbolicLink(cursor)) return null;
-            }
-            selected = cursor.toFile().getCanonicalFile();
-        }
-        String rootPath = canonicalRoot.getPath();
-        String selectedPath = selected.getPath();
-        if (!selectedPath.equals(rootPath) && !selectedPath.startsWith(rootPath + File.separator)) return null;
-        if (isProtectedPath(canonicalRoot, selected)) return null;
-        return selected;
-    }
-
-    private static boolean validVolume(String volume) {
-        if (volume.isEmpty() || volume.indexOf('/') >= 0 || volume.indexOf('\\') >= 0
-                || volume.indexOf('\0') >= 0 || volume.indexOf(':') >= 0
-                || ".".equals(volume) || "..".equals(volume)) return false;
-        return "primary".equalsIgnoreCase(volume) || isSimpleToken(volume);
-    }
-
-    private static boolean isSimpleToken(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (!(Character.isLetterOrDigit(c) || c == '-' || c == '_')) return false;
-        }
-        return true;
-    }
-
-    private static boolean validRelativePath(String path) {
-        if (path.isEmpty()) return true;
-        if (path.startsWith("/") || path.endsWith("/")) return false;
-        String[] parts = path.split("/", -1);
-        for (String part : parts) {
-            if (part.isEmpty() || ".".equals(part) || "..".equals(part)
-                    || part.indexOf('\\') >= 0 || part.indexOf('\0') >= 0 || part.indexOf(':') >= 0) return false;
-        }
-        return true;
+        return LocalProjectPathMapper.map(root, documentId);
     }
 
     private static File findVolumeRoot(Context context, String volume) throws IOException {
@@ -103,16 +57,6 @@ public final class LocalProjectPathResolver {
             if (volume.equalsIgnoreCase(basename) && candidate.isDirectory()) return candidate;
         }
         return null;
-    }
-
-    private static boolean isProtectedPath(File root, File selected) {
-        String rootPath = root.getPath();
-        String path = selected.getPath();
-        if (!path.equals(rootPath) && !path.startsWith(rootPath + File.separator)) return true;
-        String relative = path.length() == rootPath.length() ? "" : path.substring(rootPath.length() + 1);
-        String lower = relative.toLowerCase(Locale.ROOT);
-        return lower.equals("android/data") || lower.startsWith("android/data/")
-                || lower.equals("android/obb") || lower.startsWith("android/obb/");
     }
 
     /** Resolve with clear access/setup errors; unsupported providers return null. */
