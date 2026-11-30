@@ -5,9 +5,10 @@ compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.23` (version code 26). It is not a tagged GitHub Release. The latest
-CLI release remains `v0.3.4`; beta.23 is a debug-signed review APK published on
-the beta branch and updater feed, not a production-signed Android release.
+`0.4.0-beta.24` (version code 27). It is not a tagged GitHub Release. The latest
+CLI release remains `v0.3.4`; beta.24 is a debug-signed review APK published on
+the beta branch and updater feed, not a production-signed Android release. Its
+APK v2 signer matches beta.23; device installation remains untested.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
@@ -16,7 +17,7 @@ the beta branch and updater feed, not a production-signed Android release.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archives and checksums published; automatic updater path is not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.4` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.4` archive and checksum published; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.23 (version code 26) is the current debug-signed review APK; beta updater feed is published; not production-signed or a GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.24 (version code 27) is the current debug-signed review APK; beta updater feed is published; signer matches beta.23; not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.5`; real-device compilation and runtime remain unverified |
 | Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app `0.1.0`; Arch `PKGBUILD` and vendored source archive are provided under `packaging/arch`; `makepkg`/`pacman` are unavailable here |
 
@@ -56,11 +57,12 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.23-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk), version code 26. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk.sha256) are stored on the `beta` branch. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Its APK v2 signature was verified, and the signer fingerprint matches beta.22; no physical Android device was available to test an in-place update. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK is [`dcode-0.4.0-beta.24-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.24-universal-debug.apk), version code 27. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.24-universal-debug.apk.sha256) are stored on the `beta` branch. The APK is 50,546,769 bytes with SHA-256 `c08362908dd728b42c47a0e3e1457af2b9e78f12b2e0f711215ee0b7e8e881ba`; its v2 signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.23. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. No physical Android device was available to test an in-place update; code 27 is expected to be eligible over beta.23/code 26. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
 Project search uses a bounded incremental Rust index for filename and text matches. It respects root and nested `.gitignore` rules, prunes ignored trees, detects file changes, and matches Unicode text case-insensitively. The native dialog debounces queries, discards stale results, and opens hits in the Project editor. Host-side tests and APK compilation passed; no Android device or emulator runtime test was performed.
 
 The Android implementation resolves supported SAF URIs to local shared-storage
+
 paths and is designed to route Rust file tools and the Project browser/editor to
 that path rather than an imported app-private copy; this direct route has not been
 verified on a physical device. This is ordinary filesystem access, not a

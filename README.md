@@ -25,7 +25,7 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.23` (version code 26). The Android review APK and in-app updater
+`0.4.0-beta.24` (version code 27). The Android review APK and in-app updater
 feed are published on the `beta` branch; it is not production-signed or a
 GitHub Release. Desktop downloads remain at the separately approved `v0.3.4`.
 
@@ -196,19 +196,20 @@ Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
 
 ### Android app (universal beta preview)
 
-The universal debug review APK `0.4.0-beta.23` (version code 26) is published on
+The universal debug review APK `0.4.0-beta.24` (version code 27) is published on
 the `beta` branch at
-[`dcode-0.4.0-beta.23-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk).
+[`dcode-0.4.0-beta.24-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.24-universal-debug.apk).
 The [in-app updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json)
-and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.23-universal-debug.apk.sha256)
-now point to beta.23. It compiles against Android API 37 (Android 17), targets
+and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.24-universal-debug.apk.sha256)
+now point to beta.24. It compiles against Android API 37 (Android 17), targets
 API 36, requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`,
-`x86_64`, and `x86`. It is 50,546,641 bytes with SHA-256
-`c26960232212cdb68dce4b4e86ef8f896ea66296b79eb448649147a6eb265449`. The APK
-is debug-signed; its APK v2 signature was verified and signer fingerprint
-matches beta.22. Beta.22 was version code 25, so an in-place update is expected
-to be eligible, but installation has not been tested on a device. Beta.23 is
-not production-signed or a GitHub Release asset. Previous APKs remain preserved.
+`x86_64`, and `x86`. The debug-signed APK is 50,546,769 bytes (SHA-256
+`c08362908dd728b42c47a0e3e1457af2b9e78f12b2e0f711215ee0b7e8e881ba`). Its APK v2
+signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48`
+matches beta.23. Since beta.23 is version code 26 and beta.24 is code 27, the
+updater should offer it as an in-place update; installation has not been tested
+on a device. Beta.24 is not production-signed or a GitHub Release asset. Previous
+APKs remain preserved.
 
 Beta.21 introduced ten independently reproduced, regression-tested fixes
 retained in this candidate: release checksums use the correct basename;

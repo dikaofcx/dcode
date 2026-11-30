@@ -357,9 +357,10 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeSaveProjectProv
         let settings = dcode_core::shared_provider::ProjectProviderSettings {
             model: java_string(&mut env, &model)?.trim().to_owned(),
             base_url: java_string(&mut env, &base_url)?.trim().to_owned(),
-            protocol: java_string(&mut env, &protocol)?.trim().to_ascii_lowercase(),
-            vision_model: (!vision_model.trim().is_empty())
-                .then(|| vision_model.trim().to_owned()),
+            protocol: java_string(&mut env, &protocol)?
+                .trim()
+                .to_ascii_lowercase(),
+            vision_model: (!vision_model.trim().is_empty()).then(|| vision_model.trim().to_owned()),
         };
         dcode_core::shared_provider::save_project_provider_settings(&workspace, &settings)
     })();
