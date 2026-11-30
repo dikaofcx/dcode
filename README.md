@@ -6,7 +6,7 @@
 
 **A fast, local-first coding agent written from scratch in Rust.**
 
-TUI · universal Android beta preview · 57 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google · vision adapter · SDK · daemon · eval harness
+TUI · native GTK4 Linux GUI · universal Android beta preview · 58 built-in tools · schema-aware MCP · LSP · OpenAI / Anthropic / Google / Ollama · vision adapter · SDK · daemon · eval harness
 
 [![CI](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml/badge.svg)](https://github.com/dikaofcx/dcode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
@@ -25,7 +25,7 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.21` (version code 24); it is not a public desktop release or a
+`0.4.0-beta.22` (version code 25); it is not a public desktop release or a
 production-signed APK until separately approved and published.
 
 ---
@@ -40,7 +40,8 @@ binary with the agent loop, tools, protocols, policy and UI in one place.
   background upload; its optional usage summary reads local session files in
   `.dcode/sessions/`.
 - **Provider-native.** OpenAI-compatible, Anthropic Messages and Google
-  `streamGenerateContent` are implemented directly, including tool calls.
+  `streamGenerateContent` are implemented directly, including tool calls;
+  Ollama's local `/api/chat` protocol is also supported.
 - **Real integrations.** MCP over stdio, LSP over stdio with correct
   `Content-Length` framing, Git, web fetch/search. Browser execution is disabled.
 - **Controlled side effects.** Workspace path guard, read-before-edit, atomic
@@ -54,16 +55,23 @@ compatibility, it can read provider/model details (including endpoint and API
 key settings) from `~/.config/opencode/opencode.json`; this is a settings input,
 not a dependency on or execution of OpenCode. Dcode's own configuration is
 `~/.config/dcode/dcode.json` (with project overrides in `.dcode/config.json`).
+For explicit cross-runtime sharing, `.dcode/provider.json` can hold only model,
+endpoint, protocol, and optional vision-model metadata. Android offers import and
+export for its supported protocols; Rust CLI, GTK, and Termux can read the file
+when they use the same local project path. API keys stay local and are never
+written to the shared file;
+see [configuration details](docs/CONFIGURATION.md#explicit-project-provider-sharing).
 
 ## Workspace
 
-Fourteen listed workspace member crates plus the root `dcode` package, two binaries
-(`dcode`, `dcode-daemon`), and a Python SDK client:
+Fourteen listed workspace member crates plus the root `dcode` package, four
+binaries (`dcode`, `dcode-daemon`, optional-feature `dcode-desktop`, and
+`dcode-mcp-server`), and a Python SDK client:
 
 - `dcode-core` — config, events, usage, shared types
 - `dcode-client` — streaming HTTP transport + scripted transport
 - `dcode-rpc` — JSON-RPC stdio, newline + LSP `Content-Length`
-- `dcode-tools` — 57 built-in tools
+- `dcode-tools` — 58 built-in tools
 - `dcode-agent` — agent loop, policy, compaction, session persistence
 - `dcode-harness` — scripted eval cases and reports
 - `dcode-tui` — ratatui full-screen interface
@@ -74,6 +82,9 @@ Fourteen listed workspace member crates plus the root `dcode` package, two binar
 - `dcode-update` — GitHub release self-update with SHA-256 verification, plus a guarded Termux source rebuild
 - `dcode-index` — incremental workspace text index for search
 - `dcode-desktop` — optional native GTK4 Linux GUI (`native-gui` feature)
+
+`dcode-mcp-server` is a separate read-only MCP binary exposing workspace
+metadata, file listing, and bounded file reads; see [its limits](docs/TOOLS.md#standalone-read-only-mcp-workspace-server).
 
 ## Features
 
@@ -91,7 +102,7 @@ Fourteen listed workspace member crates plus the root `dcode` package, two binar
 | MCP | `initialize`, `tools/list`, `tools/call` over stdio |
 | LSP | workspace symbols, definition, references, hover, completion, diagnostics, code actions, fixes, formatting, rename |
 | Policy | permission rules, approval `y/n/a`, deny list, hooks, opt-in Linux Bubblewrap sandbox (fails closed when unavailable) |
-| Input | image attachments via `@path.png` on all three protocols |
+| Input | image attachments via `@path.png` across the four Rust provider protocols, subject to model support |
 | Extensibility | local plugin manifests, skills, project memory in `.dcode/memory.md` |
 | Maintenance | `dcode update`, `dcode init`, shell completions |
 | Automation | `dcode run` batch prompts, `dcode review` a Git diff |
@@ -184,24 +195,27 @@ Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
 
 ### Android app (universal beta preview)
 
-The universal debug review APK `0.4.0-beta.21` (version code 24) is the
+The universal debug review APK `0.4.0-beta.22` (version code 25) is the
 current local candidate. It compiles against Android API 37.0, targets API 36,
 requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`, `x86_64`, and
-`x86`. It is 50,212,933 bytes with SHA-256
-`21f1fe4c769a7361e3c84c2e7c9a076840d99b15a5a9bce1a0a73b32ac55ba97`. The APK
-is debug-signed; its APK v2 signer certificate fingerprint matches beta.20.
-`apksigner` and Android device testing were unavailable, so full signature
-verification and in-place installation were not tested. It is not
-production-signed or a GitHub Release asset. Previous APKs remain preserved.
+`x86`. It is 50,524,601 bytes with SHA-256
+`fe9c22780a4590e6e77a76eec19af51c1dd25620ce917df4882c4b72a1f83d97`. The APK
+is debug-signed; `apksigner` verifies its APK v2 signature and its certificate
+fingerprint matches beta.21. No physical-device or in-place update test was
+available. It is not production-signed or a GitHub Release asset. Previous APKs
+remain preserved.
 
-This candidate adds ten independently reproduced, regression-tested fixes:
-release checksums use the correct basename; workspace search cannot escape
-through a symlink; atomic writes handle a predicted temporary-name collision;
-`process_kill` removes child processes; RPC answers LSP server requests; failed
-MCP connections can reconnect; context compaction keeps tool results with their
-calls; SSE parsing handles lone CR delimiters; `/export` refuses an outside
-symlink parent; and `/resume` refuses symlinked session files. See the
-[changelog](changelog/CHANGELOG.md) for the release-candidate record.
+Beta.21 introduced ten independently reproduced, regression-tested fixes
+retained in this candidate: release checksums use the correct basename;
+workspace search cannot escape through a symlink; atomic writes handle a
+predicted temporary-name collision; `process_kill` removes child processes; RPC
+answers LSP server requests; failed MCP connections can reconnect; context
+compaction keeps tool results with their calls; SSE parsing handles lone CR
+delimiters; `/export` refuses an outside symlink parent; and `/resume` refuses
+symlinked session files. Beta.22 also adds explicit, user-triggered import and
+export of non-secret provider metadata through `.dcode/provider.json`; API keys
+remain in Android Keystore or private CLI/GUI configuration and are not shared.
+See the [changelog](changelog/CHANGELOG.md) for the candidate record.
 
 Host-side Rust tests and four-ABI APK assembly passed. No Android device or
 emulator runtime test was available, so direct selected-Project access,
@@ -280,6 +294,8 @@ is selected in this order: `DCODE_HOME` (used as the directory itself),
 `$XDG_CONFIG_HOME/dcode`, then `$HOME/.config/dcode`. On Windows, `USERPROFILE`
 is used when `HOME` is not set. The project-level override is `.dcode/config.json`.
 Optional scalar settings there override user defaults; list settings are appended.
+The separate `.dcode/provider.json` sidecar supports explicit sharing of model,
+endpoint, protocol, and vision model only; it never contains API keys.
 
 This is a valid starter `dcode.json` using the same template as `dcode init`
 ([open the file](examples/dcode.json)):
@@ -317,6 +333,8 @@ options and supported `DCODE_*` environment variables can override saved default
 dcode --protocol openai    "hi"   # default, OpenAI-compatible
 dcode --protocol anthropic "hi"   # Anthropic Messages API
 dcode --protocol google    "hi"   # Google streamGenerateContent
+# after setting model to one installed in Ollama:
+dcode --protocol ollama    "hi"   # default endpoint: http://localhost:11434
 ```
 
 Environment equivalents: `DCODE_PROTOCOL`, `DCODE_MODEL`, `DCODE_BASE_URL`,
@@ -329,14 +347,14 @@ Standalone `models.json` discovery is not supported.
 
 ## Tools
 
-57 built-in tools:
+58 built-in tools:
 
 - **Files (14):** `read_file`, `read_many`, `write_file`, `append_file`,
   `edit_file`, `multi_edit`, `apply_workspace_edit`, `create_dir`, `delete_file`,
   `copy_file`, `move_file`, `list_files`, `search`, `file_info`
 - **Patch (1):** `apply_patch`
 - **Shell (1):** `run_command`
-- **Verify (2):** `run_tests`, `check`
+- **Verify (3):** `run_tests`, `check`, `json_validate`
 - **Background (5):** `run_background`, `process_output`, `process_wait`, `process_list`, `process_kill`
 - **Git (9):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_show`,
   `git_stage`, `git_unstage`, `git_commit`, `git_worktree`
@@ -618,11 +636,11 @@ See [SECURITY.md](SECURITY.md).
 ## Architecture
 
 ```text
-dcode / dcode-daemon / TUI
+dcode / dcode-daemon / TUI / dcode-desktop
         │
         ├── dcode-agent      loop, tools, policy, plan, compaction
-        │     ├── dcode-client   OpenAI / Anthropic / Google
-        │     ├── dcode-tools    57 tools + MCP/LSP/web/browser
+        │     ├── dcode-client   OpenAI / Anthropic / Google / Ollama
+        │     ├── dcode-tools    58 tools + MCP/LSP/web/browser
         │     │     └── dcode-rpc  JSON-RPC stdio
         │     └── dcode-core     config, settings, events
         ├── dcode-harness    scripted transport + eval runner
@@ -634,6 +652,9 @@ dcode / dcode-daemon / TUI
         ├── dcode-update     GitHub release self-update
         └── dcode-index      incremental workspace term index
 ```
+
+The separate `dcode-mcp-server` binary provides read-only workspace inspection;
+it is not an agent entry point and cannot modify files.
 
 More: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) · [`docs/PLATFORMS.md`](docs/PLATFORMS.md) · [`docs/TOOLS.md`](docs/TOOLS.md) · [`docs/DAEMON.md`](docs/DAEMON.md) · [`docs/AUTOMATION.md`](docs/AUTOMATION.md) · [`docs/UPDATING.md`](docs/UPDATING.md) · [`docs/TELEMETRY.md`](docs/TELEMETRY.md) · [`docs/DOCTOR.md`](docs/DOCTOR.md) · [`changelog/CHANGELOG.md`](changelog/CHANGELOG.md) · [`docs/`](docs/)
 

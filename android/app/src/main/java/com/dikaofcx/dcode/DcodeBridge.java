@@ -26,6 +26,11 @@ public final class DcodeBridge {
             String visionModel,
             MainActivity activity);
 
+    public static native String nativeSaveProjectProviderSettings(
+            String workspace, String model, String baseUrl, String protocol, String visionModel);
+
+    public static native String nativeLoadProjectProviderSettings(String workspace);
+
     public static native String nativePrompt(long sessionId, String prompt, MainActivity activity);
 
     public static native void nativeCloseSession(long sessionId);

@@ -755,6 +755,12 @@ impl ToolRegistry {
     pub fn schemas() -> Vec<Value> {
         vec![
             tool(
+                "json_validate",
+                "Validate a JSON string (maximum 1 MiB); return valid JSON pretty-printed, or a parse error location.",
+                json!({"json": {"type": "string", "maxLength": 1048576}}),
+                &["json"],
+            ),
+            tool(
                 "read_file",
                 "Read a UTF-8 text file in the workspace, with a 20,000-byte output cap; optionally select a 1-based line range.",
                 json!({"path": {"type": "string"}, "start_line": {"type": "integer", "minimum": 1}, "line_count": {"type": "integer", "minimum": 1, "maximum": 1000}}),
@@ -1146,6 +1152,7 @@ impl ToolRegistry {
                 .await;
         }
         match name {
+            "json_validate" => validate_json_argument(str_arg(args, "json")?),
             "list_skills" => {
                 let skills = load_workspace_skills(&self.workspace);
                 if skills.is_empty() {
@@ -2416,6 +2423,22 @@ fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: u
     }
 }
 
+const JSON_VALIDATE_INPUT_LIMIT: usize = 1024 * 1024;
+
+fn validate_json_argument(input: &str) -> Result<String> {
+    if input.len() > JSON_VALIDATE_INPUT_LIMIT {
+        return Err(anyhow!("JSON input exceeds the 1 MiB limit"));
+    }
+    let value: Value = serde_json::from_str(input).map_err(|error| {
+        anyhow!(
+            "invalid JSON at line {}, column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
+    serde_json::to_string_pretty(&value).map_err(Into::into)
+}
+
 fn p(fields: &[(&str, &str)]) -> Value {
     let mut props = serde_json::Map::new();
     for (name, kind) in fields {
@@ -2706,6 +2729,76 @@ fn detect_test_command(root: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_validate_registry_schema() {
+        let schema = ToolRegistry::schemas()
+            .into_iter()
+            .find(|v| v["function"]["name"] == "json_validate")
+            .unwrap();
+        assert_eq!(
+            schema["function"]["parameters"]["properties"]["json"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema["function"]["parameters"]["properties"]["json"]["maxLength"],
+            JSON_VALIDATE_INPUT_LIMIT
+        );
+        assert_eq!(
+            schema["function"]["parameters"]["required"],
+            json!(["json"])
+        );
+    }
+    #[test]
+    fn json_validate_pretty_formats_valid_input() {
+        assert_eq!(
+            validate_json_argument(r#"{"a":1,"b":[true]}"#).unwrap(),
+            "{\n  \"a\": 1,\n  \"b\": [\n    true\n  ]\n}"
+        );
+    }
+    #[test]
+    fn json_validate_invalid_reports_location_without_echo() {
+        let error = validate_json_argument("{\n  \"private-marker\": nope\n}")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("line 2") && error.contains("column"));
+        assert!(!error.contains("private-marker") && !error.contains("nope"));
+    }
+    #[test]
+    fn json_validate_enforces_one_mib_cap() {
+        assert!(
+            validate_json_argument(&(" ".repeat(JSON_VALIDATE_INPUT_LIMIT - 2) + "0 ")).is_ok()
+        );
+        assert!(
+            validate_json_argument(&(" ".repeat(JSON_VALIDATE_INPUT_LIMIT - 1) + "0 "))
+                .unwrap_err()
+                .to_string()
+                .contains("1 MiB limit")
+        );
+    }
+    #[tokio::test]
+    async fn json_validate_dispatch_does_not_change_workspace() {
+        let workspace = init_git_workspace();
+        let registry = ToolRegistry::new(workspace.clone(), Config::default());
+        let before = std::process::Command::new("git")
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap()
+            .stdout;
+        assert!(registry
+            .execute("json_validate", &json!({"json":"[1,2]"}))
+            .await
+            .is_ok());
+        let after = std::process::Command::new("git")
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .current_dir(&workspace)
+            .output()
+            .unwrap()
+            .stdout;
+        assert_eq!(before, after);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
 
     fn init_git_workspace() -> PathBuf {
         let stamp = SystemTime::now()

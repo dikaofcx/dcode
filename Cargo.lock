@@ -437,6 +437,7 @@ dependencies = [
  "dcode-tools",
  "dcode-tui",
  "dcode-update",
+ "libc",
  "serde_json",
  "sha2",
  "tokio",

@@ -72,7 +72,7 @@ struct Args {
     #[arg(long, global = true, default_value_t = 200_000)]
     max_chars: usize,
 
-    /// API wire protocol: openai, anthropic, or google.
+    /// API wire protocol: openai, anthropic, google, or ollama.
     #[arg(long, global = true, env = "DCODE_PROTOCOL")]
     protocol: Option<String>,
 
@@ -793,6 +793,20 @@ fn resolve_vision_model(
     Ok(Some(vision))
 }
 
+fn resolve_base_url(
+    explicit: Option<String>,
+    configured: Option<String>,
+    protocol: &str,
+) -> String {
+    explicit.or(configured).unwrap_or_else(|| {
+        if protocol.eq_ignore_ascii_case("ollama") {
+            "http://localhost:11434".to_owned()
+        } else {
+            "https://api.openai.com/v1".to_owned()
+        }
+    })
+}
+
 fn make_config(
     args: &Args,
     workspace: PathBuf,
@@ -807,17 +821,13 @@ fn make_config(
     let resolved = settings.resolve_model(&reference);
     let primary_provider = resolved.provider.clone();
     let model = resolved.model;
-    let base_url = args
-        .base_url
-        .clone()
-        .or(resolved.base_url)
-        .unwrap_or_else(|| "https://api.openai.com/v1".into());
     let protocol = args
         .protocol
         .clone()
         .or(resolved.protocol.clone())
         .or(settings.protocol.clone())
         .unwrap_or_else(|| "openai".into());
+    let base_url = resolve_base_url(args.base_url.clone(), resolved.base_url, &protocol);
     let api_key = choose_api_key(
         args.api_key.clone(),
         std::env::var("DCODE_API_KEY").ok(),
@@ -1840,11 +1850,11 @@ fn resolve_model_switch_with_keys(
         .or(settings.protocol.clone())
         .unwrap_or_else(|| "openai".into());
     let protocol = protocol_name.parse::<ApiProtocol>()?;
-    let base_url = overrides
-        .base_url
-        .clone()
-        .or(resolved.base_url.clone())
-        .unwrap_or_else(|| "https://api.openai.com/v1".into());
+    let base_url = resolve_base_url(
+        overrides.base_url.clone(),
+        resolved.base_url.clone(),
+        &protocol_name,
+    );
     let api_key = choose_api_key(
         overrides.api_key.clone(),
         dcode_api_key,
@@ -1892,9 +1902,40 @@ mod slash_dispatch_tests {
 
 #[cfg(test)]
 mod model_switch_tests {
-    use super::{resolve_model_switch_with_keys, ModelSwitchOverrides};
+    use super::{resolve_base_url, resolve_model_switch_with_keys, ModelSwitchOverrides};
     use dcode_client::ApiProtocol;
     use dcode_core::settings::{ProviderConfig, Settings};
+
+    #[test]
+    fn ollama_defaults_to_local_endpoint_unless_an_endpoint_is_configured() {
+        assert_eq!(
+            resolve_base_url(None, None, "ollama"),
+            "http://localhost:11434"
+        );
+        assert_eq!(
+            resolve_base_url(None, Some("http://custom:11434".into()), "ollama"),
+            "http://custom:11434"
+        );
+        assert_eq!(
+            resolve_base_url(Some("http://cli:11434".into()), None, "ollama"),
+            "http://cli:11434"
+        );
+
+        let settings = Settings {
+            protocol: Some("ollama".into()),
+            ..Settings::default()
+        };
+        let selected = resolve_model_switch_with_keys(
+            "qwen2.5-coder:7b",
+            &settings,
+            &ModelSwitchOverrides::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(selected.protocol, ApiProtocol::Ollama);
+        assert_eq!(selected.base_url, "http://localhost:11434");
+    }
 
     #[test]
     fn switching_provider_resolves_its_protocol_endpoint_and_key() {

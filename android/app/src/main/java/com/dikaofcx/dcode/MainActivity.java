@@ -1370,6 +1370,9 @@ public final class MainActivity extends Activity {
         addPageNote(content, "API requests use this endpoint. Selected prompts and project context are sent only when you submit. Accessibility actions require separate approval.");
         addPageButton(content, "Accessibility actions", this::accessibilityMenu);
         addPageButton(content, "Save settings", () -> saveSettings(model, baseUrl, protocol, visionModel, apiKey, clearKey));
+        addPageNote(content, "Optional Project sharing stores only model, endpoint, protocol, and vision model in .dcode/provider.json. API keys and environment-variable references are never exported; the saved Android API key stays encrypted on this device.");
+        addPageButton(content, "Export non-secret settings to Project", () -> exportProjectProviderSettings(model, baseUrl, protocol, visionModel));
+        addPageButton(content, "Import non-secret settings from Project", () -> importProjectProviderSettings(model, baseUrl, protocol, visionModel, clearKey));
         return page;
     }
 
@@ -3811,6 +3814,62 @@ public final class MainActivity extends Activity {
             toast("Settings saved for " + nextModel + ", but Dcode could not start the agent. Check the model and endpoint.");
         } else {
             toast("Provider settings saved for " + nextModel + ".");
+        }
+    }
+
+    private void exportProjectProviderSettings(EditText model, EditText baseUrl, EditText protocol,
+                                               EditText visionModel) {
+        if (projectTree == null || projectWorkspaceBlocked) {
+            toast("Connect a supported local Project folder before sharing settings.");
+            return;
+        }
+        try {
+            JSONObject result = new JSONObject(DcodeBridge.nativeSaveProjectProviderSettings(
+                    workspace.getAbsolutePath(), model.getText().toString().trim(),
+                    baseUrl.getText().toString().trim(), protocol.getText().toString().trim(),
+                    visionModel.getText().toString().trim()));
+            if (!result.optBoolean("ok")) {
+                toast("Could not export settings: " + result.optString("error", "invalid settings"));
+                return;
+            }
+            toast("Non-secret settings exported to .dcode/provider.json.");
+        } catch (Exception error) {
+            toast("Could not export Project settings: " + error.getMessage());
+        }
+    }
+
+    private void importProjectProviderSettings(EditText model, EditText baseUrl, EditText protocol,
+                                               EditText visionModel, CheckBox clearKey) {
+        if (projectTree == null || projectWorkspaceBlocked) {
+            toast("Connect a supported local Project folder before importing settings.");
+            return;
+        }
+        try {
+            JSONObject result = new JSONObject(DcodeBridge.nativeLoadProjectProviderSettings(
+                    workspace.getAbsolutePath()));
+            if (!result.optBoolean("ok")) {
+                toast("Could not import settings: " + result.optString("error", "invalid settings"));
+                return;
+            }
+            JSONObject shared = result.optJSONObject("settings");
+            if (shared == null) {
+                toast("This Project has no shared provider settings to import.");
+                return;
+            }
+            String sharedProtocol = shared.optString("protocol", "").toLowerCase(java.util.Locale.ROOT);
+            if (!sharedProtocol.equals("openai") && !sharedProtocol.equals("anthropic")
+                    && !sharedProtocol.equals("google")) {
+                toast("This protocol is not supported by the Android app; settings were not changed.");
+                return;
+            }
+            model.setText(shared.optString("model", ""));
+            baseUrl.setText(shared.optString("base_url", ""));
+            protocol.setText(sharedProtocol);
+            visionModel.setText(shared.isNull("vision_model") ? "" : shared.optString("vision_model", ""));
+            clearKey.setChecked(false);
+            toast("Shared settings loaded for review. Tap Save settings to apply; your saved API key stays local.");
+        } catch (Exception error) {
+            toast("Could not import Project settings: " + error.getMessage());
         }
     }
 

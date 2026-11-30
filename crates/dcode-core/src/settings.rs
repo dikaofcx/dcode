@@ -1,3 +1,4 @@
+use crate::shared_provider::{load_project_provider_settings, ProjectProviderSettings};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -190,6 +191,13 @@ impl Settings {
         self.plugins.extend(local.plugins);
     }
 
+    fn merge_shared_provider(&mut self, shared: ProjectProviderSettings) {
+        self.model = Some(shared.model);
+        self.base_url = Some(shared.base_url);
+        self.protocol = Some(shared.protocol);
+        self.vision_model = Some(shared.vision_model.unwrap_or_default());
+    }
+
     /// Return configured model references such as `openai/gpt-4o-mini`.
     pub fn model_names(&self) -> Vec<String> {
         let mut models = self.models.clone();
@@ -359,6 +367,9 @@ fn load_from_paths(global: Option<&Path>, workspace: &Path) -> Result<Settings> 
         let local: Settings = serde_json::from_str(&text)?;
         settings.merge(local);
     }
+    if let Some(shared) = load_project_provider_settings(workspace)? {
+        settings.merge_shared_provider(shared);
+    }
     let mut plugin_dirs = vec![config_directory().join("plugins")];
     plugin_dirs.push(workspace.join(".dcode").join("plugins"));
     for dir in plugin_dirs {
@@ -520,6 +531,46 @@ mod tests {
         assert_eq!(provider.protocol.as_deref(), Some("anthropic"));
         assert_eq!(provider.models, vec!["global-model", "project-model"]);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explicitly_shared_provider_overrides_only_non_secret_settings() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode-provider-share-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home_file = root.join("dcode.json");
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+        std::fs::write(
+            &home_file,
+            r#"{"model":"private-model","base_url":"https://private.example/v1","api_key":"local-only-key","protocol":"openai"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join(".dcode/provider.json"),
+            r#"{"model":"shared-model","base_url":"https://shared.example/v1","protocol":"anthropic","vision_model":null}"#,
+        )
+        .unwrap();
+
+        let settings = load_from_paths(Some(&home_file), &workspace).unwrap();
+        assert_eq!(settings.model.as_deref(), Some("shared-model"));
+        assert_eq!(
+            settings.base_url.as_deref(),
+            Some("https://shared.example/v1")
+        );
+        assert_eq!(settings.protocol.as_deref(), Some("anthropic"));
+        assert_eq!(settings.vision_model.as_deref(), Some(""));
+        assert_eq!(settings.api_key.as_deref(), Some("local-only-key"));
+        assert_eq!(
+            settings.resolve_model("shared-model").api_key.as_deref(),
+            Some("local-only-key")
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
