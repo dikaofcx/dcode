@@ -80,9 +80,11 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -94,6 +96,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
+import javax.net.ssl.HttpsURLConnection;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_IMPORT = 101;
@@ -148,6 +151,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService updaterWorker = Executors.newSingleThreadExecutor();
     private final ExecutorService projectSearchWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService markdownImageWorker = Executors.newFixedThreadPool(2);
     private LinearLayout appShell;
     private LinearLayout root;
     private FrameLayout pageHost;
@@ -2787,6 +2791,8 @@ public final class MainActivity extends Activity {
                 } else {
                     addMarkdownText(container, alt.isEmpty() ? "Image attachment unavailable." : alt, 14, COLOR_MUTED, false);
                 }
+            } else if (MarkdownImagePolicy.normalizeHttpsUrl(source) != null) {
+                addRemoteMarkdownImage(container, source, alt);
             } else if (isSafeExternalUrl(source)) {
                 String label = alt.isEmpty() ? "Open image" : alt;
                 addMarkdownText(container, "Image: [" + label + "](" + source + ")", size, color, bold);
@@ -2800,6 +2806,129 @@ public final class MainActivity extends Activity {
         } else if (cursor < value.length()) {
             addMarkdownText(container, value.substring(cursor), size, color, bold);
         }
+    }
+
+    private void addRemoteMarkdownImage(LinearLayout container, String source, String alt) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(0, dp(UiTokens.SPACE_4), 0, 0);
+
+        String description = alt.isEmpty() ? "remote image" : alt;
+        Button load = new Button(this);
+        load.setAllCaps(false);
+        load.setText("Load image: " + description);
+        load.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        load.setTextColor(COLOR_ACCENT);
+        load.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        load.setMinHeight(dp(UiTokens.TOUCH_TARGET));
+        load.setPadding(dp(12), dp(8), dp(12), dp(8));
+        load.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(withAlpha(COLOR_ACCENT, 42)),
+                round(COLOR_SURFACE_2, UiTokens.RADIUS_MD), null));
+        load.setContentDescription("Load remote image: " + description);
+
+        ImageView image = new ImageView(this);
+        image.setVisibility(View.GONE);
+        image.setContentDescription(alt.isEmpty() ? "Remote image" : alt);
+        image.setBackground(round(COLOR_BG, UiTokens.RADIUS_MD));
+        image.setClipToOutline(true);
+
+        TextView sourceLink = text("Open image source in browser", 12, COLOR_MUTED, false);
+        sourceLink.setTextIsSelectable(false);
+        sourceLink.setMinHeight(dp(32));
+        sourceLink.setPadding(dp(2), dp(4), dp(2), 0);
+        sourceLink.setOnClickListener(view -> new SafeMarkdownLinkSpan(source).onClick(view));
+        sourceLink.setContentDescription("Open remote image source in browser");
+
+        card.addView(load, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(image, new LinearLayout.LayoutParams(-1, -2));
+        card.addView(sourceLink, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.bottomMargin = dp(8);
+        container.addView(card, cardParams);
+
+        load.setOnClickListener(view -> {
+            load.setEnabled(false);
+            load.setText("Loading image…");
+            try {
+                markdownImageWorker.execute(() -> {
+                    Bitmap bitmap = downloadMarkdownImage(source);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (bitmap == null) {
+                            load.setEnabled(true);
+                            load.setText("Could not load image · tap to retry");
+                            return;
+                        }
+                        configureResponsiveImage(image, bitmap, dp(320));
+                        image.setVisibility(View.VISIBLE);
+                        load.setVisibility(View.GONE);
+                    });
+                });
+            } catch (RuntimeException rejected) {
+                load.setEnabled(true);
+                load.setText("Could not load image · tap to retry");
+            }
+        });
+    }
+
+    private Bitmap downloadMarkdownImage(String source) {
+        String currentUrl = MarkdownImagePolicy.normalizeHttpsUrl(source);
+        if (currentUrl == null) return null;
+        for (int redirect = 0; redirect <= 3; redirect++) {
+            HttpsURLConnection connection = null;
+            try {
+                connection = (HttpsURLConnection) new URL(currentUrl).openConnection();
+                connection.setConnectTimeout(8_000);
+                connection.setReadTimeout(10_000);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Accept", "image/png,image/jpeg,image/webp,image/gif");
+                int statusCode = connection.getResponseCode();
+                if (statusCode >= 300 && statusCode < 400) {
+                    String location = connection.getHeaderField("Location");
+                    currentUrl = MarkdownImagePolicy.resolveHttpsRedirect(currentUrl, location);
+                    if (currentUrl == null) return null;
+                    continue;
+                }
+                if (statusCode != HttpsURLConnection.HTTP_OK
+                        || !MarkdownImagePolicy.isSupportedContentType(connection.getContentType())) {
+                    return null;
+                }
+                long contentLength = connection.getContentLengthLong();
+                if (!MarkdownImagePolicy.isAllowedContentLength(contentLength)) return null;
+                byte[] encoded;
+                try (InputStream input = new BufferedInputStream(connection.getInputStream())) {
+                    encoded = readMarkdownImageBytes(input);
+                }
+                if (encoded.length == 0) return null;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(encoded, 0, encoded.length, bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = MarkdownImagePolicy.sampleSize(bounds.outWidth, bounds.outHeight);
+                options.inPreferredConfig = Bitmap.Config.RGB_565;
+                return BitmapFactory.decodeByteArray(encoded, 0, encoded.length, options);
+            } catch (Exception | OutOfMemoryError ignored) {
+                return null;
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private byte[] readMarkdownImageBytes(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8_192];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            if (output.size() > MarkdownImagePolicy.MAX_IMAGE_BYTES - read) {
+                throw new IOException("remote image exceeds byte limit");
+            }
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
     }
 
     private void addMarkdownText(LinearLayout container, String value, float size, int color, boolean bold) {
@@ -4837,6 +4966,7 @@ public final class MainActivity extends Activity {
         }
         projectSearchHandler.removeCallbacksAndMessages(null);
         projectSearchWorker.shutdownNow();
+        markdownImageWorker.shutdownNow();
         worker.shutdownNow();
         super.onDestroy();
     }
