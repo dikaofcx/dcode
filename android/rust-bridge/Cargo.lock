@@ -256,7 +256,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "dcode-agent"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "dcode-client",
@@ -269,13 +269,15 @@ dependencies = [
 
 [[package]]
 name = "dcode-android-bridge"
-version = "0.4.0-beta.1"
+version = "0.4.0-beta.15"
 dependencies = [
  "anyhow",
  "async-trait",
  "axum",
  "dcode-core",
+ "dcode-rpc",
  "dcode-sdk",
+ "dcode-tools",
  "dl-cloudflare-quick-tunnel",
  "jni",
  "reqwest",
@@ -287,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -300,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -310,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-index"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -319,16 +321,17 @@ dependencies = [
 
 [[package]]
 name = "dcode-rpc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
 name = "dcode-sdk"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -341,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-tools"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "dcode-core",

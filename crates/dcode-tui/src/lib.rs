@@ -452,7 +452,7 @@ fn view(app: &mut App, frame: &mut ratatui::Frame) {
         Span::styled(
             format!(
                 "{} · calls {} · {} · {} ",
-                app.usage.prompt_tokens + app.usage.completion_tokens,
+                app.usage.total_tokens(),
                 app.usage.calls,
                 if app.scroll == 0 {
                     "live"
@@ -566,7 +566,7 @@ fn render_sidebar(app: &App, frame: &mut ratatui::Frame, area: Rect, theme: Pale
     lines.push(styled(
         &format!(
             " usage  {} tok · {} calls",
-            app.usage.prompt_tokens + app.usage.completion_tokens,
+            app.usage.total_tokens(),
             app.usage.calls
         ),
         Color::Gray,
@@ -1136,16 +1136,16 @@ fn short_session(name: &str) -> String {
 }
 
 fn context_pct(usage: &Usage) -> u16 {
-    let total = usage.prompt_tokens + usage.completion_tokens;
+    let total = usage.total_tokens();
     ((total as f64 / 128_000.0) * 100.0).clamp(0.0, 100.0) as u16
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        activity_frame, handle_agent_event, handle_key, handle_paste, matching_commands,
-        next_char_boundary, previous_char_boundary, scroll_offset, short_session, view, App,
-        MAX_PASTE_BYTES,
+        activity_frame, context_pct, handle_agent_event, handle_key, handle_paste,
+        matching_commands, next_char_boundary, previous_char_boundary, scroll_offset,
+        short_session, view, App, MAX_PASTE_BYTES,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use dcode_core::{AgentEvent, Usage};
@@ -1245,6 +1245,16 @@ mod tests {
             short_session("にほんごのながい-session.json"),
             "にほんごのながい…"
         );
+    }
+
+    #[test]
+    fn context_percent_handles_saturated_usage_totals() {
+        let usage = Usage {
+            prompt_tokens: u64::MAX,
+            completion_tokens: u64::MAX,
+            ..Usage::default()
+        };
+        assert_eq!(context_pct(&usage), 100);
     }
 
     #[test]

@@ -52,9 +52,12 @@ curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
 By default it keeps the checkout at `~/.local/share/dcode`; set
 `DCODE_SOURCE_DIR` to choose another path. It reuses a valid checkout with the
 expected GitHub origin without pulling, resetting, or cleaning it. If the path
-already contains unrelated files, it stops and preserves them. On a new checkout,
-`DCODE_VERSION` can select a Git branch or tag. Git, Rust, and Cargo must already
-be installed in Termux.
+already contains unrelated files, it stops and preserves them; choose an unused
+`DCODE_SOURCE_DIR` or inspect and move those files yourself. The installer will
+not delete or overwrite them. On a new checkout, `DCODE_VERSION` can select a
+Git branch or tag. Git, Rust, and Cargo must already be installed in Termux.
+Builds default to one Cargo job to reduce peak memory use; `DCODE_BUILD_JOBS`
+accepts an integer from 1 to 64 as an override.
 
 Running `dcode update` fast-forwards the source checkout with `git pull
 --ff-only`, then runs the supported `./packaging/install.sh` installer. Before
@@ -75,10 +78,13 @@ git pull --ff-only
 ```
 
 Future updates can then use `dcode update`. A failed pull or build reports the
-error and does not claim that a new version was installed. This path is covered
-by unit tests but has not been verified on a physical Termux device. The Android
-APK is built from the same Rust SDK/core source but has its own JNI runtime; this
-installer and `dcode update` update the Termux CLI, not the APK.
+error and does not claim that a new version was installed. If the public source
+build fails, its checkout is retained and not cleaned; rerun the same installer
+command to retry without recloning or resetting. Cargo can reuse completed
+artifacts when available. This path is covered by unit tests but has not been
+verified on a physical Termux device. The Android APK is built from the same Rust
+SDK/core source but has its own JNI runtime; this installer and `dcode update`
+update the Termux CLI, not the APK.
 
 ## Install location and permissions
 

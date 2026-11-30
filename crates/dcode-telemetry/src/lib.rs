@@ -43,15 +43,21 @@ pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
             *report.models.entry(model.to_string()).or_default() += 1;
         }
         if let Some(usage) = value.get("usage") {
-            report.prompt_tokens += usage
-                .get("prompt_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            report.completion_tokens += usage
-                .get("completion_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            report.calls += usage.get("calls").and_then(Value::as_u64).unwrap_or(0);
+            report.prompt_tokens = report.prompt_tokens.saturating_add(
+                usage
+                    .get("prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            report.completion_tokens = report.completion_tokens.saturating_add(
+                usage
+                    .get("completion_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            report.calls = report
+                .calls
+                .saturating_add(usage.get("calls").and_then(Value::as_u64).unwrap_or(0));
         }
     }
     Ok(report)
@@ -85,6 +91,35 @@ mod tests {
         assert_eq!(report.models.get("m1"), Some(&2));
         assert_eq!(report.malformed, 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn summarize_saturates_extreme_usage_totals() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_tel_overflow_{stamp}"));
+        let dir = root.join(".dcode").join("sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        let max = serde_json::json!({
+            "usage": {
+                "prompt_tokens": u64::MAX,
+                "completion_tokens": u64::MAX,
+                "calls": u64::MAX
+            }
+        });
+        let one = serde_json::json!({
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "calls": 1}
+        });
+        std::fs::write(dir.join("max.json"), max.to_string()).unwrap();
+        std::fs::write(dir.join("one.json"), one.to_string()).unwrap();
+
+        let report = summarize(&root).unwrap();
+        assert_eq!(report.prompt_tokens, u64::MAX);
+        assert_eq!(report.completion_tokens, u64::MAX);
+        assert_eq!(report.calls, u64::MAX);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

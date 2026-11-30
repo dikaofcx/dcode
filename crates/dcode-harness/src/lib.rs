@@ -217,8 +217,8 @@ async fn run_case(case: &Case, base: &Config) -> CaseResult {
             Ok(actual) if &actual == expected => {}
             Ok(actual) => reasons.push(format!(
                 "file {rel} mismatch: got {:?}, expected {:?}",
-                &actual[..actual.len().min(60)],
-                &expected[..expected.len().min(60)]
+                diagnostic_preview(&actual, 60),
+                diagnostic_preview(expected, 60)
             )),
             Err(e) => reasons.push(format!("file {rel} missing: {e}")),
         }
@@ -232,6 +232,14 @@ async fn run_case(case: &Case, base: &Config) -> CaseResult {
         duration_ms: 0,
         reason: reasons.join("; "),
     }
+}
+
+fn diagnostic_preview(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 async fn prepare_seed_files(root: &Path, seed_files: &HashMap<String, String>) -> Result<()> {
@@ -310,6 +318,15 @@ mod tests {
             expect_error: false,
             expect_no_tools: Vec::new(),
         }
+    }
+
+    #[test]
+    fn mismatch_diagnostic_preview_never_splits_utf8() {
+        let crossing = format!("{}é", "a".repeat(59));
+        assert_eq!(diagnostic_preview(&crossing, 60), &crossing[..59]);
+
+        let boundary = format!("{}é", "a".repeat(60));
+        assert_eq!(diagnostic_preview(&boundary, 60), &boundary[..60]);
     }
 
     #[tokio::test]

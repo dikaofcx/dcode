@@ -4,7 +4,7 @@
 #   curl -fsSL https://dikaofcx.github.io/dcode/install.sh | sh
 #
 # Env:
-#   DCODE_VERSION=v0.2.19   pin a desktop release or Termux source tag
+#   DCODE_VERSION=v0.3.1   pin a desktop release or Termux source tag
 #   DCODE_DIR=~/.local/bin  desktop install destination
 #   DCODE_REPO=owner/name   override repo (default dikaofcx/dcode)
 #   DCODE_SOURCE_DIR=path   Termux source checkout (default ~/.local/share/dcode)
@@ -54,9 +54,9 @@ if [ "$is_termux" -eq 1 ]; then
         if source_is_empty_dir "$source_dir"; then
             say "dcode: using empty source directory $source_dir"
         else
-            [ -d "$source_dir" ] || die "source path exists but is not a directory: $source_dir (nothing was changed)"
+            [ -d "$source_dir" ] || die "source path exists but is not a directory: $source_dir (preserved unchanged; choose an unused DCODE_SOURCE_DIR or inspect and move it yourself)"
             [ -f "$source_dir/Cargo.toml" ] && [ -f "$source_dir/packaging/install.sh" ] \
-                || die "source path already exists but is not a Dcode checkout: $source_dir (nothing was removed; set DCODE_SOURCE_DIR to another path)"
+                || die "source path already exists but is not a Dcode checkout: $source_dir (preserved unchanged; for example, export DCODE_SOURCE_DIR=\"\$HOME/.local/share/dcode-alt\" before rerunning; inspect/back up and move the old files yourself if you want to reuse this path; the installer will not delete or overwrite them)"
             git_root=$(git -C "$source_dir" rev-parse --show-toplevel 2>/dev/null) \
                 || die "source path is not a Git checkout: $source_dir (nothing was changed)"
             actual_source=$(CDPATH= cd -P "$source_dir" && pwd) \
@@ -100,7 +100,7 @@ if [ "$is_termux" -eq 1 ]; then
         TERMUX__PREFIX="$termux_prefix" \
         PREFIX="${PREFIX:-$termux_prefix}" \
             ./packaging/install.sh
-    ) || die "Termux source build failed; the checkout was retained at $source_dir"
+    ) || die "Termux source build failed; the checkout remains at $source_dir and was not cleaned. Rerun this installer to retry without recloning, resetting, or cleaning it; Cargo can reuse any completed artifacts."
     say "dcode: Termux CLI installed from $source_dir"
     say "dcode: APK and CLI use the shared Rust core/SDK source, but install and update separately"
     exit 0

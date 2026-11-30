@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0-beta.15
+- Bumped the universal Android review build to version code 18, preserving beta.14's debug signing certificate so beta.14 can update in place.
+- Added direct Project access for supported local shared-storage folders, an in-app Project file browser/editor, ZIP merge support, Termux command/process integration, and saved-session controls. These Android/Termux behaviors remain unverified on a physical device.
+- Polished the Call page with an elapsed/on-device status chip, color-coded live Listening/Thinking/Speaking state, adaptive orb, microphone-level meter, and responsive Mute/End controls; action buttons wrap on narrow layouts and retain accessible tap targets. UI behavior is build-validated only, not device-tested.
+- Fixed 14 Rust issues across context-token overflow, text/image handling, saved-session IDs, rewind pruning, RPC/process handling, TUI behavior, and installer retries/job limits; added regression coverage.
+- Updated the Android updater manifest, download metadata, and public site copy for the new build. The APK is a debug-signed review artifact, not production-signed.
+- Host-side Rust, installer, site, and Android APK build validation passed; no Android device/emulator, Termux, direct Project-folder, LSP/MCP, or process-lifecycle runtime test was performed.
+
+## 0.3.1
+- Fixed 14 Rust issues in shared CLI/Termux and Android engine modules, including bounded context-token accounting, Unicode-safe text/image handling, saved-session identifiers, deterministic rewind pruning, RPC framing/process handling, TUI feedback, and resumable installer behavior.
+- Added regression tests for the corrected paths and aligned the source package version with the Termux build.
+
 ## 0.4.0-beta.14
 
 - Fixed public-tunnel password gating to read the active server authentication state after Save; the 12-Unicode-scalar minimum remains enforced, with tests for 11/12 emoji and changed-password state.
@@ -36,7 +48,7 @@
 - Added native Windows source installation and CMD shell selection, plus native Windows build and cross-platform compile checks in CI.
 - Configured a six-target Linux, macOS and Windows release pipeline, added checksum-verifying release installers, and extended updater target and Windows asset-name selection. These changes are not yet published as a release; Windows self-replacement and other non-Linux-x86_64 runtime paths remain unverified. Termux uses the source installer, not the Linux release binary; see `docs/PLATFORMS.md`.
 - Made requested command sandboxing fail closed when Linux bubblewrap is unavailable or the current platform does not support it; added Termux Rust/compiler versus host-std version preflight to the source installer.
-- Limited Termux source builds to two Cargo jobs by default to reduce peak memory use; `DCODE_BUILD_JOBS` accepts an override from 1 to 64. Installer tests are mocked and do not verify a real Android device build.
+- Defaulted Termux source builds to one Cargo job to reduce peak memory use; `DCODE_BUILD_JOBS` accepts an override from 1 to 64. A failed bootstrap build can be retried from its retained checkout, and non-checkout paths remain untouched with clearer alternate-path guidance. Mocked installer tests do not verify a real Android device build.
 - Improved `dcode update` on Android/Termux to explain the source rebuild path before making a release request; GitHub HTTP errors now report available response and rate-limit details without assuming why a request failed. Android release binaries are not available.
 - Made the updater require an exact downloaded binary version match instead of accepting a version substring.
 - Made Unix release checksum generation compatible with macOS, and sourced notes for newly created releases from the exact version's changelog section; the six-target release workflow remains unverified end-to-end.

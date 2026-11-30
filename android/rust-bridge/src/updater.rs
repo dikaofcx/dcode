@@ -262,7 +262,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let status = status.to_owned();
         let worker = std::thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else { return };
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let mut request = [0u8; 1024];
             let _ = stream.read(&mut request);
@@ -316,24 +318,46 @@ mod tests {
         let mut manifest = valid_manifest();
         manifest.version_name = "0.4.0-beta.test".to_owned();
         manifest.version_code = 17;
-        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&manifest).unwrap(), Duration::ZERO);
-        assert_eq!(check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::Available(manifest.clone()));
+        let (url, worker) = serve_manifest(
+            "200 OK",
+            serde_json::to_vec(&manifest).unwrap(),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(),
+            UpdateCheck::Available(manifest.clone())
+        );
         worker.join().unwrap();
 
-        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&manifest).unwrap(), Duration::ZERO);
-        assert_eq!(check_local(&url, 17, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::UpToDate);
+        let (url, worker) = serve_manifest(
+            "200 OK",
+            serde_json::to_vec(&manifest).unwrap(),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            check_local(&url, 17, 36, Duration::from_secs(2)).unwrap(),
+            UpdateCheck::UpToDate
+        );
         worker.join().unwrap();
 
         let mut unsupported = manifest;
         unsupported.min_sdk = 37;
-        let (url, worker) = serve_manifest("200 OK", serde_json::to_vec(&unsupported).unwrap(), Duration::ZERO);
-        assert_eq!(check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(), UpdateCheck::Incompatible);
+        let (url, worker) = serve_manifest(
+            "200 OK",
+            serde_json::to_vec(&unsupported).unwrap(),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            check_local(&url, 16, 36, Duration::from_secs(2)).unwrap(),
+            UpdateCheck::Incompatible
+        );
         worker.join().unwrap();
     }
 
     #[test]
     fn fetch_reports_http_parse_and_timeout_failures() {
-        let (url, worker) = serve_manifest("503 Service Unavailable", b"{}".to_vec(), Duration::ZERO);
+        let (url, worker) =
+            serve_manifest("503 Service Unavailable", b"{}".to_vec(), Duration::ZERO);
         assert!(check_local(&url, 16, 36, Duration::from_secs(2)).is_err());
         worker.join().unwrap();
 

@@ -1,5 +1,6 @@
 use dcode_core::{AgentEvent, Approval, Approver, Config, ResolvedModel};
 use dcode_sdk::{Session, SessionBuilder};
+use dcode_tools::{ShellResult, ShellRunner};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
@@ -7,10 +8,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::runtime::Runtime;
 
 mod server;
 mod server_auth;
+mod termux_broker;
 mod updater;
 mod voice_call;
 
@@ -21,6 +24,105 @@ static VOICE_CALL: OnceLock<Mutex<voice_call::VoiceCallController>> = OnceLock::
 struct NativeSession {
     runtime: Runtime,
     session: Session,
+    _router_registration: WorkspaceRouterRegistration,
+}
+
+struct WorkspaceRouterRegistration {
+    owner: i64,
+}
+
+impl Drop for WorkspaceRouterRegistration {
+    fn drop(&mut self) {
+        let _ = dcode_tools::unregister_workspace_shell_runner(self.owner);
+        let _ = dcode_rpc::unregister_workspace_process_spawner(self.owner);
+    }
+}
+
+struct TermuxShellRunner {
+    vm: Arc<JavaVM>,
+    activity: GlobalRef,
+}
+
+impl ShellRunner for TermuxShellRunner {
+    fn run(
+        &self,
+        workspace: &Path,
+        script: &str,
+        timeout: Duration,
+    ) -> anyhow::Result<ShellResult> {
+        let mut env = self.vm.attach_current_thread()?;
+        let command = env.new_string(script)?;
+        let command_object: JObject<'_> = command.into();
+        let directory = env.new_string(workspace.to_string_lossy().as_ref())?;
+        let directory_object: JObject<'_> = directory.into();
+        let timeout_ms = timeout.as_millis().min(i64::MAX as u128) as jlong;
+        let response = env
+            .call_method(
+                self.activity.as_obj(),
+                "runTermuxCommand",
+                "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;",
+                &[
+                    JValue::Object(&command_object),
+                    JValue::Object(&directory_object),
+                    JValue::Long(timeout_ms),
+                ],
+            )?
+            .l()?;
+        let response = JString::from(response);
+        let response = env.get_string(&response)?.to_string_lossy().into_owned();
+        let value: serde_json::Value = serde_json::from_str(&response)?;
+        Ok(ShellResult {
+            exit_code: value
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(-1) as i32,
+            stdout: value
+                .get("stdout")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            stderr: value
+                .get("stderr")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        })
+    }
+}
+
+struct RejectUnregisteredShellRunner;
+
+impl ShellRunner for RejectUnregisteredShellRunner {
+    fn run(
+        &self,
+        workspace: &Path,
+        _script: &str,
+        _timeout: Duration,
+    ) -> anyhow::Result<ShellResult> {
+        Err(anyhow::anyhow!(
+            "Termux shell backend is not registered for workspace {}",
+            workspace.display()
+        ))
+    }
+}
+
+struct RejectUnregisteredProcessSpawner;
+
+#[async_trait::async_trait]
+impl dcode_rpc::ProcessSpawner for RejectUnregisteredProcessSpawner {
+    async fn spawn(
+        &self,
+        _program: &str,
+        _args: &[String],
+        _env: &HashMap<String, String>,
+        cwd: &Path,
+        _mode: dcode_rpc::ProcessMode,
+    ) -> anyhow::Result<dcode_rpc::SpawnedProcess> {
+        Err(anyhow::anyhow!(
+            "Termux process backend is not registered for workspace {}",
+            cwd.display()
+        ))
+    }
 }
 
 fn android_status_for_agent_event(event: &AgentEvent) -> Option<&'static str> {
@@ -40,7 +142,9 @@ fn android_status_for_agent_event(event: &AgentEvent) -> Option<&'static str> {
 }
 
 fn notify_android_status(env: &mut JNIEnv<'_>, activity: &JObject<'_>, code: &str) {
-    let Ok(status) = env.new_string(code) else { return };
+    let Ok(status) = env.new_string(code) else {
+        return;
+    };
     let status_object: JObject<'_> = status.into();
     let _ = env.call_method(
         activity,
@@ -139,6 +243,7 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCreateSession(
     vision_model: JString<'_>,
     activity: JObject<'_>,
 ) -> jlong {
+    let mut registration_owner = None;
     let result = (|| -> anyhow::Result<i64> {
         let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
         let model = java_string(&mut env, &model)?;
@@ -160,13 +265,13 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCreateSession(
             })
         };
         std::fs::create_dir_all(&workspace)?;
-        let vm = env.get_java_vm()?;
+        let vm = Arc::new(env.get_java_vm()?);
         let activity = env.new_global_ref(activity)?;
         let config = Config {
             model,
             base_url,
             api_key,
-            workspace,
+            workspace: workspace.clone(),
             protocol,
             vision_model,
             auto_approve: false,
@@ -174,26 +279,54 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeCreateSession(
             persist_sessions: true,
             ..Config::default()
         };
-        let approver = Arc::new(AndroidApprover {
-            vm: Arc::new(vm),
-            activity,
-        });
+        dcode_tools::set_shell_runner(Some(Arc::new(RejectUnregisteredShellRunner)));
+        dcode_rpc::set_process_spawner(Some(Arc::new(RejectUnregisteredProcessSpawner)));
+        let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        registration_owner = Some(id);
+        dcode_tools::register_workspace_shell_runner(
+            &workspace,
+            id,
+            Arc::new(TermuxShellRunner {
+                vm: vm.clone(),
+                activity: activity.clone(),
+            }),
+        )?;
+        dcode_rpc::register_workspace_process_spawner(
+            &workspace,
+            id,
+            Arc::new(termux_broker::TermuxBrokerSpawner::new(
+                vm.clone(),
+                activity.clone(),
+                workspace.clone(),
+            )),
+        )?;
+        let approver = Arc::new(AndroidApprover { vm, activity });
         let session = SessionBuilder::new(config).approver(approver).open()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         sessions()
             .lock()
             .map_err(|_| anyhow::anyhow!("Android session registry lock was poisoned"))?
-            .insert(id, Arc::new(Mutex::new(NativeSession { runtime, session })));
+            .insert(
+                id,
+                Arc::new(Mutex::new(NativeSession {
+                    runtime,
+                    session,
+                    _router_registration: WorkspaceRouterRegistration { owner: id },
+                })),
+            );
         Ok(id)
     })();
 
     match result {
         Ok(id) => id,
         Err(error) => {
+            if let Some(owner) = registration_owner {
+                let _ = dcode_tools::unregister_workspace_shell_runner(owner);
+                let _ = dcode_rpc::unregister_workspace_process_spawner(owner);
+            }
             let _ = env.throw_new("java/lang/IllegalStateException", error_string(error));
             0
         }
@@ -225,7 +358,9 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativePrompt(
     let response = match native {
         Some(native) => match native.lock() {
             Ok(mut native) => {
-                let NativeSession { runtime, session } = &mut *native;
+                let NativeSession {
+                    runtime, session, ..
+                } = &mut *native;
                 let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
                 runtime.block_on(async {
                     let prompt_future = session.prompt_with_events(&prompt, &event_tx);
@@ -339,6 +474,67 @@ pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeListSessions(
     match result {
         Ok(value) => into_java_string(&mut env, value),
         Err(error) => into_java_string(&mut env, error_string(error)),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeRenameSavedSession(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    session_id: jlong,
+    workspace: JString<'_>,
+    old_id: JString<'_>,
+    new_id: JString<'_>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
+        let old_id = java_string(&mut env, &old_id)?;
+        let new_id = java_string(&mut env, &new_id)?;
+        let active = sessions()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Android session list lock was poisoned"))?
+            .get(&session_id)
+            .cloned();
+        if let Some(active) = active {
+            let mut active = active
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Android session lock was poisoned"))?;
+            if active.session.session_id() == old_id.as_str() {
+                let message = match active.session.slash(&format!("/rename {new_id}")) {
+                    dcode_sdk::CommandOutcome::Handled(message) => message,
+                    _ => "rename command was not handled".to_owned(),
+                };
+                if message.starts_with("renamed session to ") {
+                    return Ok(message);
+                }
+                return Err(anyhow::anyhow!(message));
+            }
+        }
+        server::rename_saved_session(&workspace, &old_id, &new_id)?;
+        Ok("Session renamed.".to_owned())
+    })();
+    match result {
+        Ok(value) => into_java_string(&mut env, value),
+        Err(error) => into_java_string(&mut env, format!("Dcode error: {error}")),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dikaofcx_dcode_DcodeBridge_nativeDeleteSavedSession(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    workspace: JString<'_>,
+    saved_id: JString<'_>,
+) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let workspace = PathBuf::from(java_string(&mut env, &workspace)?);
+        let saved_id = java_string(&mut env, &saved_id)?;
+        server::delete_saved_session(&workspace, &saved_id)?;
+        Ok("Session deleted.".to_owned())
+    })();
+    match result {
+        Ok(value) => into_java_string(&mut env, value),
+        Err(error) => into_java_string(&mut env, format!("Dcode error: {error}")),
     }
 }
 
@@ -535,7 +731,10 @@ mod android_status_tests {
         assert_eq!(android_status_for_agent_event(&read), Some("reading_files"));
 
         let response = AgentEvent::Delta("sensitive generated text".into());
-        assert_eq!(android_status_for_agent_event(&response), Some("responding"));
+        assert_eq!(
+            android_status_for_agent_event(&response),
+            Some("responding")
+        );
 
         let notice = AgentEvent::Notice("private notice payload".into());
         assert_eq!(android_status_for_agent_event(&notice), None);

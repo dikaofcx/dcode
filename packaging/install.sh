@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 # relying on either prefix variable alone in other environments.
 if [[ -n "${TERMUX_VERSION:-}" ]]; then
     termux_prefix="${TERMUX__PREFIX:-${PREFIX:-}}"
-    termux_build_jobs="${DCODE_BUILD_JOBS:-2}"
+    # One Rust compiler process is the safer default on memory-constrained phones.
+    termux_build_jobs="${DCODE_BUILD_JOBS:-1}"
     if [[ ! "$termux_build_jobs" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]]; then
         printf 'Invalid DCODE_BUILD_JOBS value: %s. Use an integer from 1 to 64.\n' \
             "$termux_build_jobs" >&2
@@ -27,6 +28,7 @@ if [[ -n "${TERMUX_VERSION:-}" ]]; then
             exit 1
         fi
     fi
+    printf 'Building Termux release with %s Cargo job(s)...\n' "$termux_build_jobs"
 fi
 
 if [[ -n "${termux_build_jobs:-}" ]]; then

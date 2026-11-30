@@ -2,15 +2,96 @@ pub mod integrations;
 
 use anyhow::{anyhow, Result};
 use dcode_core::{cap, Config, Risk};
+use dcode_rpc::{spawn_process, spawn_shell_process, ProcessControl, ProcessMode};
 use integrations::{Integrations, McpTool};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+
+/// Result returned by an installed synchronous shell runner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellResult {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Injectable synchronous execution backend for selected workspace checks.
+pub trait ShellRunner: Send + Sync {
+    fn run(&self, workspace: &Path, script: &str, timeout: Duration) -> Result<ShellResult>;
+}
+
+static SHELL_RUNNER: OnceLock<RwLock<Option<Arc<dyn ShellRunner>>>> = OnceLock::new();
+
+/// Install or clear the process-wide shell runner.
+pub fn set_shell_runner(runner: Option<Arc<dyn ShellRunner>>) {
+    *SHELL_RUNNER
+        .get_or_init(|| RwLock::new(None))
+        .write()
+        .expect("shell runner lock poisoned") = runner;
+}
+
+/// Register the Android shell runner for one exact workspace and owning session.
+pub fn register_workspace_shell_runner(
+    workspace: &Path,
+    owner: i64,
+    runner: Arc<dyn ShellRunner>,
+) -> Result<()> {
+    let mut workspaces = WORKSPACE_SHELL_RUNNERS
+        .get_or_init(|| RwLock::new(HashMap::new()))
+        .write()
+        .map_err(|_| anyhow!("workspace shell runner registry lock was poisoned"))?;
+    let registrations = workspaces
+        .entry(workspace.as_os_str().to_os_string())
+        .or_default();
+    registrations.retain(|(registered_owner, _)| *registered_owner != owner);
+    registrations.push((owner, runner));
+    Ok(())
+}
+
+/// Remove one session's workspace shell runner without disturbing other sessions.
+pub fn unregister_workspace_shell_runner(owner: i64) -> Result<()> {
+    let Some(registry) = WORKSPACE_SHELL_RUNNERS.get() else {
+        return Ok(());
+    };
+    let mut workspaces = registry
+        .write()
+        .map_err(|_| anyhow!("workspace shell runner registry lock was poisoned"))?;
+    workspaces.retain(|_, registrations| {
+        registrations.retain(|(registered_owner, _)| *registered_owner != owner);
+        !registrations.is_empty()
+    });
+    Ok(())
+}
+
+fn installed_shell_runner(workspace: &Path) -> Option<Arc<dyn ShellRunner>> {
+    let workspace_runner = WORKSPACE_SHELL_RUNNERS.get().and_then(|registry| {
+        registry.read().ok().and_then(|workspaces| {
+            workspaces
+                .get(workspace.as_os_str())
+                .and_then(|registrations| registrations.last())
+                .map(|(_, runner)| runner.clone())
+        })
+    });
+    if workspace_runner.is_some() {
+        return workspace_runner;
+    }
+    SHELL_RUNNER
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|runner| runner.clone()))
+}
+
+fn shell_quote_argument(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
 
 /// Construct the host shell invocation used by command tools and hooks.
 pub fn shell_command(script: &str) -> tokio::process::Command {
@@ -48,7 +129,13 @@ fn validate_command_sandbox(is_linux: bool, bwrap_available: bool) -> Result<()>
 
 #[cfg(test)]
 mod shell_platform_tests {
-    use super::shell_command;
+    use super::{
+        installed_shell_runner, register_workspace_shell_runner, shell_command,
+        unregister_workspace_shell_runner, ShellResult, ShellRunner,
+    };
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn shell_command_uses_the_host_interpreter() {
@@ -69,6 +156,48 @@ mod shell_platform_tests {
         assert!(super::validate_command_sandbox(false, true).is_err());
         assert!(super::validate_command_sandbox(true, false).is_err());
         assert!(super::validate_command_sandbox(true, true).is_ok());
+    }
+
+    struct TestRunner;
+
+    impl ShellRunner for TestRunner {
+        fn run(
+            &self,
+            _workspace: &Path,
+            _script: &str,
+            _timeout: Duration,
+        ) -> anyhow::Result<ShellResult> {
+            unreachable!("routing regression test does not execute a command")
+        }
+    }
+
+    #[test]
+    fn concurrent_sessions_keep_shell_runners_bound_to_their_workspace() {
+        let owner_a = 2_000_000 + i64::from(std::process::id());
+        let owner_b = owner_a + 1;
+        let workspace_a = PathBuf::from(format!("/tmp/dcode-shell-project-a-{owner_a}"));
+        let workspace_b = PathBuf::from(format!("/tmp/dcode-shell-project-b-{owner_a}"));
+        let runner_a: Arc<dyn ShellRunner> = Arc::new(TestRunner);
+        let runner_b: Arc<dyn ShellRunner> = Arc::new(TestRunner);
+
+        register_workspace_shell_runner(&workspace_a, owner_a, runner_a.clone()).unwrap();
+        register_workspace_shell_runner(&workspace_b, owner_b, runner_b.clone()).unwrap();
+
+        assert!(Arc::ptr_eq(
+            &installed_shell_runner(&workspace_a).unwrap(),
+            &runner_a
+        ));
+        assert!(Arc::ptr_eq(
+            &installed_shell_runner(&workspace_b).unwrap(),
+            &runner_b
+        ));
+
+        unregister_workspace_shell_runner(owner_a).unwrap();
+        assert!(Arc::ptr_eq(
+            &installed_shell_runner(&workspace_b).unwrap(),
+            &runner_b
+        ));
+        unregister_workspace_shell_runner(owner_b).unwrap();
     }
 }
 
@@ -246,10 +375,20 @@ pub fn read_workspace_skill(workspace: &Path, name: &str) -> Result<String> {
 }
 
 struct Background {
-    child: tokio::process::Child,
+    control: Box<dyn ProcessControl>,
+    _stdin: Option<dcode_rpc::BoxAsyncWrite>,
     log: PathBuf,
     command: String,
     started: Instant,
+    output_tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        for task in &self.output_tasks {
+            task.abort();
+        }
+    }
 }
 
 fn tail_text(text: &str, max_bytes: usize) -> String {
@@ -327,6 +466,23 @@ async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
     tail_text(&String::from_utf8_lossy(&bytes), max_bytes)
 }
 
+async fn copy_process_output(
+    mut source: dcode_rpc::BoxAsyncRead,
+    output: Arc<Mutex<tokio::fs::File>>,
+) {
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = match source.read(&mut buffer).await {
+            Ok(0) | Err(_) => return,
+            Ok(count) => count,
+        };
+        let mut file = output.lock().await;
+        if file.write_all(&buffer[..count]).await.is_err() {
+            return;
+        }
+    }
+}
+
 pub struct ToolRegistry {
     pub workspace: PathBuf,
     pub config: Config,
@@ -344,6 +500,81 @@ impl ToolRegistry {
             processes: Mutex::new(HashMap::new()),
             mcp_aliases: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn execute_shell_script(
+        &self,
+        script: &str,
+        timeout: Duration,
+        timeout_message: String,
+    ) -> Result<ShellResult> {
+        self.execute_shell_script_at(&self.workspace, script, timeout, timeout_message)
+            .await
+    }
+
+    async fn execute_shell_script_at(
+        &self,
+        cwd: &Path,
+        script: &str,
+        timeout: Duration,
+        timeout_message: String,
+    ) -> Result<ShellResult> {
+        let runner = if self.config.sandbox_commands {
+            None
+        } else {
+            installed_shell_runner(&self.workspace)
+        };
+        if let Some(runner) = runner {
+            let working_directory = cwd.to_path_buf();
+            let script = script.to_string();
+            return tokio::task::spawn_blocking(move || {
+                runner.run(&working_directory, &script, timeout)
+            })
+            .await
+            .map_err(|e| anyhow!("shell runner task failed: {e}"))?;
+        }
+        if self.config.sandbox_commands {
+            require_command_sandbox()?;
+            if !cwd.starts_with(&self.workspace) {
+                return Err(anyhow!("shell working directory is outside the workspace"));
+            }
+            let ws = &self.workspace;
+            let mut command = tokio::process::Command::new("/usr/bin/bwrap");
+            command
+                .args([
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--tmpfs",
+                    "/tmp",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "--bind",
+                ])
+                .arg(ws)
+                .arg(ws)
+                .args(["--unshare-all", "--die-with-parent", "--chdir"])
+                .arg(cwd)
+                .args(["sh", "-c"])
+                .arg(script)
+                .current_dir(cwd);
+            let out = output_with_timeout(&mut command, timeout, timeout_message).await?;
+            return Ok(ShellResult {
+                exit_code: out.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        let mut command = shell_command(script);
+        command.current_dir(cwd);
+        let out = output_with_timeout(&mut command, timeout, timeout_message).await?;
+        Ok(ShellResult {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
     }
 
     fn mcp_call_denied(&self, args: &Value) -> bool {
@@ -443,6 +674,8 @@ impl ToolRegistry {
             | "lsp_formatting"
             | "run_command"
             | "run_background"
+            | "run_tests"
+            | "check"
             | "mcp_call" => true,
             "git_worktree" => args.get("action").and_then(Value::as_str) == Some("adopt"),
             _ => false,
@@ -1016,44 +1249,16 @@ impl ToolRegistry {
             "run_command" => {
                 let cmd = str_arg(args, "command")?;
                 let timeout = Duration::from_secs(self.config.command_timeout_secs.max(1));
-                if self.config.sandbox_commands {
-                    require_command_sandbox()?;
-                }
-                let mut command = shell_command(cmd);
-                command.current_dir(&self.workspace);
-                if self.config.sandbox_commands {
-                    let ws = &self.workspace;
-                    command = tokio::process::Command::new("/usr/bin/bwrap");
-                    command
-                        .args([
-                            "--ro-bind",
-                            "/",
-                            "/",
-                            "--tmpfs",
-                            "/tmp",
-                            "--dev",
-                            "/dev",
-                            "--proc",
-                            "/proc",
-                            "--bind",
-                        ])
-                        .arg(ws)
-                        .arg(ws)
-                        .args(["--unshare-all", "--die-with-parent", "--chdir"])
-                        .arg(ws)
-                        .args(["sh", "-c"])
-                        .arg(cmd)
-                        .current_dir(ws);
-                }
-                let out = output_with_timeout(
-                    &mut command,
-                    timeout,
-                    format!("command timed out after {}s", timeout.as_secs()),
-                )
-                .await?;
-                let mut s = format!("exit code: {}\n", out.status.code().unwrap_or(-1));
-                s.push_str(&String::from_utf8_lossy(&out.stdout));
-                s.push_str(&String::from_utf8_lossy(&out.stderr));
+                let out = self
+                    .execute_shell_script(
+                        cmd,
+                        timeout,
+                        format!("command timed out after {}s", timeout.as_secs()),
+                    )
+                    .await?;
+                let mut s = format!("exit code: {}\n", out.exit_code);
+                s.push_str(&out.stdout);
+                s.push_str(&out.stderr);
                 Ok(cap(&s, 20000))
             }
             "git_worktree" => {
@@ -1098,19 +1303,18 @@ impl ToolRegistry {
                 }
                 let mut reports = Vec::new();
                 for (name, command) in steps {
-                    let mut process = shell_command(command);
-                    process.current_dir(&self.workspace).stdin(Stdio::null());
-                    let out = output_with_timeout(
-                        &mut process,
-                        Duration::from_secs(300),
-                        "timed out after 300s",
-                    )
-                    .await;
+                    let out = self
+                        .execute_shell_script(
+                            command,
+                            Duration::from_secs(300),
+                            "timed out after 300s".into(),
+                        )
+                        .await;
                     let (passed, text) = match out {
                         Ok(out) => {
-                            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-                            text.push_str(&String::from_utf8_lossy(&out.stderr));
-                            (out.status.success(), text)
+                            let mut text = out.stdout;
+                            text.push_str(&out.stderr);
+                            (out.exit_code == 0, text)
                         }
                         Err(error) => (false, error.to_string()),
                     };
@@ -1143,20 +1347,19 @@ impl ToolRegistry {
                     .and_then(Value::as_u64)
                     .unwrap_or(180)
                     .clamp(5, 900);
-                let mut process = shell_command(&command);
-                process.current_dir(&self.workspace).stdin(Stdio::null());
-                let out = output_with_timeout(
-                    &mut process,
-                    Duration::from_secs(timeout),
-                    format!("tests timed out after {timeout}s"),
-                )
-                .await?;
-                let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                let out = self
+                    .execute_shell_script(
+                        &command,
+                        Duration::from_secs(timeout),
+                        format!("tests timed out after {timeout}s"),
+                    )
+                    .await?;
+                let mut text = out.stdout.clone();
+                text.push_str(&out.stderr);
                 Ok(json!({
                     "command": command,
-                    "exit_code": out.status.code().unwrap_or(-1),
-                    "passed": out.status.success(),
+                    "exit_code": out.exit_code,
+                    "passed": out.exit_code == 0,
                     "output": cap(text.trim(), 8000)
                 })
                 .to_string())
@@ -1183,6 +1386,51 @@ impl ToolRegistry {
                 }
                 if format == "stat" {
                     command_args.push("--stat".into());
+                }
+                if !self.config.sandbox_commands
+                    && installed_shell_runner(&self.workspace).is_some()
+                {
+                    let mut script = String::from("GIT_OPTIONAL_LOCKS=0 git");
+                    for arg in &command_args {
+                        script.push(' ');
+                        script.push_str(&shell_quote_argument(arg));
+                    }
+                    let out = self
+                        .execute_shell_script_at(
+                            &self.workspace,
+                            &script,
+                            Duration::from_secs(30),
+                            format!("git {} timed out after 30 seconds", command_args.join(" ")),
+                        )
+                        .await?;
+                    let mut text = out.stdout;
+                    if !out.stderr.is_empty() {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(&out.stderr);
+                    }
+                    if out.exit_code != 0 {
+                        return Err(anyhow!(
+                            "git {} failed (exit {}): {}",
+                            command_args.join(" "),
+                            out.exit_code,
+                            text.trim()
+                        ));
+                    }
+                    if text.trim().is_empty() {
+                        text = "(clean)".into();
+                    }
+                    if text.len() > max_output {
+                        let marker = " [truncated]";
+                        let mut keep = max_output.saturating_sub(marker.len());
+                        while keep > 0 && !text.is_char_boundary(keep) {
+                            keep -= 1;
+                        }
+                        text.truncate(keep);
+                        text.push_str(marker);
+                    }
+                    return Ok(text);
                 }
                 let mut command = tokio::process::Command::new("git");
                 command
@@ -1390,53 +1638,60 @@ impl ToolRegistry {
                     .unwrap_or(0);
                 let id = background_id_at(millis);
                 let log = dir.join(format!("{id}.log"));
-                let file = std::fs::File::create(&log)?;
-                let err = file.try_clone()?;
-                if self.config.sandbox_commands {
+                let log_file = tokio::fs::File::create(&log).await?;
+                let mut process = if self.config.sandbox_commands {
                     require_command_sandbox()?;
+                    let ws = self.workspace.to_string_lossy().into_owned();
+                    let args = vec![
+                        "--ro-bind".into(),
+                        "/".into(),
+                        "/".into(),
+                        "--tmpfs".into(),
+                        "/tmp".into(),
+                        "--dev".into(),
+                        "/dev".into(),
+                        "--proc".into(),
+                        "/proc".into(),
+                        "--bind".into(),
+                        ws.clone(),
+                        ws.clone(),
+                        "--unshare-all".into(),
+                        "--die-with-parent".into(),
+                        "--chdir".into(),
+                        ws,
+                        "sh".into(),
+                        "-c".into(),
+                        cmd.into(),
+                    ];
+                    spawn_process(
+                        "/usr/bin/bwrap",
+                        &args,
+                        &HashMap::new(),
+                        &self.workspace,
+                        ProcessMode::Background,
+                    )
+                    .await?
+                } else {
+                    spawn_shell_process(cmd, &self.workspace, ProcessMode::Background).await?
+                };
+                let stdin = process.stdin.take();
+                let log_file = Arc::new(Mutex::new(log_file));
+                let mut output_tasks = vec![tokio::spawn(copy_process_output(
+                    process.stdout,
+                    log_file.clone(),
+                ))];
+                if let Some(stderr) = process.stderr {
+                    output_tasks.push(tokio::spawn(copy_process_output(stderr, log_file)));
                 }
-                let mut command = shell_command(cmd);
-                command
-                    .current_dir(&self.workspace)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(file))
-                    .stderr(Stdio::from(err));
-                if self.config.sandbox_commands {
-                    let ws = &self.workspace;
-                    command = tokio::process::Command::new("/usr/bin/bwrap");
-                    command
-                        .args([
-                            "--ro-bind",
-                            "/",
-                            "/",
-                            "--tmpfs",
-                            "/tmp",
-                            "--dev",
-                            "/dev",
-                            "--proc",
-                            "/proc",
-                            "--bind",
-                        ])
-                        .arg(ws)
-                        .arg(ws)
-                        .args(["--unshare-all", "--die-with-parent", "--chdir"])
-                        .arg(ws)
-                        .args(["sh", "-c"])
-                        .arg(cmd)
-                        .current_dir(ws)
-                        .stdin(Stdio::null());
-                    let out = std::fs::File::create(&log)?;
-                    let err = out.try_clone()?;
-                    command.stdout(Stdio::from(out)).stderr(Stdio::from(err));
-                }
-                let child = command.spawn()?;
                 self.processes.lock().await.insert(
                     id.clone(),
                     Background {
-                        child,
+                        control: process.control,
+                        _stdin: stdin,
                         log: log.clone(),
                         command: cmd.to_string(),
                         started: Instant::now(),
+                        output_tasks,
                     },
                 );
                 Ok(json!({"id": id, "log": log.display().to_string()}).to_string())
@@ -1447,9 +1702,9 @@ impl ToolRegistry {
                 let Some(bg) = map.get_mut(id) else {
                     return Err(anyhow!("no background process: {id}"));
                 };
-                let status = bg.child.try_wait()?;
+                let status = bg.control.try_wait().await?;
                 let state = match status {
-                    Some(status) => format!("exited {}", status.code().unwrap_or(-1)),
+                    Some(code) => format!("exited {code}"),
                     None => "running".into(),
                 };
                 let log = bg.log.clone();
@@ -1482,10 +1737,10 @@ impl ToolRegistry {
                     let Some(bg) = map.get_mut(id) else {
                         return Err(anyhow!("no background process: {id}"));
                     };
-                    (bg.log.clone(), bg.started, bg.child.try_wait()?)
+                    (bg.log.clone(), bg.started, bg.control.try_wait().await?)
                 };
-                let exit_code = if let Some(status) = first_status {
-                    Some(status.code())
+                let exit_code = if let Some(code) = first_status {
+                    Some(code)
                 } else {
                     loop {
                         let status = {
@@ -1493,10 +1748,10 @@ impl ToolRegistry {
                             let Some(bg) = map.get_mut(id) else {
                                 return Err(anyhow!("no background process: {id}"));
                             };
-                            bg.child.try_wait()?
+                            bg.control.try_wait().await?
                         };
-                        if let Some(status) = status {
-                            break Some(status.code());
+                        if let Some(code) = status {
+                            break Some(code);
                         }
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         if remaining.is_zero() {
@@ -1505,6 +1760,17 @@ impl ToolRegistry {
                         tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
                     }
                 };
+                if exit_code.is_some() {
+                    let tasks = {
+                        let mut map = self.processes.lock().await;
+                        map.get_mut(id)
+                            .map(|bg| std::mem::take(&mut bg.output_tasks))
+                            .unwrap_or_default()
+                    };
+                    for task in tasks {
+                        let _ = task.await;
+                    }
+                }
                 let elapsed_secs = process_started.elapsed().as_secs();
                 let log = read_log_tail(&log, tail).await;
                 let timed_out = exit_code.is_none();
@@ -1512,8 +1778,8 @@ impl ToolRegistry {
                     "id": id,
                     "state": if timed_out { "running" } else { "exited" },
                     "timed_out": timed_out,
-                    "exit_code": exit_code.flatten(),
-                    "success": exit_code.map(|code| code == Some(0)),
+                    "exit_code": exit_code,
+                    "success": exit_code.map(|code| code == 0),
                     "waited_ms": started.elapsed().as_millis(),
                     "elapsed_secs": elapsed_secs,
                     "output": log,
@@ -1527,8 +1793,8 @@ impl ToolRegistry {
                 }
                 let mut out = String::new();
                 for (id, bg) in map.iter_mut() {
-                    let state = match bg.child.try_wait()? {
-                        Some(status) => format!("exited {}", status.code().unwrap_or(-1)),
+                    let state = match bg.control.try_wait().await? {
+                        Some(code) => format!("exited {code}"),
                         None => "running".into(),
                     };
                     out.push_str(&format!(
@@ -1544,8 +1810,8 @@ impl ToolRegistry {
                 let Some(mut bg) = self.processes.lock().await.remove(id) else {
                     return Err(anyhow!("no background process: {id}"));
                 };
-                bg.child.kill().await?;
-                let _ = bg.child.wait().await;
+                bg.control.kill().await?;
+                let _ = bg.control.wait().await;
                 Ok(format!("killed {id}"))
             }
             "multi_edit" => {
@@ -1628,6 +1894,30 @@ impl ToolRegistry {
     }
 
     async fn git_argv(&self, args: Vec<String>) -> Result<String> {
+        if !self.config.sandbox_commands && installed_shell_runner(&self.workspace).is_some() {
+            let script = std::iter::once("git".to_string())
+                .chain(args.iter().map(|arg| shell_quote_argument(arg)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let out = self
+                .execute_shell_script_at(
+                    &self.workspace,
+                    &script,
+                    Duration::from_secs(60),
+                    format!("git {} timed out after 60 seconds", args.join(" ")),
+                )
+                .await?;
+            let mut text = out.stdout;
+            text.push_str(&out.stderr);
+            return Ok(cap(
+                if text.trim().is_empty() {
+                    "(clean)"
+                } else {
+                    &text
+                },
+                10000,
+            ));
+        }
         let out = tokio::process::Command::new("git")
             .args(&args)
             .current_dir(&self.workspace)
@@ -1640,6 +1930,38 @@ impl ToolRegistry {
     }
 
     async fn git_stdin(&self, args: &[&str], input: &[u8]) -> Result<String> {
+        if !self.config.sandbox_commands && installed_shell_runner(&self.workspace).is_some() {
+            let sequence = BACKGROUND_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let input_path = self.workspace.join(format!(
+                ".dcode-git-input-{}-{sequence}.patch",
+                std::process::id()
+            ));
+            tokio::fs::write(&input_path, input).await?;
+            let input_path = input_path.to_string_lossy().into_owned();
+            let script =
+                std::iter::once("git".to_string())
+                    .chain(args.iter().map(|arg| {
+                        shell_quote_argument(if *arg == "-" { &input_path } else { arg })
+                    }))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+            let result = self
+                .execute_shell_script_at(
+                    &self.workspace,
+                    &script,
+                    Duration::from_secs(60),
+                    format!("git {} timed out after 60 seconds", args.join(" ")),
+                )
+                .await;
+            let _ = tokio::fs::remove_file(&input_path).await;
+            let out = result?;
+            let mut text = out.stdout;
+            text.push_str(&out.stderr);
+            if out.exit_code != 0 {
+                return Err(anyhow!("git {}: {}", args.join(" "), text.trim()));
+            }
+            return Ok(cap(text.trim(), 4000).to_string());
+        }
         use tokio::io::AsyncWriteExt;
         let mut child = tokio::process::Command::new("git")
             .args(args)
@@ -1661,6 +1983,26 @@ impl ToolRegistry {
     }
 
     async fn checked_git_at(&self, cwd: &Path, args: Vec<String>) -> Result<String> {
+        if !self.config.sandbox_commands && installed_shell_runner(&self.workspace).is_some() {
+            let script = std::iter::once("git".to_string())
+                .chain(args.iter().map(|arg| shell_quote_argument(arg)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let out = self
+                .execute_shell_script_at(
+                    cwd,
+                    &script,
+                    Duration::from_secs(60),
+                    format!("git {} timed out after 60 seconds", args.join(" ")),
+                )
+                .await?;
+            let mut text = out.stdout;
+            text.push_str(&out.stderr);
+            if out.exit_code != 0 {
+                return Err(anyhow!("git {}: {}", args.join(" "), text.trim()));
+            }
+            return Ok(text.trim().to_string());
+        }
         let out = tokio::process::Command::new("git")
             .args(&args)
             .current_dir(cwd)
@@ -1820,6 +2162,24 @@ impl ToolRegistry {
     }
 
     async fn checked_git_at_bytes(&self, cwd: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+        if !self.config.sandbox_commands && installed_shell_runner(&self.workspace).is_some() {
+            let script = std::iter::once("git".to_string())
+                .chain(args.iter().map(|arg| shell_quote_argument(arg)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let out = self
+                .execute_shell_script_at(
+                    cwd,
+                    &script,
+                    Duration::from_secs(60),
+                    format!("git {} timed out after 60 seconds", args.join(" ")),
+                )
+                .await?;
+            if out.exit_code != 0 {
+                return Err(anyhow!("git {}: {}", args.join(" "), out.stderr.trim()));
+            }
+            return Ok(out.stdout.into_bytes());
+        }
         let out = tokio::process::Command::new("git")
             .args(&args)
             .current_dir(cwd)
@@ -2491,6 +2851,13 @@ mod tests {
     }
 
     #[test]
+    fn background_process_start_and_kill_remain_approval_gated() {
+        let registry = ToolRegistry::new(PathBuf::from("."), Config::default());
+        assert_eq!(registry.risk("run_background"), Risk::Destructive);
+        assert_eq!(registry.risk("process_kill"), Risk::Destructive);
+    }
+
+    #[test]
     fn only_numeric_delegate_artifacts_are_ignored_for_parent_cleanliness() {
         assert!(is_delegate_artifact_status("?? .dcode/worktrees/123/"));
         assert!(is_delegate_artifact_status("?? .dcode/delegates/123.json"));
@@ -2848,13 +3215,15 @@ mod tests {
             "apply_workspace_edit",
             "lsp_formatting",
             "run_command",
+            "run_tests",
+            "check",
             "mcp__server__mutate",
         ] {
             assert!(registry.may_modify_workspace(name, &json!({})), "{name}");
         }
         assert!(registry.may_modify_workspace("git_worktree", &json!({"action": "adopt"})));
         assert!(!registry.may_modify_workspace("git_worktree", &json!({"action": "list"})));
-        for name in ["read_file", "todo", "remember", "check", "run_tests"] {
+        for name in ["read_file", "todo", "remember"] {
             assert!(!registry.may_modify_workspace(name, &json!({})), "{name}");
         }
     }
@@ -3581,4 +3950,69 @@ mod tests {
         assert!(out.contains("needle"));
         let _ = std::fs::remove_dir_all(&root);
     }
+    struct RecordingRunner(std::sync::Mutex<Vec<String>>);
+    impl ShellRunner for RecordingRunner {
+        fn run(&self, _workspace: &Path, script: &str, _timeout: Duration) -> Result<ShellResult> {
+            self.0.lock().unwrap().push(script.to_string());
+            Ok(ShellResult {
+                exit_code: 0,
+                stdout: "injected".into(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn injected_runner_handles_foreground_command_check_and_tests() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_shell_runner(None);
+            }
+        }
+        let _reset = Reset;
+        let root = std::env::temp_dir().join(format!(
+            "dcode_injected_shell_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='fixture'\nversion='0.1.0'\nedition='2021'\n",
+        )
+        .unwrap();
+        let runner = Arc::new(RecordingRunner(std::sync::Mutex::new(Vec::new())));
+        set_shell_runner(Some(runner.clone()));
+        let registry = ToolRegistry::new(root.clone(), Config::default());
+        let command_output = registry
+            .execute("run_command", &json!({"command":"echo command"}))
+            .await
+            .unwrap();
+        assert!(command_output.contains("injected"));
+        let check_output: Value =
+            serde_json::from_str(&registry.execute("check", &json!({})).await.unwrap()).unwrap();
+        assert_eq!(check_output["passed"], true);
+        let test_output: Value = serde_json::from_str(
+            &registry
+                .execute("run_tests", &json!({"command":"echo tests"}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(test_output["passed"], true);
+        let scripts = runner.0.lock().unwrap();
+        assert!(scripts.contains(&"echo command".to_string()));
+        assert!(scripts.contains(&"echo tests".to_string()));
+        assert_eq!(scripts.len(), 5); // command + three Cargo checks + explicit test
+        drop(scripts);
+        drop(registry);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
+type WorkspaceShellRunnerRegistration = (i64, Arc<dyn ShellRunner>);
+type WorkspaceShellRunnerMap = HashMap<OsString, Vec<WorkspaceShellRunnerRegistration>>;
+
+static WORKSPACE_SHELL_RUNNERS: OnceLock<RwLock<WorkspaceShellRunnerMap>> = OnceLock::new();
