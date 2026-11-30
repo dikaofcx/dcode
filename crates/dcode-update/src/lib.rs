@@ -40,6 +40,12 @@ pub struct UpdateStatus {
     pub asset: Option<String>,
 }
 
+impl UpdateStatus {
+    pub fn has_newer_release(&self) -> bool {
+        is_newer(&self.latest, &self.current)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallReport {
     pub current: String,
@@ -339,18 +345,23 @@ async fn fetch_release_url(url: &str) -> Result<Release> {
         .context("parse GitHub release")
 }
 
+fn status_for_release(release: &Release, current: &str, triple: &str) -> UpdateStatus {
+    let asset = asset_for_family(release, triple);
+    let installable = asset.is_some_and(|archive| checksum_for(release, &archive.name).is_some());
+    UpdateStatus {
+        current: current.to_owned(),
+        latest: release.tag_name.clone(),
+        available: is_newer(&release.tag_name, current) && installable,
+        url: release.html_url.clone(),
+        asset: asset.map(|archive| archive.name.clone()),
+    }
+}
+
 pub async fn check(repo: &str, tag: Option<&str>) -> Result<UpdateStatus> {
     // Avoid an unnecessary network request on platforms without release assets.
     let triple = target_triple()?;
     let release = fetch_release(repo, tag).await?;
-    let asset = asset_for_family(&release, triple).map(|asset| asset.name.clone());
-    Ok(UpdateStatus {
-        current: current_version().to_string(),
-        latest: release.tag_name.clone(),
-        available: is_newer(&release.tag_name, current_version()),
-        url: release.html_url,
-        asset,
-    })
+    Ok(status_for_release(&release, current_version(), triple))
 }
 
 fn format_github_http_error(
@@ -1189,6 +1200,37 @@ mod tests {
         let archive = asset_for(&release, "x86_64-unknown-linux-gnu").unwrap();
         assert!(archive.name.ends_with(".tar.gz"));
         assert!(checksum_for(&release, &archive.name).is_some());
+    }
+
+    #[test]
+    fn newer_release_is_not_available_without_target_archive_or_checksum() {
+        let release_without_target = Release {
+            tag_name: "v0.4.0".into(),
+            html_url: "https://example.test/release".into(),
+            assets: vec![],
+        };
+        let status =
+            status_for_release(&release_without_target, "0.3.3", "x86_64-unknown-linux-gnu");
+        assert!(status.has_newer_release());
+        assert!(!status.available);
+        assert!(status.asset.is_none());
+
+        let release_without_checksum = Release {
+            tag_name: "v0.4.0".into(),
+            html_url: "https://example.test/release".into(),
+            assets: vec![Asset {
+                name: "dcode-0.4.0-x86_64-unknown-linux-gnu.tar.gz".into(),
+                browser_download_url: "https://example.test/archive".into(),
+            }],
+        };
+        let status = status_for_release(
+            &release_without_checksum,
+            "0.3.3",
+            "x86_64-unknown-linux-gnu",
+        );
+        assert!(status.has_newer_release());
+        assert!(!status.available);
+        assert!(status.asset.is_some());
     }
 
     #[test]

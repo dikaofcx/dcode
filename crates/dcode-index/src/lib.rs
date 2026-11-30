@@ -163,6 +163,18 @@ fn terms(text: &str) -> BTreeMap<String, u32> {
     counts
 }
 
+fn relative_index_path(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        Some(relative.replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(relative)
+    }
+}
+
 fn build_entry(
     root: &Path,
     path: &Path,
@@ -173,11 +185,7 @@ fn build_entry(
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
-    let rel = path
-        .strip_prefix(root)
-        .ok()?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let rel = relative_index_path(root, path)?;
     Some(FileEntry {
         path: rel,
         size: meta.len(),
@@ -234,11 +242,9 @@ fn refresh_data(root: &Path, data: &mut IndexFile) -> Result<(usize, usize, usiz
     let scanned_files = scan(root)?;
     let scanned = scanned_files.len();
     for path in scanned_files {
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let Some(rel) = relative_index_path(root, &path) else {
+            continue;
+        };
         let meta = match path.metadata() {
             Ok(meta) => meta,
             Err(_) => continue,
@@ -485,6 +491,28 @@ mod tests {
         let index = WorkspaceIndex::load_or_build(&root).unwrap();
         let hits = index.search("lib", 10);
         assert!(hits.iter().any(|hit| hit.path == "src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn indexes_and_searches_unix_filenames_containing_backslashes() {
+        let root = workspace("backslash_filename");
+        let path = root.join("src").join(r"a\b.txt");
+        std::fs::write(&path, "uniquebackslashneedle").unwrap();
+
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+        let expected = r"src/a\b.txt";
+        assert!(index
+            .search("uniquebackslashneedle", 10)
+            .iter()
+            .any(|hit| hit.path == expected));
+
+        let reloaded = WorkspaceIndex::load(&root).unwrap().unwrap();
+        assert!(reloaded
+            .search("uniquebackslashneedle", 10)
+            .iter()
+            .any(|hit| hit.path == expected));
         let _ = std::fs::remove_dir_all(&root);
     }
 

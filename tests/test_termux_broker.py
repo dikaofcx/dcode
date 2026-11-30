@@ -64,6 +64,36 @@ class TermuxBrokerProcessCleanupTests(unittest.TestCase):
             finally:
                 sibling.rmdir()
 
+    def test_background_process_keeps_stdout_and_stderr_separate(self):
+        with tempfile.TemporaryDirectory(prefix="dcode-broker-bg-") as temporary:
+            code = "import sys; sys.stdout.write('out\\n'); sys.stderr.write('err\\n')"
+            process = BROKER.start_child(
+                sys.executable,
+                ["-c", code],
+                os.environ.copy(),
+                temporary,
+                "background",
+            )
+            stdout, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(stdout, b"out\n")
+            self.assertEqual(stderr, b"err\n")
+
+    def test_stdio_process_echoes_raw_lsp_frame_without_stderr_channel(self):
+        with tempfile.TemporaryDirectory(prefix="dcode-broker-stdio-") as temporary:
+            frame = b"Content-Length: 4\r\n\r\nping"
+            process = BROKER.start_child(
+                sys.executable,
+                ["-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                os.environ.copy(),
+                temporary,
+                "stdio",
+            )
+            stdout, stderr = process.communicate(input=frame, timeout=5)
+            self.assertEqual(process.returncode, 0)
+            self.assertEqual(stdout, frame)
+            self.assertIsNone(stderr)
+
     def test_kills_descendants_after_group_leader_exits(self):
         leader_code = (
             "import subprocess,sys; "

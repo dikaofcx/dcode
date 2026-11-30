@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/python
-"""Dcode-owned Termux process broker. Protocol v1; only Dcode connects over loopback."""
+"""Dcode-owned Termux process broker. Protocol v2; only Dcode connects over loopback."""
 import json
 import os
 import secrets
@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-VERSION = 1
+VERSION = 2
 MAX_CONTROL_BYTES = 256 * 1024
 MAX_STARTUP_BYTES = 16 * 1024
 MAX_ARGS = 512
@@ -129,6 +129,53 @@ def relay_child(entry, sock):
         terminate_group(entry)
 
 
+def relay_output(entry, pipe, sock):
+    try:
+        while True:
+            chunk = pipe.read(64 * 1024)
+            if not chunk:
+                break
+            sock.sendall(chunk)
+    except OSError:
+        terminate_group(entry)
+    finally:
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def attach_background_channel(entry, host, port, token, child_id, channel):
+    try:
+        sock = socket.create_connection((host, port), timeout=10)
+        sock.settimeout(10)
+        send_json_line(sock, {
+            "type": "background",
+            "version": VERSION,
+            "token": token,
+            "child_id": child_id,
+            "channel": channel,
+        })
+        response = recv_json_line(sock, 16 * 1024)
+        if response.get("ok") is not True:
+            sock.close()
+            terminate_group(entry)
+            return
+        sock.settimeout(None)
+        pipe = getattr(entry["process"], channel, None)
+        if pipe is None:
+            sock.close()
+            terminate_group(entry)
+            return
+        relay_output(entry, pipe, sock)
+    except Exception:
+        terminate_group(entry)
+
+
 def attach_stdio(entry, host, port, token, child_id):
     try:
         sock = socket.create_connection((host, port), timeout=10)
@@ -201,6 +248,20 @@ def prune_completed_children(children):
         del children[child_id]
 
 
+def start_child(program, args, env, cwd, mode):
+    """Use one raw full-duplex stream for stdio, but separate output pipes for jobs."""
+    return subprocess.Popen(
+        [program] + args,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.PIPE if mode == "stdio" else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL if mode == "stdio" else subprocess.PIPE,
+        bufsize=0,
+        start_new_session=True,
+    )
+
+
 def serve():
     startup_line = sys.stdin.readline(MAX_STARTUP_BYTES + 1)
     if len(startup_line.encode("utf-8")) > MAX_STARTUP_BYTES or not startup_line.endswith("\n"):
@@ -252,24 +313,23 @@ def serve():
                         child_id = secrets.token_hex(16)
                         child_env = os.environ.copy()
                         child_env.update(env)
-                        process = subprocess.Popen(
-                            [program] + args,
-                            cwd=cwd,
-                            env=child_env,
-                            stdin=subprocess.PIPE if mode == "stdio" else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL if mode == "stdio" else subprocess.STDOUT,
-                            bufsize=0,
-                            start_new_session=True,
-                        )
+                        process = start_child(program, args, child_env, cwd, mode)
                         entry = {"process": process, "mode": mode, "lock": threading.RLock(), "started": time.monotonic()}
                         children[child_id] = entry
                         prune_completed_children(children)
-                    threading.Thread(
-                        target=attach_stdio,
-                        args=(entry, host, port, token, child_id),
-                        daemon=True,
-                    ).start()
+                    if mode == "stdio":
+                        threading.Thread(
+                            target=attach_stdio,
+                            args=(entry, host, port, token, child_id),
+                            daemon=True,
+                        ).start()
+                    else:
+                        for channel in ("stdout", "stderr"):
+                            threading.Thread(
+                                target=attach_background_channel,
+                                args=(entry, host, port, token, child_id, channel),
+                                daemon=True,
+                            ).start()
                     response = {"request_id": request_id, "ok": True, "child_id": child_id}
                 elif op == "status":
                     child_id = request.get("child_id")

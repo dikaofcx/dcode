@@ -122,8 +122,8 @@ or cleaning it. An occupied non-checkout path is preserved unchanged and
 rejected; choose an unused `DCODE_SOURCE_DIR` or inspect and move the existing
 files yourself. The installer never deletes or overwrites them.
 In Termux, `DCODE_VERSION` can select a source tag for a new checkout; on desktop
-it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.3"` and
-POSIX uses `DCODE_VERSION=v0.3.3` before running the script.
+it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.4"` and
+POSIX uses `DCODE_VERSION=v0.3.4` before running the script.
 
 ### From source
 
@@ -167,45 +167,46 @@ updates the Termux CLI, not the Android app.
 
 ### Android app (universal beta preview)
 
-The universal debug APK `0.4.0-beta.18` (version code 21) is available at
-[`dcode-0.4.0-beta.18-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.18-universal-debug.apk)
-for review only; it is not production-signed or a GitHub Release asset. It compiles
+The universal debug APK `0.4.0-beta.20` (version code 23) is available at
+[`dcode-0.4.0-beta.20-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.20-universal-debug.apk)
+for review; it is not production-signed or a GitHub Release asset. It compiles
 against Android API 37.0, targets API 36, requires API 26 or newer, and packages
-`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.18 retains beta.17's debug
-signer, so beta.17 can update in place. The older `0.3.0` beta has a different
-signer; export its project ZIP and uninstall it before installing this APK.
+`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. Beta.20 retains beta.19's debug
+signer, so beta.19 and earlier beta builds using that signer can update in place.
+The older `0.3.0` beta has a different signer; export its project ZIP and uninstall
+it before installing this APK.
+
+This batch fixes ten independently tested issues: history compaction now preserves
+whole turns; process waits honor deadlines when descendants hold pipes open; the
+updater requires a compatible archive and checksum; doctor checks the fixed
+`/usr/bin/bwrap` path; `/model` switches provider endpoint, credentials and
+protocol; Termux background output no longer corrupts raw full-duplex stdio;
+Google function responses correlate to the original call ID/name; Unix filenames
+with backslashes remain searchable; MCP tool discovery follows pagination cursors;
+and malformed MCP results report an error instead of appearing as zero tools.
+Host-side Rust, Python, and Android bridge tests passed. No Android device or the
+owner's Linux PC runtime test was performed.
 
 Call is an icon-only handset beside the note-and-pencil control at the upper-right
 of the Chat header, separate from Send. The composer `+` opens an in-place sheet
 with supported images and text files, with image previews shown before sending.
-The Call page now shows elapsed time and on-device status, a color-coded live
-Listening/Thinking/Speaking state, an adaptive orb, and a live microphone-level
-meter; Mute and End call are its only controls. Primary actions retain accessible
-tap targets and wrap labels on narrow screens. These UI changes are compile-
-validated only, not tested on a physical device.
-Chat renders Markdown, code and responsive inline images; selected image markers
-are hidden from user-facing chat/copy. Android and Termux CLI build from the same
-Rust workspace, including `dcode-sdk` and `dcode-core`, but run as separate
-processes with separate sessions, workspaces and updaters. Speech recognition and
-speech output stay on-device only when supported; model requests still use the
-configured endpoint.
+The Call page shows elapsed time and on-device status, a live Listening/Thinking/
+Speaking state, an adaptive orb and microphone-level meter; Mute and End call are
+its only controls. Android and Termux CLI build from the same Rust workspace, but
+run as separate processes with separate sessions, workspaces and updaters. Speech
+recognition and output stay on-device only when supported; model requests still use
+the configured endpoint. CLI and Termux are version `0.3.4` in this release.
 
-Project search uses a bounded incremental Rust index to search filenames and text,
-honor root and nested `.gitignore` rules, prune ignored folders, detect same-size
-file changes, and match Unicode text without ASCII-only case limits. The native
-dialog debounces queries, discards stale results, and opens hits in the existing
-Project editor. CLI and Termux remain at version `0.3.3`.
-
-The Android implementation resolves supported SAF selections to local
-shared-storage paths and is designed to route Rust file tools and the in-app
-Project browser/editor there directly. This is not a provider-backed VFS: cloud
-document providers and protected Android data folders are unsupported, and
-recent Android versions require Dcode's all-files access permission. Direct
-Project path handling and Termux integration remain unverified on a physical
-device. Beta.18 is a debug review APK, not production signed. See
-[`android/README.md`](android/README.md) for its checksum, build steps, signer
-migration, and limitations.
-
+Project search uses a bounded incremental Rust index that honors root and nested
+`.gitignore` rules, prunes ignored folders, detects same-size file changes, and
+matches Unicode text. The Android SAF implementation resolves supported local
+folders to shared-storage paths and is designed to route Rust tools and the
+in-app Project browser/editor there directly. Cloud document providers and
+protected Android data folders are unsupported, and recent Android versions
+require Dcode's all-files access permission. Direct Project path handling and
+Termux integration remain unverified on a physical device. Beta.20 is a debug
+review APK, not production signed. See [`android/README.md`](android/README.md)
+for its checksum, build steps, signer migration, and limitations.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
 
@@ -220,7 +221,7 @@ limitations.
 
 ### Prebuilt release
 
-The published `v0.3.3` release includes six target archives for Linux, macOS,
+The published `v0.3.4` release includes six target archives for Linux, macOS,
 and Windows (x86_64 and aarch64), each with a matching `.sha256` file and a
 combined `SHA256SUMS`. Updater asset selection is implemented; automatic update
 and replacement limits are described in the [platform notes](docs/PLATFORMS.md).

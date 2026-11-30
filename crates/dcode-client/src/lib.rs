@@ -104,6 +104,7 @@ pub trait Transport: Send + Sync {
         Ok((content.clone(), None))
     }
 
+    fn set_protocol(&mut self, _protocol: ApiProtocol) {}
     fn set_model(&mut self, _model: &str) {}
     fn set_credentials(&mut self, _base_url: &str, _api_key: &str) {}
 }
@@ -397,6 +398,7 @@ impl HttpTransport {
     fn google_body(&self, messages: &[Value], tools: &[Value]) -> Value {
         let mut system = String::new();
         let mut contents = Vec::new();
+        let mut function_names = BTreeMap::new();
         for message in messages {
             let role = message
                 .get("role")
@@ -409,9 +411,14 @@ impl HttpTransport {
                 }
                 "tool" => {
                     let text = message.get("content").and_then(Value::as_str).unwrap_or("");
+                    let call_id = message
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let name = message
                         .get("name")
                         .and_then(Value::as_str)
+                        .or_else(|| function_names.get(call_id).map(String::as_str))
                         .unwrap_or("tool");
                     contents.push(json!({"role":"user","parts":[{"functionResponse":{"name":name,"response":{"result":text}}}]}));
                 }
@@ -425,8 +432,13 @@ impl HttpTransport {
                     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
                         for call in calls {
                             let function = call.get("function").unwrap_or(&Value::Null);
+                            let call_id = call.get("id").and_then(Value::as_str).unwrap_or("");
+                            let name = function.get("name").and_then(Value::as_str).unwrap_or("");
+                            if !call_id.is_empty() && !name.is_empty() {
+                                function_names.insert(call_id.to_owned(), name.to_owned());
+                            }
                             parts.push(json!({"functionCall":{
-                                "name": function.get("name").and_then(Value::as_str).unwrap_or(""),
+                                "name": name,
                                 "args": serde_json::from_str(
                                     function.get("arguments").and_then(Value::as_str).unwrap_or("{}")
                                 ).unwrap_or_else(|_| json!({})),
@@ -685,6 +697,10 @@ fn handle_google(
 
 #[async_trait]
 impl Transport for HttpTransport {
+    fn set_protocol(&mut self, protocol: ApiProtocol) {
+        self.protocol = protocol;
+    }
+
     fn set_model(&mut self, model: &str) {
         self.model = model.to_string();
     }
@@ -801,6 +817,10 @@ impl Transport for VisionAdapterTransport {
         Ok((json!(adapted), Some(result)))
     }
 
+    fn set_protocol(&mut self, protocol: ApiProtocol) {
+        self.primary.set_protocol(protocol);
+    }
+
     fn set_model(&mut self, model: &str) {
         self.primary.set_model(model);
     }
@@ -906,6 +926,44 @@ mod tests {
         );
         assert!("nope".parse::<ApiProtocol>().is_err());
         assert_eq!(ApiProtocol::OpenAI.to_string(), "openai");
+    }
+
+    #[test]
+    fn http_transport_protocol_can_be_switched_after_creation() {
+        let mut transport = HttpTransport::new(String::new(), String::new(), String::new());
+        Transport::set_protocol(&mut transport, ApiProtocol::Anthropic);
+        assert_eq!(transport.protocol, ApiProtocol::Anthropic);
+    }
+
+    #[test]
+    fn google_function_response_uses_name_from_matching_call_id() {
+        let transport = HttpTransport::with_protocol(
+            String::new(),
+            String::new(),
+            String::new(),
+            ApiProtocol::Google,
+        );
+        let messages = vec![
+            json!({
+                "role":"assistant",
+                "tool_calls":[{
+                    "id":"call-weather-1",
+                    "type":"function",
+                    "function":{"name":"lookup_weather","arguments":"{\"city\":\"Oslo\"}"}
+                }]
+            }),
+            json!({
+                "role":"tool",
+                "tool_call_id":"call-weather-1",
+                "content":"sunny"
+            }),
+        ];
+
+        let body = transport.google_body(&messages, &[]);
+        assert_eq!(
+            body["contents"][1]["parts"][0]["functionResponse"]["name"],
+            "lookup_weather"
+        );
     }
 
     #[test]

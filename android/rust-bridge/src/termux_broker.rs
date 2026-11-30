@@ -17,7 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex, OnceCell};
 use tokio::task::JoinHandle;
 
-const PROTOCOL_VERSION: u64 = 1;
+const PROTOCOL_VERSION: u64 = 2;
 const MAX_CONTROL_BYTES: usize = 256 * 1024;
 const MAX_HANDSHAKE_BYTES: usize = 16 * 1024;
 const MAX_PENDING_STREAMS: usize = 64;
@@ -172,8 +172,23 @@ impl ProcessSpawner for TermuxBrokerSpawner {
             .filter(|id| !id.is_empty() && id.len() <= 64)
             .ok_or_else(|| anyhow!("Termux helper returned an invalid process ID"))?
             .to_owned();
-        let stream = match client.wait_process_stream(&child_id).await {
-            Ok(stream) => stream,
+        let streams: Result<(TcpStream, Option<TcpStream>)> = async {
+            match mode {
+                ProcessMode::Stdio => {
+                    Ok((client.wait_process_stream(&child_id, "stdio").await?, None))
+                }
+                ProcessMode::Background => {
+                    let (stdout, stderr) = tokio::try_join!(
+                        client.wait_process_stream(&child_id, "stdout"),
+                        client.wait_process_stream(&child_id, "stderr"),
+                    )?;
+                    Ok((stdout, Some(stderr)))
+                }
+            }
+        }
+        .await;
+        let (stdout_stream, stderr_stream) = match streams {
+            Ok(streams) => streams,
             Err(error) => {
                 let _ = client
                     .request(json!({"op": "kill", "child_id": child_id}))
@@ -181,12 +196,33 @@ impl ProcessSpawner for TermuxBrokerSpawner {
                 return Err(error);
             }
         };
-        let (reader, writer) = stream.into_split();
+        let (stdin, stdout, stderr) = match mode {
+            ProcessMode::Stdio => {
+                let (reader, writer) = stdout_stream.into_split();
+                (
+                    Some(Box::new(writer) as BoxAsyncWrite),
+                    Box::new(reader) as BoxAsyncRead,
+                    None,
+                )
+            }
+            ProcessMode::Background => {
+                let (stdout_reader, stdout_writer) = stdout_stream.into_split();
+                drop(stdout_writer);
+                let stderr_stream = stderr_stream
+                    .ok_or_else(|| anyhow!("Termux helper omitted the stderr stream"))?;
+                let (stderr_reader, stderr_writer) = stderr_stream.into_split();
+                drop(stderr_writer);
+                (
+                    None,
+                    Box::new(stdout_reader) as BoxAsyncRead,
+                    Some(Box::new(stderr_reader) as BoxAsyncRead),
+                )
+            }
+        };
         Ok(SpawnedProcess {
-            // Keep the write half alive for background jobs too: its EOF means the job is closed.
-            stdin: Some(Box::new(writer) as BoxAsyncWrite),
-            stdout: Box::new(reader) as BoxAsyncRead,
-            stderr: None,
+            stdin,
+            stdout,
+            stderr,
             control: Box::new(TermuxProcessControl { client, child_id }),
         })
     }
@@ -273,37 +309,39 @@ struct BrokerShared {
 
 #[derive(Default)]
 struct StreamInbox {
-    waiting: HashMap<String, oneshot::Sender<TcpStream>>,
-    early: HashMap<String, TcpStream>,
+    waiting: HashMap<(String, String), oneshot::Sender<TcpStream>>,
+    early: HashMap<(String, String), TcpStream>,
 }
 
 impl BrokerShared {
-    async fn deliver_stream(&self, child_id: String, stream: TcpStream) {
+    async fn deliver_stream(&self, child_id: String, channel: String, stream: TcpStream) {
+        let key = (child_id, channel);
         let mut inbox = self.streams.lock().await;
-        if let Some(sender) = inbox.waiting.remove(&child_id) {
+        if let Some(sender) = inbox.waiting.remove(&key) {
             let _ = sender.send(stream);
-        } else if inbox.early.len() < MAX_PENDING_STREAMS && !inbox.early.contains_key(&child_id) {
-            inbox.early.insert(child_id, stream);
+        } else if inbox.early.len() < MAX_PENDING_STREAMS && !inbox.early.contains_key(&key) {
+            inbox.early.insert(key, stream);
         }
     }
 
-    async fn wait_stream(&self, child_id: &str) -> Result<TcpStream> {
+    async fn wait_stream(&self, child_id: &str, channel: &str) -> Result<TcpStream> {
+        let key = (child_id.to_owned(), channel.to_owned());
         let (sender, receiver) = oneshot::channel();
         {
             let mut inbox = self.streams.lock().await;
-            if let Some(stream) = inbox.early.remove(child_id) {
+            if let Some(stream) = inbox.early.remove(&key) {
                 return Ok(stream);
             }
-            if inbox.waiting.contains_key(child_id) {
+            if inbox.waiting.contains_key(&key) {
                 bail!("duplicate pending Termux process stream");
             }
-            inbox.waiting.insert(child_id.to_owned(), sender);
+            inbox.waiting.insert(key.clone(), sender);
         }
         match tokio::time::timeout(Duration::from_secs(15), receiver).await {
             Ok(Ok(stream)) => Ok(stream),
             Ok(Err(_)) => bail!("Termux process stream closed before attachment"),
             Err(_) => {
-                self.streams.lock().await.waiting.remove(child_id);
+                self.streams.lock().await.waiting.remove(&key);
                 bail!("Termux helper did not open the process stdio stream in time")
             }
         }
@@ -327,8 +365,8 @@ impl BrokerClient {
         self.control.lock().await.request(request).await
     }
 
-    async fn wait_process_stream(&self, child_id: &str) -> Result<TcpStream> {
-        self.shared.wait_stream(child_id).await
+    async fn wait_process_stream(&self, child_id: &str, channel: &str) -> Result<TcpStream> {
+        self.shared.wait_stream(child_id, channel).await
     }
 }
 
@@ -523,7 +561,18 @@ async fn accept_broker_connections(
                     let connection = Arc::new(Mutex::new(ControlConnection::new(stream)));
                     let _ = sender.send(connection);
                 }
-                Some("stdio") => {
+                Some("stdio") | Some("background") => {
+                    let channel = match message.get("type").and_then(Value::as_str) {
+                        Some("stdio") => "stdio",
+                        Some("background") => {
+                            match message.get("channel").and_then(Value::as_str) {
+                                Some("stdout") => "stdout",
+                                Some("stderr") => "stderr",
+                                _ => return,
+                            }
+                        }
+                        _ => return,
+                    };
                     let Some(received_token) = message.get("token").and_then(Value::as_str) else {
                         return;
                     };
@@ -549,7 +598,9 @@ async fn accept_broker_connections(
                     {
                         return;
                     }
-                    shared.deliver_stream(child_id, stream).await;
+                    shared
+                        .deliver_stream(child_id, channel.to_owned(), stream)
+                        .await;
                 }
                 _ => {}
             }
@@ -577,7 +628,6 @@ mod tests {
     };
     use serde_json::{json, Value};
     use std::collections::HashMap;
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -627,7 +677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn control_bootstrap_rotates_and_stdio_stream_is_raw_and_full_duplex() {
+    async fn control_bootstrap_preserves_stdio_and_separates_background_output() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -680,7 +730,7 @@ mod tests {
         let mut stdio_peer = TcpStream::connect(address).await.unwrap();
         write_json_line(
             &mut stdio_peer,
-            &json!({"type":"stdio", "version":PROTOCOL_VERSION, "token":session_token, "child_id":"child-1"}),
+            &json!({"type":"stdio", "version":PROTOCOL_VERSION, "token":session_token.clone(), "child_id":"child-1"}),
         )
         .await
         .unwrap();
@@ -688,7 +738,7 @@ mod tests {
             serde_json::from_slice(&read_socket_line(&mut stdio_peer, 16 * 1024).await.unwrap())
                 .unwrap();
         assert_eq!(ack["ok"], true);
-        let mut dcode_stream = shared.wait_stream("child-1").await.unwrap();
+        let mut dcode_stream = shared.wait_stream("child-1", "stdio").await.unwrap();
         let lsp_frame = b"Content-Length: 4\r\n\r\nping";
         stdio_peer.write_all(lsp_frame).await.unwrap();
         let mut from_client = vec![0; lsp_frame.len()];
@@ -698,6 +748,41 @@ mod tests {
         let mut from_dcode = [0; 8];
         stdio_peer.read_exact(&mut from_dcode).await.unwrap();
         assert_eq!(&from_dcode, b"jsonrpc\n");
+
+        let mut stdout_peer = TcpStream::connect(address).await.unwrap();
+        write_json_line(
+            &mut stdout_peer,
+            &json!({"type":"background","version":PROTOCOL_VERSION,"token":session_token.clone(),"child_id":"child-bg","channel":"stdout"}),
+        )
+        .await
+        .unwrap();
+        let stdout_ack: Value =
+            serde_json::from_slice(&read_socket_line(&mut stdout_peer, 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(stdout_ack["ok"], true);
+
+        let mut stderr_peer = TcpStream::connect(address).await.unwrap();
+        write_json_line(
+            &mut stderr_peer,
+            &json!({"type":"background","version":PROTOCOL_VERSION,"token":session_token,"child_id":"child-bg","channel":"stderr"}),
+        )
+        .await
+        .unwrap();
+        let stderr_ack: Value =
+            serde_json::from_slice(&read_socket_line(&mut stderr_peer, 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(stderr_ack["ok"], true);
+
+        let mut stdout_stream = shared.wait_stream("child-bg", "stdout").await.unwrap();
+        let mut stderr_stream = shared.wait_stream("child-bg", "stderr").await.unwrap();
+        stdout_peer.write_all(b"only stdout").await.unwrap();
+        stderr_peer.write_all(b"only stderr").await.unwrap();
+        let mut stdout_bytes = [0; 11];
+        let mut stderr_bytes = [0; 11];
+        stdout_stream.read_exact(&mut stdout_bytes).await.unwrap();
+        stderr_stream.read_exact(&mut stderr_bytes).await.unwrap();
+        assert_eq!(&stdout_bytes, b"only stdout");
+        assert_eq!(&stderr_bytes, b"only stderr");
 
         accept_task.abort();
     }
