@@ -1593,6 +1593,11 @@ async fn run_review(
     settings: dcode_core::settings::Settings,
 ) -> Result<()> {
     let base = base.unwrap_or("HEAD");
+    if base.starts_with('-') {
+        return Err(anyhow::anyhow!(
+            "invalid base revision {base:?}: revisions must not start with '-'"
+        ));
+    }
     let output = ProcCommand::new("git")
         .args(["diff", base])
         .current_dir(&config.workspace)

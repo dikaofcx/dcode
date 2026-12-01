@@ -106,6 +106,40 @@ fn review_invalid_base_ref_fails_and_shows_git_stderr() {
 }
 
 #[test]
+fn review_rejects_git_option_injection_without_modifying_target() {
+    let root = std::env::temp_dir().join(format!(
+        "dcode_review_option_injection_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&workspace)
+        .status()
+        .unwrap();
+    assert!(init.success());
+
+    let target = root.join("protected.txt");
+    let original = "preserve this file\n";
+    std::fs::write(&target, original).unwrap();
+    let malicious_base = format!("--output={}", target.display());
+    let base_arg = format!("--base={malicious_base}");
+    let out = bin()
+        .args(["review", base_arg.as_str()])
+        .current_dir(&workspace)
+        .output()
+        .expect("run review with option-like base");
+
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid base revision"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn models_and_config_use_dcode_settings_and_redact_secrets() {
     let root = std::env::temp_dir().join(format!("dcode_models_{}", std::process::id()));
     let home = root.join("config");
