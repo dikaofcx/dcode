@@ -1244,7 +1244,7 @@ async fn run_batch(
                 "active_index": null,
                 "results": []
             });
-            save_batch_state(&batch_state_path(&config.workspace, &id)?, &state)?;
+            save_batch_state(&config.workspace, &id, &state)?;
             eprintln!("batch checkpoint: {id} (resume with --resume-batch {id})");
             batch_state = Some(state);
         }
@@ -1262,10 +1262,8 @@ async fn run_batch(
     for (index, prompt) in prompts.iter().enumerate().skip(start_index) {
         if let Some(state) = batch_state.as_mut() {
             state["active_index"] = serde_json::json!(index);
-            save_batch_state(
-                &batch_state_path(&config.workspace, state["id"].as_str().unwrap())?,
-                state,
-            )?;
+            let id = state["id"].as_str().unwrap();
+            save_batch_state(&config.workspace, id, state)?;
         }
         let result = if let Some(agent) = shared_agent.as_mut() {
             agent.run(prompt).await
@@ -1284,10 +1282,8 @@ async fn run_batch(
             state["results"] = serde_json::json!(run_results);
             state["next_index"] = serde_json::json!(index + 1);
             state["active_index"] = serde_json::Value::Null;
-            save_batch_state(
-                &batch_state_path(&config.workspace, state["id"].as_str().unwrap())?,
-                state,
-            )?;
+            let id = state["id"].as_str().unwrap();
+            save_batch_state(&config.workspace, id, state)?;
         }
         if failed && stop_on_error {
             break;
@@ -1358,10 +1354,80 @@ fn batch_state_path(workspace: &Path, id: &str) -> Result<PathBuf> {
     if !valid_batch_id(id) {
         return Err(anyhow::anyhow!("invalid batch ID"));
     }
-    Ok(workspace
-        .join(".dcode")
-        .join("batches")
-        .join(format!("{id}.json")))
+    let path = batch_state_directory(workspace, false)?.join(format!("{id}.json"));
+    verify_batch_file(&path, "checkpoint")?;
+    Ok(path)
+}
+
+fn verify_batch_file(path: &Path, kind: &str) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(anyhow::anyhow!(
+            "batch {kind} {} must not be a symlink",
+            path.display()
+        )),
+        Ok(metadata) if !metadata.is_file() => Err(anyhow::anyhow!(
+            "batch {kind} {} is not a regular file",
+            path.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn batch_state_directory(workspace: &Path, create: bool) -> Result<PathBuf> {
+    let root = workspace.canonicalize()?;
+    if !root.is_dir() {
+        return Err(anyhow::anyhow!("batch workspace is not a directory"));
+    }
+    let mut directory = root.clone();
+    for component in [".dcode", "batches"] {
+        directory.push(component);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(anyhow::anyhow!(
+                    "batch state directory {} must not be a symlink",
+                    directory.display()
+                ));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(anyhow::anyhow!(
+                    "batch state path {} is not a directory",
+                    directory.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+                match std::fs::create_dir(&directory) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let metadata = std::fs::symlink_metadata(&directory)?;
+        if metadata.file_type().is_symlink() {
+            return Err(anyhow::anyhow!(
+                "batch state directory {} must not be a symlink",
+                directory.display()
+            ));
+        }
+        if !metadata.is_dir() {
+            return Err(anyhow::anyhow!(
+                "batch state path {} is not a directory",
+                directory.display()
+            ));
+        }
+        if !directory.canonicalize()?.starts_with(&root) {
+            return Err(anyhow::anyhow!(
+                "batch state directory {} escapes the workspace",
+                directory.display()
+            ));
+        }
+    }
+    Ok(directory)
 }
 
 #[derive(Debug)]
@@ -1370,9 +1436,12 @@ struct BatchLock {
 }
 
 fn acquire_batch_lock(workspace: &Path, id: &str) -> Result<BatchLock> {
-    let mut lock_path = batch_state_path(workspace, id)?;
-    std::fs::create_dir_all(lock_path.parent().unwrap())?;
+    if !valid_batch_id(id) {
+        return Err(anyhow::anyhow!("invalid batch ID"));
+    }
+    let mut lock_path = batch_state_directory(workspace, true)?.join(format!("{id}.json"));
     lock_path.set_extension("lock");
+    verify_batch_file(&lock_path, "lock")?;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1400,7 +1469,7 @@ fn resolve_batch_id(workspace: &Path, requested: &str) -> Result<String> {
         batch_state_path(workspace, requested)?;
         return Ok(requested.to_string());
     }
-    let dir = workspace.join(".dcode").join("batches");
+    let dir = batch_state_directory(workspace, false)?;
     std::fs::read_dir(dir)?
         .filter_map(std::result::Result::ok)
         .filter_map(|entry| {
@@ -1511,15 +1580,32 @@ fn write_report(path: &Path, body: &str) -> Result<()> {
     result
 }
 
-fn save_batch_state(path: &Path, state: &serde_json::Value) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("batch checkpoint has no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, serde_json::to_vec_pretty(state)?)?;
-    std::fs::rename(temporary, path)?;
-    Ok(())
+fn save_batch_state(workspace: &Path, id: &str, state: &serde_json::Value) -> Result<()> {
+    if !valid_batch_id(id) {
+        return Err(anyhow::anyhow!("invalid batch ID"));
+    }
+    let parent = batch_state_directory(workspace, true)?;
+    let path = batch_state_path(workspace, id)?;
+    let temporary = parent.join(format!(".{id}-{}.json.tmp", new_batch_id()));
+    let result = (|| -> Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(serde_json::to_vec_pretty(state)?.as_slice())?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(windows)]
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        std::fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 fn validate_batch_state(
@@ -2253,15 +2339,19 @@ mod batch_state_tests {
     #[test]
     fn batch_ids_cannot_escape_checkpoint_directory() {
         let root = std::env::temp_dir().join(format!("dcode_batch_id_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
         assert!(batch_state_path(&root, "../outside").is_err());
         assert!(batch_state_path(&root, "").is_err());
         assert!(batch_state_path(&root, "batch-123").is_ok());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn latest_batch_id_selects_the_newest_checkpoint() {
         let root = std::env::temp_dir().join(format!("dcode_batch_latest_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
         for id in ["100-1", "200-1"] {
             let path = batch_state_path(&root, id).unwrap();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2275,6 +2365,7 @@ mod batch_state_tests {
     fn batch_lock_rejects_a_second_runner_and_releases_on_drop() {
         let root = std::env::temp_dir().join(format!("dcode_batch_lock_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
         let first = acquire_batch_lock(&root, "batch-123").unwrap();
         assert!(acquire_batch_lock(&root, "batch-123")
             .unwrap_err()
@@ -2373,13 +2464,114 @@ mod batch_state_tests {
     fn batch_checkpoint_round_trips_without_leaving_temp_file() {
         let root = std::env::temp_dir().join(format!("dcode_batch_state_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let path = batch_state_path(&root, "batch-123").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         let state = sample_state(serde_json::Value::Null);
-        save_batch_state(&path, &state).unwrap();
+        save_batch_state(&root, "batch-123", &state).unwrap();
+        save_batch_state(&root, "batch-123", &state).unwrap();
+        let path = batch_state_path(&root, "batch-123").unwrap();
         let restored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(restored, state);
         assert!(!path.with_extension("json.tmp").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_state_storage_rejects_symlinked_metadata_directories() {
+        use std::os::unix::fs::symlink;
+
+        for component in [".dcode", "batches"] {
+            let root = std::env::temp_dir().join(format!(
+                "dcode_batch_symlink_{}_{}",
+                component,
+                std::process::id()
+            ));
+            let outside = root.with_extension("outside");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            if component == ".dcode" {
+                symlink(&outside, root.join(".dcode")).unwrap();
+            } else {
+                std::fs::create_dir_all(root.join(".dcode")).unwrap();
+                symlink(&outside, root.join(".dcode/batches")).unwrap();
+            }
+
+            assert!(batch_state_path(&root, "batch-123").is_err());
+            assert!(acquire_batch_lock(&root, "batch-123").is_err());
+            assert!(
+                save_batch_state(&root, "batch-123", &sample_state(serde_json::Value::Null))
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::remove_dir_all(&outside);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_checkpoint_does_not_follow_temporary_file_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("dcode_batch_temp_symlink_{}", std::process::id()));
+        let outside = root.with_extension("outside");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(root.join(".dcode/batches")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim.txt");
+        let original = "must remain unchanged\n";
+        std::fs::write(&victim, original).unwrap();
+        let predictable_temp = root.join(".dcode/batches/batch-123.json.tmp");
+        symlink(&victim, &predictable_temp).unwrap();
+
+        save_batch_state(&root, "batch-123", &sample_state(serde_json::Value::Null)).unwrap();
+
+        assert_eq!(std::fs::read_to_string(victim).unwrap(), original);
+        assert!(predictable_temp
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(batch_state_path(&root, "batch-123").unwrap().is_file());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_checkpoint_and_lock_reject_symlink_files() {
+        use std::os::unix::fs::symlink;
+
+        let root =
+            std::env::temp_dir().join(format!("dcode_batch_file_symlink_{}", std::process::id()));
+        let outside = root.with_extension("outside");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(root.join(".dcode/batches")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("victim.txt");
+        let original = "must remain unchanged\n";
+        std::fs::write(&victim, original).unwrap();
+        let checkpoint = root.join(".dcode/batches/batch-123.json");
+        symlink(&victim, &checkpoint).unwrap();
+
+        assert!(batch_state_path(&root, "batch-123").is_err());
+        assert!(
+            save_batch_state(&root, "batch-123", &sample_state(serde_json::Value::Null)).is_err()
+        );
+        std::fs::remove_file(&checkpoint).unwrap();
+        let lock = root.join(".dcode/batches/batch-123.lock");
+        symlink(&victim, &lock).unwrap();
+        assert!(acquire_batch_lock(&root, "batch-123").is_err());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), original);
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
