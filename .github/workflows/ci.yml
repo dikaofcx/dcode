@@ -27,11 +27,11 @@ jobs:
       - name: Install GTK and virtual-display tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils libgtk-4-dev pkg-config xvfb
+          sudo apt-get install -y dbus-daemon desktop-file-utils libgtk-4-dev pkg-config xvfb
       - run: cargo build --locked --release -p dcode-desktop --features native-gui
       - run: cargo test --locked -p dcode-desktop --features native-gui
       - run: desktop-file-validate packaging/linux/dcode-desktop.desktop
-      - run: xvfb-run -a target/release/dcode-desktop --smoke-test
+      - run: bash tests/linux-desktop-smoke.sh
 
   platform-check:
     strategy:

@@ -11,4 +11,4 @@ The resulting `artifacts/linux/dcode-desktop_0.1.0_amd64.deb` targets 64-bit Ubu
 
 Use `dcode-desktop --help` or `dcode-desktop --version` in a terminal. The app starts in the current directory (or `DCODE_WORKSPACE` when set); use **Open project** to choose another folder. Provider, model and project instructions come from the regular Dcode configuration. Tool calls require explicit approval unless a permission rule already covers them.
 
-For a virtual-display smoke test during development, run `xvfb-run -a dcode-desktop --smoke-test`. This only tests the GTK window startup path; it does not exercise model credentials or an external-provider request.
+For a headless virtual-display smoke test during development, run `xvfb-run -a dbus-run-session -- target/release/dcode-desktop --smoke-test`. The temporary D-Bus session lets GTK activate and present its window under Xvfb; the test verifies the `GTK_WINDOW_READY` marker but does not exercise model credentials or an external-provider request.
