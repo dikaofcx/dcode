@@ -8,4 +8,5 @@ cargo build --release
 bash tests/release-checksum.sh
 bash tests/platform-installer-routing.sh
 bash tests/arch-package-check.sh
+bash tests/linux-deb-package-check.sh
 bash tests/android-markdown-image-policy.sh

@@ -140,3 +140,54 @@ fn models_and_config_use_dcode_settings_and_redact_secrets() {
     assert!(text.contains("https://example.test/v1"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(unix)]
+#[test]
+fn goal_refuses_symlinked_storage_without_modifying_targets() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("dcode_goal_symlink_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let workspace = root.join("workspace");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let outside_goal = outside.join("goal.md");
+    std::fs::write(&outside_goal, "preserve this goal\n").unwrap();
+    let goal_link = workspace.join(".dcode/goal.md");
+    symlink(&outside_goal, &goal_link).unwrap();
+    let out = bin()
+        .args(["goal", "overwrite attempt"])
+        .current_dir(&workspace)
+        .output()
+        .expect("run goal against symlinked file");
+    assert!(!out.status.success(), "symlinked goal file was accepted");
+    assert_eq!(
+        std::fs::read_to_string(&outside_goal).unwrap(),
+        "preserve this goal\n"
+    );
+    assert!(std::fs::symlink_metadata(&goal_link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    std::fs::remove_file(&goal_link).unwrap();
+    std::fs::remove_dir(workspace.join(".dcode")).unwrap();
+    symlink(&outside, workspace.join(".dcode")).unwrap();
+    let out = bin()
+        .args(["goal", "overwrite attempt"])
+        .current_dir(&workspace)
+        .output()
+        .expect("run goal against symlinked storage directory");
+    assert!(
+        !out.status.success(),
+        "symlinked .dcode directory was accepted"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_goal).unwrap(),
+        "preserve this goal\n"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}

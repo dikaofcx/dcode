@@ -12,6 +12,14 @@ if [[ ! -x "$BINARY" ]]; then
   echo "Missing $BINARY; build with: cargo build --release -p dcode-desktop --features native-gui" >&2
   exit 1
 fi
+if ! HELP_OUTPUT="$("$BINARY" --help 2>&1)"; then
+  echo "Invalid $BINARY; its --help command failed. Rebuild with: cargo build --release -p dcode-desktop --features native-gui" >&2
+  exit 1
+fi
+if [[ "$HELP_OUTPUT" != *"Dcode native Linux desktop client"* ]]; then
+  echo "Invalid $BINARY; native GUI help signature not found. Rebuild with: cargo build --release -p dcode-desktop --features native-gui" >&2
+  exit 1
+fi
 
 VERSION="$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT/crates/dcode-desktop/Cargo.toml")"
 STAGE="$ROOT/target/linux-deb-stage"

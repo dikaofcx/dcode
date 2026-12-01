@@ -2343,7 +2343,7 @@ fn load_memory(workspace: &Path) -> String {
         .to_string()
 }
 
-fn goal_path(workspace: &Path) -> std::io::Result<PathBuf> {
+pub fn goal_path(workspace: &Path) -> std::io::Result<PathBuf> {
     let root = workspace.canonicalize()?;
     let dir = root.join(".dcode");
     for (path, directory) in [(&dir, true), (&dir.join("goal.md"), false)] {

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use clap::{CommandFactory, Parser, Subcommand};
-use dcode_agent::{Agent, SlashOutcome};
+use dcode_agent::{goal_path, Agent, SlashOutcome};
 use dcode_client::{transport_from_config, ApiProtocol};
 use dcode_core::{AgentEvent, Approval, Approver, Config};
 use dcode_tools::ToolRegistry;
@@ -576,7 +576,7 @@ async fn main() -> Result<()> {
             }
         }
         Some(Command::Goal { text, clear }) => {
-            let path = workspace.join(".dcode").join("goal.md");
+            let path = goal_path(&workspace)?;
             if *clear {
                 match std::fs::remove_file(&path) {
                     Ok(()) => println!("goal cleared"),
@@ -596,7 +596,8 @@ async fn main() -> Result<()> {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;
                     }
-                    std::fs::write(&path, format!("{goal}\n"))?;
+                    let path = goal_path(&workspace)?;
+                    std::fs::write(path, format!("{goal}\n"))?;
                     println!("goal set · {goal}");
                 }
             } else if let Ok(goal) = std::fs::read_to_string(&path) {
