@@ -5,10 +5,10 @@ compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.25` (version code 28). It is not a tagged GitHub Release. The latest
-CLI release remains `v0.3.4`; beta.25 is a debug-signed review APK published on
+`0.4.0-beta.26` (version code 29). It is not a tagged GitHub Release. The latest
+CLI release remains `v0.3.4`; beta.26 is a debug-signed review APK prepared for
 the beta branch and updater feed, not a production-signed Android release. Its
-APK v2 signer matches beta.24; device installation and in-place update remain
+APK v2 signer matches beta.25; device installation and in-place update remain
 untested.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
@@ -18,7 +18,7 @@ untested.
 | macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archives and checksums published; automatic updater path is not verified end-to-end |
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.4` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.4` archive and checksum published; update installation is unverified |
-| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.25 (version code 28) is the current debug-signed review APK; beta updater feed is published; signer matches beta.24; not production-signed or a GitHub Release asset |
+| Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.26 (version code 29) is the current debug-signed review APK candidate; signer matches beta.25; not production-signed or a GitHub Release asset |
 | Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.5`; real-device compilation and runtime remain unverified |
 | Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app `0.1.0`; Arch `PKGBUILD` and vendored source archive are provided under `packaging/arch`; `makepkg`/`pacman` are unavailable here |
 
@@ -58,7 +58,7 @@ Build steps and requirements are in [`android/README.md`](../android/README.md).
 The locally debug-signed APK is for review only, not production-signed or a
 GitHub Release asset.
 
-The beta APK is [`dcode-0.4.0-beta.25-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.25-universal-debug.apk), version code 28. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.25-universal-debug.apk.sha256) are stored on the `beta` branch; the beta.24 APK and checksum remain preserved. The APK is 50,546,805 bytes with SHA-256 `c935843ad782abe1e18760737c8b6f82794dfd6d425a53c6b6486aa04fe9bc95`; its v2 signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.24. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. No physical Android device was available to test an in-place update; code 28 is expected to be eligible over beta.24/code 27. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
+The beta APK candidate is [`dcode-0.4.0-beta.26-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk), version code 29. The [updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json) and [SHA-256 checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk.sha256) are prepared for the `beta` branch; the beta.25 APK and checksum remain preserved. The APK is 50,546,617 bytes with SHA-256 `125da1e959088fe0d2ed3794448712b570d70e19367ca7b314616a3069f02aa9`; its v2 signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.25. The app verifies the declared size and SHA-256 before handing installation to Android. The package compiles against API 37.0, targets API 36, requires Android 8.0 (API 26) or newer, and contains `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`. No physical Android device was available to test an in-place update; code 29 is expected to be eligible over beta.25/code 28. It remains a review APK, not production-signed or a GitHub Release asset. The static UI mockup [`dcode-0.4.0-beta.10-home-preview.png`](../artifacts/android/dcode-0.4.0-beta.10-home-preview.png) is an older concept image, not a captured device screenshot.
 
 Project search uses a bounded incremental Rust index for filename and text matches. It respects root and nested `.gitignore` rules, prunes ignored trees, detects file changes, and matches Unicode text case-insensitively. The native dialog debounces queries, discards stale results, and opens hits in the Project editor. Host-side tests and APK compilation passed; no Android device or emulator runtime test was performed.
 

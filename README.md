@@ -25,10 +25,10 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
 The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.25` (version code 28). The beta.25 review APK and in-app updater
-feed are published on the `beta` branch; its signer matches beta.24, but no
-device runtime or in-place update test is claimed. It is not production-signed
-or a GitHub Release. Desktop downloads remain at the separately approved `v0.3.4`.
+`0.4.0-beta.26` (version code 29). The beta.26 APK is a debug-signed review
+candidate whose signer matches beta.25; device runtime and in-place update
+remain untested. It is not production-signed or a GitHub Release. Desktop
+downloads remain at the separately approved `v0.3.4`.
 
 ---
 
@@ -197,25 +197,29 @@ Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
 
 ### Android app (universal beta preview)
 
-The universal debug review APK `0.4.0-beta.25` (version code 28) is published on
-the `beta` branch at
-[`dcode-0.4.0-beta.25-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.25-universal-debug.apk).
+The universal debug review APK `0.4.0-beta.26` (version code 29) is prepared as
+the next beta-branch candidate at
+[`dcode-0.4.0-beta.26-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk).
 The [in-app updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json)
-and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.25-universal-debug.apk.sha256)
-now point to beta.25. It compiles against Android API 37 (Android 17), targets
-API 36, requires API 26 or newer, and packages `arm64-v8a`, `armeabi-v7a`,
-`x86_64`, and `x86`. The debug-signed APK is 50,546,805 bytes (SHA-256
-`c935843ad782abe1e18760737c8b6f82794dfd6d425a53c6b6486aa04fe9bc95`). Its APK v2
-signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48`
-matches beta.24. Since beta.24 is version code 27 and beta.25 is code 28, the
-updater should offer it as an in-place update; installation has not been tested
-on a device. Beta.25 is not production-signed or a GitHub Release asset. Previous
-APKs, including beta.24, remain preserved.
+and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk.sha256)
+are updated for this candidate. It compiles against Android API 37 (Android 17),
+targets API 36, requires API 26 or newer, and packages `arm64-v8a`,
+`armeabi-v7a`, `x86_64`, and `x86`. The clean-built debug APK is 50,546,617 bytes
+(SHA-256 `125da1e959088fe0d2ed3794448712b570d70e19367ca7b314616a3069f02aa9`).
+Its APK v2 signer fingerprint
+`4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches
+beta.25. Code 29 is higher than beta.25's code 28, so the updater should offer
+an in-place update; installation has not been tested on a device. Beta.26 is not
+production-signed or a GitHub Release asset. Previous APKs, including beta.25,
+remain preserved.
 
-Beta.25 adds opt-in HTTPS Markdown image loading: the user must tap to start a
-fetch, redirects must remain HTTPS, only PNG/JPEG/GIF/WebP are accepted, responses
-are capped at 4,000,000 bytes, and large images are decoded at a bounded sample
-size. Host policy tests and APK assembly passed; Android runtime was not tested.
+Beta.26 carries eleven independently reproduced fixes since beta.25, including
+remote Markdown-image rendering and protections against literal private/loopback
+image addresses and DNS rebinding. It also fixes symlink and option-injection
+paths, Android Send recovery after failed project switches, desktop transcript
+following during streaming, and Windows report/checkpoint replacement. The full
+fix list and release checks are recorded in the changelog; no Android runtime
+test was performed.
 
 Beta.21 introduced ten independently reproduced, regression-tested fixes
 retained in this candidate: release checksums use the correct basename;
