@@ -42,7 +42,10 @@ pub enum UiEvent {
         ok: bool,
     },
     Notice(String),
-    Error(String),
+    Error {
+        message: String,
+        session_available: bool,
+    },
     ApprovalRequested {
         description: String,
         key: Option<String>,
@@ -104,7 +107,10 @@ pub fn spawn_worker(
             {
                 Ok(runtime) => runtime,
                 Err(error) => {
-                    let _ = ui.send(UiEvent::Error(format!("Could not start runtime: {error}")));
+                    let _ = ui.send(UiEvent::Error {
+                        message: format!("Could not start runtime: {error}"),
+                        session_available: false,
+                    });
                     return;
                 }
             };
@@ -122,7 +128,10 @@ async fn worker_loop(
     let mut session = match open_session(&initial_workspace, &ui) {
         Ok(session) => Some(session),
         Err(error) => {
-            let _ = ui.send(UiEvent::Error(format!("Could not open project: {error:#}")));
+            let _ = ui.send(UiEvent::Error {
+                message: format!("Could not open project: {error:#}"),
+                session_available: false,
+            });
             None
         }
     };
@@ -136,15 +145,20 @@ async fn worker_loop(
             WorkerCommand::SwitchWorkspace(workspace) => match open_session(&workspace, &ui) {
                 Ok(next_session) => session = Some(next_session),
                 Err(error) => {
-                    let _ = ui.send(UiEvent::Error(format!("Could not open project: {error:#}")));
+                    let _ = ui.send(UiEvent::Error {
+                        message: format!("Could not open project: {error:#}"),
+                        session_available: session.is_some(),
+                    });
                 }
             },
             WorkerCommand::Prompt(prompt) => {
                 let Some(active_session) = session.as_mut() else {
-                    let _ = ui.send(UiEvent::Error(
-                        "No Dcode session is available. Choose a valid project folder first."
-                            .into(),
-                    ));
+                    let _ = ui.send(UiEvent::Error {
+                        message:
+                            "No Dcode session is available. Choose a valid project folder first."
+                                .into(),
+                        session_available: false,
+                    });
                     continue;
                 };
                 let outcome = drive_prompt(active_session, prompt, &mut commands, &ui).await;
@@ -153,8 +167,10 @@ async fn worker_loop(
                         Ok(next_session) => session = Some(next_session),
                         Err(error) => {
                             session = None;
-                            let _ = ui
-                                .send(UiEvent::Error(format!("Could not open project: {error:#}")));
+                            let _ = ui.send(UiEvent::Error {
+                                message: format!("Could not open project: {error:#}"),
+                                session_available: false,
+                            });
                         }
                     }
                 }

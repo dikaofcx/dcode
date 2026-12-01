@@ -624,7 +624,7 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     append_text(&event_buffer, "\n\n");
                     event_status.set_text("Response complete · ready for another prompt");
                     event_send.set_label("Send");
-                    event_send.set_sensitive(!*event_missing_key.borrow());
+                    event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
                     event_cancel.set_sensitive(false);
                     event_project.set_sensitive(true);
                     event_new_chat.set_sensitive(true);
@@ -640,7 +640,7 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     append_text(&event_buffer, "\n[Task cancelled]\n\n");
                     event_status.set_text("Task cancelled · ready for another prompt");
                     event_send.set_label("Send");
-                    event_send.set_sensitive(!*event_missing_key.borrow());
+                    event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
                     event_cancel.set_sensitive(false);
                     event_project.set_sensitive(true);
                     event_new_chat.set_sensitive(true);
@@ -656,7 +656,7 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     append_text(&event_buffer, &format!("\nError: {message}\n\n"));
                     event_status.set_text("Prompt failed · review the error and retry");
                     event_send.set_label("Send");
-                    event_send.set_sensitive(!*event_missing_key.borrow());
+                    event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
                     event_cancel.set_sensitive(false);
                     event_project.set_sensitive(true);
                     event_new_chat.set_sensitive(true);
@@ -683,10 +683,16 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     event_status.set_text(&message);
                     append_text(&event_buffer, &format!("\n[Info] {message}\n"));
                 }
-                UiEvent::Error(message) => {
+                UiEvent::Error {
+                    message,
+                    session_available,
+                } => {
                     event_status.set_text("Workspace or session error");
                     append_text(&event_buffer, &format!("\n[Error] {message}\n"));
-                    event_send.set_sensitive(false);
+                    event_send.set_sensitive(send_enabled(
+                        session_available,
+                        *event_missing_key.borrow(),
+                    ));
                     event_cancel.set_sensitive(false);
                     event_project.set_sensitive(true);
                     event_new_chat.set_sensitive(true);
@@ -937,6 +943,10 @@ fn is_default_provider_url(url: &str) -> bool {
         .any(|protocol| default_provider_url(protocol) == url)
 }
 
+fn send_enabled(session_available: bool, missing_api_key: bool) -> bool {
+    session_available && !missing_api_key
+}
+
 fn submit_prompt(
     composer: &gtk::TextBuffer,
     transcript: &gtk::TextBuffer,
@@ -1066,7 +1076,9 @@ fn show_approval_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::{default_provider_url, is_default_provider_url, project_name, APP_CSS};
+    use super::{
+        default_provider_url, is_default_provider_url, project_name, send_enabled, APP_CSS,
+    };
     use std::path::Path;
 
     #[test]
@@ -1100,5 +1112,12 @@ mod tests {
     #[test]
     fn project_title_uses_folder_name_without_a_fake_workspace_label() {
         assert_eq!(project_name(Path::new("/tmp/my-project")), "my-project");
+    }
+
+    #[test]
+    fn failed_workspace_switch_keeps_send_available_only_for_a_ready_prior_session() {
+        assert!(!send_enabled(false, false));
+        assert!(send_enabled(true, false));
+        assert!(!send_enabled(true, true));
     }
 }
