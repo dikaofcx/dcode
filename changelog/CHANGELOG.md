@@ -19,6 +19,16 @@
 - Beta.25/code28 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,546,805 bytes, SHA-256 `c935843ad782abe1e18760737c8b6f82794dfd6d425a53c6b6486aa04fe9bc95`; apksigner verified APK v2 and signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.24. Host Cargo check and APK assembly passed; no device/emulator runtime or in-place install test was available.
 - Beta.26/code29 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,546,617 bytes, SHA-256 `125da1e959088fe0d2ed3794448712b570d70e19367ca7b314616a3069f02aa9`; apksigner verifies APK v2 and its signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.25. Code 29 exceeds beta.25/code 28. No Android device or emulator was attached, so runtime or in-place installation was not tested.
 
+## 0.3.5
+
+- Added explicit sharing of non-secret provider metadata through `.dcode/provider.json`; API keys remain in private user configuration.
+- Added a read-only MCP workspace server with bounded listings and symlink-safe Unix traversal.
+- Improved provider configuration validation and defaulted Ollama to its local endpoint unless one is configured.
+- Fixed `dcode goal` overwriting targets through symlinks and prevented writes through symlinked `.dcode/batches` checkpoint state.
+- Rejected option-like revision values passed to `dcode review --base` to prevent option injection.
+- Made Windows report and checkpoint replacement atomic.
+- Fixed macOS `openat` mode-argument handling in MCP workspace file traversal.
+
 ## 0.4.0-beta.20
 - Fixed whole-turn history compaction, `process_wait` deadline handling when descendants hold pipes open, updater archive/checksum compatibility checks, and the doctor check for the fixed `/usr/bin/bwrap` path.
 - Fixed `/model` switching to update the live provider endpoint, credentials, and protocol; separated Termux background stdout/stderr while preserving raw full-duplex stdio; and correlated Google function responses to the original tool-call ID/name.
