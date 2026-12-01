@@ -11,6 +11,12 @@ the beta branch and updater feed, not a production-signed Android release. Its
 APK v2 signer matches beta.25; device installation and in-place update remain
 untested.
 
+The six-target CLI `0.3.5` desktop archives are being prepared through a
+build-only Actions workflow as temporary run artifacts for review; they are not
+stable public release downloads. The
+website and updater continue to point to the published `v0.3.4` release until
+release notes and assets are approved and a tagged release is authorized.
+
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
 | Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | `v0.3.4` archive and checksum published; updater selects it |

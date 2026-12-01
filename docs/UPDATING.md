@@ -24,7 +24,11 @@ The updater:
 “Latest” means the latest published GitHub Release, not the source on `main`.
 Check [GitHub Releases](https://github.com/dikaofcx/dcode/releases) for the
 latest published version and its assets; `--force` can install an older selected
-release. The source selects Linux, macOS and Windows x86_64/ARM64 assets when
+release. The current public desktop CLI release is `v0.3.4`; source `0.3.5` is a
+candidate and will not be discovered until its tag is approved and published.
+Desktop updates discover GitHub Releases directly, not a separate JSON feed;
+`artifacts/android/latest.json` serves the Android APK updater. The source selects
+Linux, macOS and Windows x86_64/ARM64 assets when
 `v0.3.4` publishes six target archives (Linux, macOS and Windows on x86_64 and
 ARM64), each with a matching checksum. The older `v0.2.18` release contains
 only Linux x86_64. Non-Linux-x86_64 automatic update paths have not been

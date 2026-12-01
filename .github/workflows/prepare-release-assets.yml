@@ -1,0 +1,142 @@
+name: prepare-release-assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Source version from the root Cargo.toml
+        required: true
+        default: "0.3.5"
+        type: string
+
+# This workflow intentionally builds and retains temporary Actions run artifacts for review only.
+# It does not create tags, GitHub Releases, or public download assets.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: prepare ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify requested version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          package_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$REQUESTED_VERSION" != "$package_version" ]]; then
+            echo "Requested version $REQUESTED_VERSION does not match Cargo.toml version $package_version" >&2
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Test workspace on Linux x86_64
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: cargo test --locked --workspace
+      - name: Build release binaries
+        run: cargo build --locked --release --workspace --target ${{ matrix.target }}
+      - name: Package Unix archive and SHA-256
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          stage="dcode-${VERSION}-${TARGET}"
+          mkdir -p "dist/$stage"
+          cp "target/$TARGET/release/dcode" "target/$TARGET/release/dcode-daemon" "dist/$stage/"
+          cp README.md LICENSE changelog/CHANGELOG.md "dist/$stage/"
+          cp -r docs "dist/$stage/"
+          tar -C dist -czf "dist/$stage.tar.gz" "$stage"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "$stage.tar.gz" > "$stage.tar.gz.sha256")
+          elif command -v shasum >/dev/null 2>&1; then
+            (cd dist && shasum -a 256 "$stage.tar.gz" > "$stage.tar.gz.sha256")
+          else
+            echo "No supported SHA-256 utility found" >&2
+            exit 1
+          fi
+      - name: Package Windows archive and SHA-256
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $stage = "dcode-$env:VERSION-$env:TARGET"
+          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
+          Copy-Item "target/$env:TARGET/release/dcode.exe" "dist/$stage/"
+          Copy-Item "target/$env:TARGET/release/dcode-daemon.exe" "dist/$stage/"
+          Copy-Item README.md, LICENSE, changelog/CHANGELOG.md "dist/$stage/"
+          Copy-Item -Recurse docs "dist/$stage/docs"
+          tar -C dist -czf "dist/$stage.tar.gz" $stage
+          $hash = (Get-FileHash "dist/$stage.tar.gz" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $stage.tar.gz" | Out-File -Encoding ascii "dist/$stage.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcode-${{ inputs.version }}-${{ matrix.target }}
+          path: |
+            dist/dcode-${{ inputs.version }}-${{ matrix.target }}.tar.gz
+            dist/dcode-${{ inputs.version }}-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  assemble:
+    name: verify and assemble candidate assets
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dcode-${{ inputs.version }}-*
+          path: dist
+          merge-multiple: true
+      - name: Verify six archives and checksums
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          mapfile -t archives < <(printf '%s\n' dcode-${VERSION}-*.tar.gz)
+          if [[ ${#archives[@]} -ne 6 ]]; then
+            echo "Expected six target archives; found ${#archives[@]}" >&2
+            printf '%s\n' "${archives[@]}" >&2
+            exit 1
+          fi
+          for archive in "${archives[@]}"; do
+            checksum="${archive}.sha256"
+            test -f "$checksum"
+            tr -d '\r' < "$checksum" | sha256sum --check --status -
+          done
+          sha256sum "${archives[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dcode-${{ inputs.version }}-all-targets-review
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

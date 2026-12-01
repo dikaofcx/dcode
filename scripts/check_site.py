@@ -432,6 +432,10 @@ def check(site_root: Path = DOCS) -> int:
     for asset in required_download_assets:
         if not any(href.endswith(asset) for href in page_hrefs):
             errors.append(f"platform download is missing verified asset {asset}")
+    if "v0.3.5 desktop candidates are in pre-release verification" not in normalized_source:
+        errors.append("platform downloads must disclose the unpublished v0.3.5 candidate")
+    if any("releases/download/v0.3.5/" in href.lower() for href in page_hrefs):
+        errors.append("platform downloads must not link to unpublished v0.3.5 assets")
     if "termux uses the android-compatible source build below, never the linux archive." not in normalized_source:
         errors.append("platform download copy must route Termux to the Android-compatible CLI source build")
 

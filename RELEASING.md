@@ -33,6 +33,11 @@ Linux, macOS and Windows on x86_64 and ARM64. Publication depends on every build
 job succeeding. This new matrix and non-Linux runtime paths must be verified;
 see `docs/PLATFORMS.md` for the current public release and limitations.
 
+The manual `prepare-release-assets` workflow builds the same six-target archives
+and checksums as temporary Actions run artifacts for review. It does not create
+a tag or publish a GitHub Release; the tagged release workflow remains the only
+publisher of public desktop download assets.
+
 When creating a new release, the workflow extracts notes only from the unique,
 non-empty `## <version>` section matching the tag (without its leading `v`).
 Missing, duplicate, or empty sections stop that creation path; keep approved
