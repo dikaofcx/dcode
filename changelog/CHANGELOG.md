@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Post-beta.25 source fix (not included in the published APK)
-- Remote Markdown image URL policy now rejects loopback, private, link-local, carrier-grade NAT, and IPv6 unique-local address literals, including redirect targets. Ordinary DNS hostnames are not resolved during policy checks; Android runtime remains untested.
+- Remote Markdown image fetches now resolve each HTTPS hop once, reject non-public or special-use DNS answers, and pin the direct socket to a vetted IP while retaining the original TLS hostname and HTTPS endpoint identification. Redirects remain bounded and are independently resolved and checked. Host Java regression tests cover mixed/private DNS responses, address classification, pinning, timeouts, and TLS hostname propagation; Android runtime/TLS behavior remains untested. Published beta.25 APK and version remain unchanged.
 
 ### Candidate: CLI/Termux 0.3.5; Android 0.4.0-beta.25 (version code 28)
 - Retains beta.21’s ten independently reproduced fixes: release checksum basename handling; workspace search escaping through symlinks; atomic writes colliding with predicted temporary filenames; child processes surviving `process_kill`; JSON-RPC failing to answer LSP server requests; stale failed MCP connections; context compaction separating tool results from their calls; SSE parsing of lone-CR delimiters; `/export` following an outside-workspace parent symlink; and `/resume` opening symlinked session files.

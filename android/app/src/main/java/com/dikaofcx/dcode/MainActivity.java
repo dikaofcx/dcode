@@ -84,6 +84,8 @@ import java.io.IOException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.regex.Matcher;
@@ -2878,7 +2880,14 @@ public final class MainActivity extends Activity {
         for (int redirect = 0; redirect <= 3; redirect++) {
             HttpsURLConnection connection = null;
             try {
-                connection = (HttpsURLConnection) new URL(currentUrl).openConnection();
+                URL url = new URL(currentUrl);
+                String host = url.getHost();
+                int port = url.getPort() >= 0 ? url.getPort() : url.getDefaultPort();
+                InetAddress[] addresses = MarkdownImagePolicy.resolvePublicAddresses(host);
+                if (addresses == null) return null;
+                connection = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+                connection.setSSLSocketFactory(new PinnedHttpsSocketFactory(
+                        host, port, addresses, 8_000, 10_000));
                 connection.setConnectTimeout(8_000);
                 connection.setReadTimeout(10_000);
                 connection.setInstanceFollowRedirects(false);

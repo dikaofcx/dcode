@@ -9,6 +9,11 @@ import java.util.Locale;
 final class MarkdownImagePolicy {
     static final int MAX_IMAGE_BYTES = 4_000_000;
     static final int MAX_DECODED_DIMENSION = 1_400;
+    static final int MAX_DNS_ADDRESSES = 16;
+
+    interface AddressResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
 
     private MarkdownImagePolicy() {}
 
@@ -24,7 +29,8 @@ final class MarkdownImagePolicy {
                 return null;
             }
             String normalizedHost = host.toLowerCase(Locale.ROOT);
-            if ("localhost".equals(normalizedHost)
+            if (normalizedHost.endsWith(".")
+                    || "localhost".equals(normalizedHost)
                     || normalizedHost.endsWith(".localhost")
                     || normalizedHost.endsWith(".local")
                     || isUnsafeAddressLiteral(host)) {
@@ -36,7 +42,60 @@ final class MarkdownImagePolicy {
         }
     }
 
-    /** Reject local or reserved IP literals without resolving ordinary DNS hostnames. */
+    /** Resolve once, reject the whole hostname if any answer is non-public, and return pins. */
+    static InetAddress[] resolvePublicAddresses(String host) {
+        return resolvePublicAddresses(host, InetAddress::getAllByName);
+    }
+
+    static InetAddress[] resolvePublicAddresses(String host, AddressResolver resolver) {
+        if (host == null || host.isEmpty() || resolver == null) return null;
+        String lookupHost = host;
+        if (lookupHost.startsWith("[") && lookupHost.endsWith("]")) {
+            lookupHost = lookupHost.substring(1, lookupHost.length() - 1);
+        }
+        try {
+            InetAddress[] addresses = resolver.resolve(lookupHost);
+            if (addresses == null || addresses.length == 0
+                    || addresses.length > MAX_DNS_ADDRESSES) {
+                return null;
+            }
+            InetAddress[] pinned = addresses.clone();
+            for (InetAddress address : pinned) {
+                if (address == null || !isPublicAddress(address)) return null;
+            }
+            return pinned;
+        } catch (UnknownHostException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    /** Only globally routable unicast IPv4 and IPv6 addresses are accepted for network pins. */
+    static boolean isPublicAddress(InetAddress address) {
+        if (address == null || address.isAnyLocalAddress() || address.isLoopbackAddress()
+                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 4) return !isUnsafeIpv4(bytes);
+        if (bytes.length != 16) return false;
+
+        // Accept only IPv6 global-unicast space (2000::/3), then deny special-use subranges.
+        if ((bytes[0] & 0xe0) != 0x20) return false;
+        int secondHextet = ((bytes[2] & 0xff) << 8) | (bytes[3] & 0xff);
+        if (bytes[0] == 0x20 && bytes[1] == 0x01
+                && (secondHextet <= 0x01ff || secondHextet == 0x0db8)) {
+            return false; // IETF protocol assignments and documentation prefix.
+        }
+        if (bytes[0] == 0x20 && bytes[1] == 0x02) return false; // 6to4 embeds IPv4.
+        if (bytes[0] == 0x3f && (bytes[1] & 0xff) == 0xff
+                && (bytes[2] & 0xf0) == 0) {
+            return false; // 3fff::/20 documentation prefix.
+        }
+        return true;
+    }
+
+    /** Reject local or special-use IP literals without resolving ordinary DNS hostnames. */
     private static boolean isUnsafeAddressLiteral(String host) {
         String address = host;
         if (address.startsWith("[") && address.endsWith("]")) {
@@ -60,21 +119,7 @@ final class MarkdownImagePolicy {
         if (address.indexOf('%') >= 0) return true;
 
         try {
-            InetAddress parsed = InetAddress.getByName(address);
-            byte[] bytes = parsed.getAddress();
-            if (parsed.isAnyLocalAddress() || parsed.isLoopbackAddress()
-                    || parsed.isLinkLocalAddress() || parsed.isSiteLocalAddress()
-                    || parsed.isMulticastAddress()) {
-                return true;
-            }
-            if (bytes.length == 4) return isUnsafeIpv4(bytes);
-            if (bytes.length != 16) return true;
-            if ((bytes[0] & 0xfe) == 0xfc) return true; // IPv6 unique-local fc00::/7.
-            if (isIpv4MappedOrCompatible(bytes)) {
-                byte[] ipv4 = {bytes[12], bytes[13], bytes[14], bytes[15]};
-                return isUnsafeIpv4(ipv4);
-            }
-            return false;
+            return !isPublicAddress(InetAddress.getByName(address));
         } catch (UnknownHostException invalidLiteral) {
             return true;
         }
@@ -83,19 +128,20 @@ final class MarkdownImagePolicy {
     private static boolean isUnsafeIpv4(byte[] address) {
         int first = address[0] & 0xff;
         int second = address[1] & 0xff;
+        int third = address[2] & 0xff;
         return first == 0
-                || first == 255 && second == 255 && (address[2] & 0xff) == 255
-                        && (address[3] & 0xff) == 255
-                || first == 100 && (second & 0xc0) == 64; // Carrier-grade NAT 100.64.0.0/10.
-    }
-
-    private static boolean isIpv4MappedOrCompatible(byte[] address) {
-        for (int i = 0; i < 10; i++) {
-            if (address[i] != 0) return false;
-        }
-        boolean mapped = (address[10] & 0xff) == 255 && (address[11] & 0xff) == 255;
-        boolean compatible = address[10] == 0 && address[11] == 0;
-        return mapped || compatible;
+                || first == 10
+                || first == 100 && (second & 0xc0) == 64 // Carrier-grade NAT 100.64.0.0/10.
+                || first == 127
+                || first == 169 && second == 254
+                || first == 172 && second >= 16 && second <= 31
+                || first == 192 && (second == 0 && (third == 0 || third == 2)
+                        || second == 88 && third == 99
+                        || second == 168)
+                || first == 198 && (second == 18 || second == 19
+                        || second == 51 && third == 100)
+                || first == 203 && second == 0 && third == 113
+                || first >= 224;
     }
 
     static String resolveHttpsRedirect(String baseUrl, String location) {
@@ -119,7 +165,8 @@ final class MarkdownImagePolicy {
     }
 
     static boolean isAllowedContentLength(long contentLength) {
-        return contentLength != 0 && contentLength <= MAX_IMAGE_BYTES;
+        return contentLength == -1
+                || contentLength > 0 && contentLength <= MAX_IMAGE_BYTES;
     }
 
     static int sampleSize(int width, int height) {
