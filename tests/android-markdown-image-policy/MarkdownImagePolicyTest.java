@@ -17,6 +17,27 @@ public final class MarkdownImagePolicyTest {
                 "localhost image URL should be rejected");
         check(MarkdownImagePolicy.normalizeHttpsUrl("https://images.local/image.png") == null,
                 "local-network name should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://127.0.0.1/image.png") == null,
+                "IPv4 loopback literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://10.0.0.8/image.png") == null,
+                "private IPv4 literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://100.64.0.1/image.png") == null,
+                "carrier-grade NAT IPv4 literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://2130706433/image.png") == null,
+                "numeric IPv4 aliases of loopback should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://169.254.1.2/image.png") == null,
+                "IPv4 link-local literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://[::1]/image.png") == null,
+                "IPv6 loopback literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://[fe80::1]/image.png") == null,
+                "IPv6 link-local literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://[fd00::1]/image.png") == null,
+                "IPv6 unique-local literals should be rejected");
+        check(MarkdownImagePolicy.normalizeHttpsUrl("https://[::ffff:10.0.0.8]/image.png") == null,
+                "IPv4-mapped private IPv6 literals should be rejected");
+        check("https://[2606:4700:4700::1111]/image.png".equals(
+                        MarkdownImagePolicy.normalizeHttpsUrl("https://[2606:4700:4700::1111]/image.png")),
+                "public IPv6 literals should remain supported");
 
         check("https://cdn.example.com/image.png".equals(
                         MarkdownImagePolicy.resolveHttpsRedirect(
@@ -32,6 +53,9 @@ public final class MarkdownImagePolicyTest {
         check(MarkdownImagePolicy.resolveHttpsRedirect(
                         "https://example.com/start", "https://user@example.com/image.png") == null,
                 "credential-bearing redirect should be rejected");
+        check(MarkdownImagePolicy.resolveHttpsRedirect(
+                        "https://example.com/start", "https://127.0.0.1/image.png") == null,
+                "HTTPS redirects to loopback should be rejected");
 
         check(MarkdownImagePolicy.isSupportedContentType("image/png"), "PNG should be supported");
         check(MarkdownImagePolicy.isSupportedContentType("Image/JPEG; charset=binary"),
