@@ -222,6 +222,11 @@ fn version_output_matches_tag(output: &str, tag: &str) -> bool {
     )
 }
 
+fn version_command_matches_tag(output: &std::process::Output, tag: &str) -> bool {
+    output.status.success()
+        && version_output_matches_tag(&String::from_utf8_lossy(&output.stdout), tag)
+}
+
 fn prerelease_is_newer(
     latest: Option<&[VersionIdentifier]>,
     current: Option<&[VersionIdentifier]>,
@@ -541,6 +546,34 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+fn unused_backup_path(
+    target: &Path,
+    index: usize,
+    reserved: &mut HashSet<PathBuf>,
+) -> Result<PathBuf> {
+    let mut suffix = index;
+    loop {
+        let candidate =
+            target.with_extension(format!("dcode-backup-{}-{suffix}", std::process::id()));
+        if !reserved.contains(&candidate) {
+            match std::fs::symlink_metadata(&candidate) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    reserved.insert(candidate.clone());
+                    return Ok(candidate);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("inspect backup path {}", candidate.display()))
+                }
+            }
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("no unused backup path for {}", target.display()))?;
+    }
+}
+
 /// Prepare every replacement before touching installed files, then commit both
 /// paths as one best-effort transaction. Backups remain available until every
 /// staged binary has been moved into place.
@@ -579,13 +612,19 @@ where
         staged.push(temp);
     }
 
-    let backups: Vec<PathBuf> = files
-        .iter()
-        .enumerate()
-        .map(|(index, (_, target))| {
-            target.with_extension(format!("dcode-backup-{}-{index}", std::process::id()))
-        })
-        .collect();
+    let mut reserved_backups = HashSet::new();
+    let mut backups = Vec::with_capacity(files.len());
+    for (index, (_, target)) in files.iter().enumerate() {
+        match unused_backup_path(target, index, &mut reserved_backups) {
+            Ok(backup) => backups.push(backup),
+            Err(error) => {
+                for path in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(error);
+            }
+        }
+    }
     let mut backed_up = 0usize;
     for ((_, target), backup) in files.iter().zip(&backups) {
         if target.exists() {
@@ -831,7 +870,7 @@ pub async fn install(repo: &str, tag: Option<&str>, force: bool) -> Result<Insta
         .output()
         .context("run downloaded dcode")?;
     let version_text = String::from_utf8_lossy(&version.stdout);
-    if !version_output_matches_tag(&version_text, &release.tag_name) {
+    if !version_command_matches_tag(&version, &release.tag_name) {
         return Err(anyhow!(
             "downloaded binary version mismatch: {version_text}"
         ));
@@ -1132,6 +1171,22 @@ mod tests {
     }
 
     #[test]
+    fn transactional_replace_preserves_preexisting_backup_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("new-binary");
+        let target = temp.path().join("dcode");
+        let backup = target.with_extension(format!("dcode-backup-{}-0", std::process::id()));
+        std::fs::write(&source, b"new binary").unwrap();
+        std::fs::write(&target, b"old binary").unwrap();
+        std::fs::write(&backup, b"unrelated user data").unwrap();
+
+        replace_files_transactionally(&[(&source, &target)]).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"unrelated user data");
+    }
+
+    #[test]
     fn version_compare_handles_prefix_and_patch() {
         assert!(is_newer("v0.2.1", "0.2.0"));
         assert!(is_newer("0.10.0", "0.9.9"));
@@ -1164,6 +1219,25 @@ mod tests {
             "dcode 0.2.1\n0.2.1\n",
             "v0.2.1"
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_version_process_cannot_validate_downloaded_binary() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("dcode");
+        std::fs::write(&binary, "#!/bin/sh\nprintf 'dcode 0.2.1\\n'\nexit 17\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = Command::new(&binary).arg("--version").output().unwrap();
+
+        assert!(!output.status.success());
+        assert!(version_output_matches_tag(
+            &String::from_utf8_lossy(&output.stdout),
+            "v0.2.1"
+        ));
+        assert!(!version_command_matches_tag(&output, "v0.2.1"));
     }
 
     #[test]

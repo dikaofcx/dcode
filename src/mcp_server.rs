@@ -10,6 +10,13 @@ const MAX_REQUEST_BYTES: usize = 1_048_576;
 const MAX_FILE_BYTES: usize = 65_536;
 const MAX_LIST_ENTRIES: usize = 100;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InitializationState {
+    Uninitialized,
+    AwaitingInitializedNotification,
+    Initialized,
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut workspace = std::env::current_dir().unwrap_or_else(|error| {
@@ -57,13 +64,13 @@ fn serve(root: &WorkspaceRoot) -> io::Result<()> {
     let stdout = io::stdout();
     let mut input = BufReader::new(stdin.lock());
     let mut output = stdout.lock();
-    let mut initialized = false;
+    let mut initialization_state = InitializationState::Uninitialized;
     loop {
         let Some(line) = read_bounded_line(&mut input, MAX_REQUEST_BYTES)? else {
             return Ok(());
         };
         let response = match serde_json::from_slice::<Value>(&line) {
-            Ok(request) => handle_message(&request, root, &mut initialized),
+            Ok(request) => handle_message(&request, root, &mut initialization_state),
             Err(error) => Some(rpc_error(
                 Value::Null,
                 -32700,
@@ -120,7 +127,11 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Opt
     }
 }
 
-fn handle_message(request: &Value, root: &WorkspaceRoot, initialized: &mut bool) -> Option<Value> {
+fn handle_message(
+    request: &Value,
+    root: &WorkspaceRoot,
+    initialization_state: &mut InitializationState,
+) -> Option<Value> {
     let Some(object) = request.as_object() else {
         return Some(rpc_error(Value::Null, -32600, "invalid request"));
     };
@@ -134,15 +145,17 @@ fn handle_message(request: &Value, root: &WorkspaceRoot, initialized: &mut bool)
     let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
 
     if id.is_none() {
-        if method == "notifications/initialized" {
-            *initialized = true;
+        if method == "notifications/initialized"
+            && *initialization_state == InitializationState::AwaitingInitializedNotification
+        {
+            *initialization_state = InitializationState::Initialized;
         }
         return None;
     }
     let id = id.unwrap_or(Value::Null);
     match method {
         "initialize" => {
-            *initialized = false;
+            *initialization_state = InitializationState::AwaitingInitializedNotification;
             Some(rpc_result(
                 id,
                 json!({
@@ -154,8 +167,10 @@ fn handle_message(request: &Value, root: &WorkspaceRoot, initialized: &mut bool)
             ))
         }
         "ping" => Some(rpc_result(id, json!({}))),
-        "tools/list" if *initialized => Some(rpc_result(id, tools_list())),
-        "tools/call" if *initialized => {
+        "tools/list" if *initialization_state == InitializationState::Initialized => {
+            Some(rpc_result(id, tools_list()))
+        }
+        "tools/call" if *initialization_state == InitializationState::Initialized => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params
                 .get("arguments")
@@ -309,7 +324,8 @@ fn read_file(root: &WorkspaceRoot, arguments: &Value) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::{
-        call_tool, handle_message, read_bounded_line, tools_list, WorkspaceRoot, MAX_FILE_BYTES,
+        call_tool, handle_message, read_bounded_line, tools_list, InitializationState,
+        WorkspaceRoot, MAX_FILE_BYTES,
     };
     use serde_json::{json, Value};
     use std::fs;
@@ -347,17 +363,44 @@ mod tests {
     fn initialization_exposes_only_the_read_only_tool_capability() {
         let temp = TempDir::new();
         let root = opened_root(&temp);
-        let mut initialized = false;
+        let mut initialization_state = InitializationState::Uninitialized;
         let response = handle_message(
             &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             &root,
-            &mut initialized,
+            &mut initialization_state,
         )
         .unwrap();
         assert_eq!(response["result"]["capabilities"]["tools"], json!({}));
         assert_eq!(response["result"]["serverInfo"]["name"], "dcode-mcp-server");
-        assert!(!initialized);
+        assert_eq!(
+            initialization_state,
+            InitializationState::AwaitingInitializedNotification
+        );
         assert_eq!(tools_list()["tools"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn initialized_notification_before_initialize_does_not_enable_tools() {
+        let temp = TempDir::new();
+        let root = opened_root(&temp);
+        let mut initialization_state = InitializationState::Uninitialized;
+
+        assert!(handle_message(
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            &root,
+            &mut initialization_state,
+        )
+        .is_none());
+        assert_eq!(initialization_state, InitializationState::Uninitialized);
+
+        let response = handle_message(
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace_info","arguments":{}}}),
+            &root,
+            &mut initialization_state,
+        )
+        .unwrap();
+        assert_eq!(response["error"]["code"], -32002);
+        assert_eq!(initialization_state, InitializationState::Uninitialized);
     }
 
     #[test]
@@ -365,23 +408,23 @@ mod tests {
         let temp = TempDir::new();
         fs::write(temp.path().join("hello.rs"), "fn main() {}\n").unwrap();
         let root = opened_root(&temp);
-        let mut initialized = false;
+        let mut initialization_state = InitializationState::Uninitialized;
         handle_message(
             &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
             &root,
-            &mut initialized,
+            &mut initialization_state,
         );
         assert!(handle_message(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             &root,
-            &mut initialized,
+            &mut initialization_state,
         )
         .is_none());
-        assert!(initialized);
+        assert_eq!(initialization_state, InitializationState::Initialized);
         let response = handle_message(
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"hello.rs"}}}),
             &root,
-            &mut initialized,
+            &mut initialization_state,
         )
         .unwrap();
         assert_eq!(response["result"]["content"][0]["text"], "fn main() {}\n");

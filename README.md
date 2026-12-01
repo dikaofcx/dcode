@@ -24,12 +24,13 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 [Releases](https://github.com/dikaofcx/dcode/releases) refer to published
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
-The current CLI/Termux source version is `0.3.5`, published for desktop as
-[`v0.3.5`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5) with six
+The current CLI/Termux source version on `main` is `0.3.6`; it is still
+unreleased. The latest published desktop release is
+[`v0.3.5`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5), with six
 Linux, macOS, and Windows archives and SHA-256 checksums. Android
-`0.4.0-beta.26` (version code 29) remains a debug-signed review candidate; its
-signer matches beta.25, but device runtime and in-place update remain untested.
-It is not production-signed or a GitHub Release asset.
+`0.4.0-beta.27` (version code 30) is a debug-signed review candidate; its signer
+matches beta.26, but device runtime and in-place update remain untested. It is
+not production-signed or a GitHub Release asset.
 
 ---
 
@@ -198,29 +199,40 @@ Ubuntu sandbox; native Arch `makepkg`/installation has not been tested here.
 
 ### Android app (universal beta preview)
 
-The universal debug review APK `0.4.0-beta.26` (version code 29) is prepared as
-the next beta-branch candidate at
-[`dcode-0.4.0-beta.26-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk).
+The universal debug review APK `0.4.0-beta.27` (version code 30) is prepared as
+the beta-branch and updater candidate at
+[`dcode-0.4.0-beta.27-universal-debug.apk`](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.27-universal-debug.apk).
 The [in-app updater manifest](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/latest.json)
-and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.26-universal-debug.apk.sha256)
+and [standalone checksum](https://raw.githubusercontent.com/dikaofcx/dcode/beta/artifacts/android/dcode-0.4.0-beta.27-universal-debug.apk.sha256)
 are updated for this candidate. It compiles against Android API 37 (Android 17),
 targets API 36, requires API 26 or newer, and packages `arm64-v8a`,
-`armeabi-v7a`, `x86_64`, and `x86`. The clean-built debug APK is 50,546,617 bytes
-(SHA-256 `125da1e959088fe0d2ed3794448712b570d70e19367ca7b314616a3069f02aa9`).
+`armeabi-v7a`, `x86_64`, and `x86`. The clean-built debug APK is 50,576,481 bytes
+(SHA-256 `8f94142d0606f3cd435f3fc2e7e93a21a58a394c7fa5d33c7b675cfa06bc6651`).
 Its APK v2 signer fingerprint
 `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches
-beta.25. Code 29 is higher than beta.25's code 28, so the updater should offer
-an in-place update; installation has not been tested on a device. Beta.26 is not
-production-signed or a GitHub Release asset. Previous APKs, including beta.25,
-remain preserved.
+beta.26. Version code 30 is higher than beta.26's 29, so an in-place update is
+expected to be eligible; no device installation test was performed. Beta.27 is
+not production-signed or a GitHub Release asset. Previous APKs, including
+beta.26, remain preserved.
 
-Beta.26 carries eleven independently reproduced fixes since beta.25, including
+The 0.3.6 CLI/Termux source candidate fixes ten newly reproduced defects, each
+with a regression test: invalid MCP handshake state; forked-session IDs; SSE
+`[DONE]` handling; invalid UTF-8 index paths; updater backup collisions; missing
+usage accounting during compaction; invalid saved-session records; dangling
+parallel tool calls after cancellation; LSP file-URI encoding; and updater
+version probes that ignored a failing exit status. Seven shared agent, client,
+index, and tools fixes are included in the rebuilt Android SDK; the MCP-server
+and two CLI-updater fixes apply to the source CLI only. Formatting, strict
+Clippy, locked workspace tests and release build, installer/site/package checks,
+and the 11/11 harness passed. APK alignment, v2 signature and four-ABI checks
+also passed. No Android device/emulator runtime or in-place update test was
+available; see the changelog for details and limitations.
+
+Beta.26, the previous candidate, added eleven fixes since beta.25, including
 remote Markdown-image rendering and protections against literal private/loopback
-image addresses and DNS rebinding. It also fixes symlink and option-injection
+image addresses and DNS rebinding. It also fixed symlink and option-injection
 paths, Android Send recovery after failed project switches, desktop transcript
-following during streaming, and Windows report/checkpoint replacement. The full
-fix list and release checks are recorded in the changelog; no Android runtime
-test was performed.
+following during streaming, and Windows report/checkpoint replacement.
 
 Beta.21 introduced ten independently reproduced, regression-tested fixes
 retained in this candidate: release checksums use the correct basename;
@@ -245,8 +257,8 @@ Android device or emulator runtime test was available, so the error's resolution
 on the Infinix HOT 60i and direct selected-Project behavior are still unverified.
 The owner’s Linux PC was not tested. Call and Android UI details and limitations are documented in
 [`android/README.md`](android/README.md).
-CLI and Termux use source version `0.3.5`; desktop archives are published in
-[release `v0.3.5`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5).
+CLI/Termux source version `0.3.6` is the current Unreleased candidate; desktop
+archives remain available in published [release `v0.3.5`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5).
 Termux uses a source build rather than a prebuilt Android CLI binary.
 
 On Windows, run the source installer from PowerShell in the cloned repository:

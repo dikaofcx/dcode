@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Candidate: CLI/Termux 0.3.6; Android 0.4.0-beta.27 (version code 30)
+- Fixed MCP accepting `notifications/initialized` before `initialize`; the server now enforces handshake state and returns the protocol error for an invalid transition.
+- Fixed forked sessions retaining the source session ID in their saved record; the child record now uses its own ID.
+- Fixed SSE responses hanging after `[DONE]` when a server kept the connection open; the client now ends the stream at the sentinel.
+- Fixed workspace indexing corrupting Unix filenames with invalid UTF-8 through lossy conversion; paths are reversibly percent-escaped and the index schema is version 3.
+- Fixed updater backup-name collisions that could replace an existing file; backups now use an unused destination.
+- Fixed automatic history compaction omitting the summary request's token/call usage; compaction now accounts for and emits updated usage.
+- Fixed arbitrary valid JSON being treated as a saved session; session record fields are validated when selecting, listing, and resuming records.
+- Fixed cancellation of parallel tools leaving unmatched assistant tool calls in history; pending calls are repaired before cancellation returns.
+- Fixed LSP `file://` URIs breaking on spaces and delimiters; URIs are now constructed with URL encoding.
+- Fixed updater accepting a matching `--version` string from an unsuccessful binary; the version probe must now exit successfully.
+- Added regression tests for all ten defects; each new test reproduced the failure before its fix.
+- Beta.27/code30 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,576,481 bytes with SHA-256 `8f94142d0606f3cd435f3fc2e7e93a21a58a394c7fa5d33c7b675cfa06bc6651`; zipalign and APK v2 signature verification passed, and the signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.26. Version code 30 exceeds beta.26's 29. No Android device or emulator was attached, so runtime or in-place installation was not tested.
+
 ### Android remote-image security hardening (beta.26 candidate)
 - Remote Markdown image fetches resolve each HTTPS hop once, reject non-public or special-use DNS answers, and pin the direct socket to a vetted IP while retaining the original TLS hostname and HTTPS endpoint identification. Redirects remain bounded and independently resolved. Host Java regressions cover mixed/private DNS responses, address classification, pinning, timeouts, and TLS hostname propagation; Android runtime/TLS behavior remains untested. This hardening is included in the beta.26 candidate; beta.25 remains preserved as the previous APK.
 

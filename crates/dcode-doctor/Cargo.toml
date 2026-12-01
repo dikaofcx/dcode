@@ -1,6 +1,6 @@
 [package]
 name = "dcode-doctor"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Environment and integration diagnostics for dcode"
 license = "MIT"

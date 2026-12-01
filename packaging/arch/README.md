@@ -1,6 +1,6 @@
 # Dcode Desktop — Arch Linux source package
 
-This bundle packages the separate native GTK4/Rust desktop app `dcode-desktop` 0.1.0 (Arch `pkgrel=2`) against the Dcode CLI/SDK source candidate 0.3.5. It does not replace the `dcode` CLI, the Android APK, or the existing Debian package.
+This bundle packages the separate native GTK4/Rust desktop app `dcode-desktop` 0.1.0 (Arch `pkgrel=2`) against the Dcode CLI/SDK source candidate 0.3.6. It does not replace the `dcode` CLI, the Android APK, or the existing Debian package.
 
 ## Build and install on Arch
 

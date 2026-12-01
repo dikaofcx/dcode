@@ -353,6 +353,9 @@ impl Agent {
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     return Handled("bad session file".into());
                 };
+                if !Self::is_session_record(&value) {
+                    return Handled("bad session file".into());
+                }
                 let messages = value
                     .get("messages")
                     .and_then(serde_json::Value::as_array)
@@ -1185,6 +1188,7 @@ impl Agent {
         )));
         for chunk in prepared.chunks(PARALLEL_TOOL_LIMIT) {
             if *cancel_rx.borrow() {
+                repair_pending_tool_calls(&mut self.history);
                 return Ok(false);
             }
             for call in chunk {
@@ -1213,7 +1217,10 @@ impl Agent {
             });
             let results = tokio::select! {
                 results = run_concurrently(futures) => results,
-                _ = cancel_rx.changed() => return Ok(false),
+                _ = cancel_rx.changed() => {
+                    repair_pending_tool_calls(&mut self.history);
+                    return Ok(false);
+                },
             };
 
             for (call, (output, ok)) in chunk.iter().zip(results) {
@@ -1594,6 +1601,8 @@ impl Agent {
                 json!({"role": "user", "content": serde_json::to_string(&old).unwrap_or_default()}),
             ];
             if let Ok(result) = self.transport.chat(&messages, &[], &self.events).await {
+                self.usage.add(&result);
+                let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
                 if !result.text.trim().is_empty() {
                     self.history = vec![
                         system,
@@ -1983,6 +1992,17 @@ impl Agent {
         Some(format!("{stem}.json"))
     }
 
+    fn is_session_record(value: &Value) -> bool {
+        let Some(object) = value.as_object() else {
+            return false;
+        };
+        let has_messages = object
+            .get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| !messages.is_empty() && messages.iter().all(Value::is_object));
+        has_messages || object.get("final").is_some_and(Value::is_string)
+    }
+
     fn latest_session(workspace: &Path) -> Option<String> {
         let dir = Self::checked_session_dir(workspace, false).ok().flatten()?;
         std::fs::read_dir(dir)
@@ -1997,7 +2017,10 @@ impl Agent {
                     return None;
                 }
                 let text = std::fs::read_to_string(entry.path()).ok()?;
-                serde_json::from_str::<Value>(&text).ok()?;
+                let value = serde_json::from_str::<Value>(&text).ok()?;
+                if !Self::is_session_record(&value) {
+                    return None;
+                }
                 let modified = entry.metadata().ok()?.modified().unwrap_or(UNIX_EPOCH);
                 Some((modified, name))
             })
@@ -2098,20 +2121,29 @@ impl Agent {
             Ok(lock) => lock,
             Err(error) => return format!("fork failed: {error}"),
         };
-        let result = (|| -> std::io::Result<()> {
+        let mut created = false;
+        let fork_result = (|| -> Result<()> {
             let mut source = std::fs::File::open(&from)?;
             let mut destination = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&to)?;
+            created = true;
             if let Err(error) = std::io::copy(&mut source, &mut destination) {
                 drop(destination);
-                let _ = std::fs::remove_file(&to);
-                return Err(error);
+                return Err(error.into());
             }
+            drop(destination);
+            let text = std::fs::read_to_string(&to)?;
+            let mut record: Value = serde_json::from_str(&text)?;
+            let object = record
+                .as_object_mut()
+                .ok_or_else(|| anyhow!("saved session record must be a JSON object"))?;
+            object.insert("id".to_owned(), json!(target_id));
+            dcode_core::atomic_write_file(&to, &serde_json::to_vec_pretty(&record)?)?;
             Ok(())
         })();
-        match result {
+        match fork_result {
             Ok(()) => {
                 if let Err(error) = self.install_session_lock(target_id, target_lock) {
                     let _ = std::fs::remove_file(&to);
@@ -2120,7 +2152,12 @@ impl Agent {
                 self.session_id = target_id.to_string();
                 format!("forked session as {}", self.session_id)
             }
-            Err(e) => format!("fork failed: {e}"),
+            Err(error) => {
+                if created {
+                    let _ = std::fs::remove_file(&to);
+                }
+                format!("fork failed: {error}")
+            }
         }
     }
 
@@ -2187,7 +2224,10 @@ impl Agent {
                     return None;
                 }
                 let text = std::fs::read_to_string(e.path()).ok()?;
-                serde_json::from_str::<Value>(&text).ok()?;
+                let value = serde_json::from_str::<Value>(&text).ok()?;
+                if !Self::is_session_record(&value) {
+                    return None;
+                }
                 Some(name)
             })
             .collect();
@@ -2614,6 +2654,8 @@ mod tests {
         agent.config.summarize = true;
         agent.transport = Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
             text: "summary retained".into(),
+            prompt_tokens: 11,
+            completion_tokens: 4,
             ..Default::default()
         }]));
         agent.history = vec![
@@ -2629,6 +2671,10 @@ mod tests {
         agent.config.max_chars = history_size(&agent.history).saturating_sub(1);
 
         agent.compact().await;
+
+        assert_eq!(agent.usage.prompt_tokens, 11);
+        assert_eq!(agent.usage.completion_tokens, 4);
+        assert_eq!(agent.usage.calls, 1);
 
         let call_ids = agent
             .history
@@ -2883,6 +2929,36 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn successful_session_fork_updates_the_record_id() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_session_fork_id_{stamp}"));
+        let dir = root.join(".dcode/sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("source.json"),
+            r#"{"id":"source","model":"m","prompt":"hello","messages":[]}"#,
+        )
+        .unwrap();
+
+        let mut agent = session_test_agent(&root);
+        agent.session_id = "source".into();
+        assert_eq!(agent.fork_session("child"), "forked session as child");
+
+        let record: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("child.json")).unwrap())
+                .unwrap();
+        assert_eq!(record["id"], "child");
+        assert_eq!(record["prompt"], "hello");
+        assert_eq!(agent.session_id(), "child");
+        assert!(dir.join("source.json").exists());
+        drop(agent);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn session_persistence_rejects_symlinked_directories_before_lock_or_checkpoint() {
@@ -2926,7 +3002,14 @@ mod tests {
         let dir = root.join(".dcode/sessions");
         std::fs::create_dir_all(dir.join("directory.json")).unwrap();
         std::fs::write(dir.join("broken.json"), "not json").unwrap();
-        std::fs::write(dir.join("valid.json"), r#"{"messages":[]}"#).unwrap();
+        std::fs::write(
+            dir.join("valid.json"),
+            r#"{"messages":[{"role":"user","content":"prompt"}]}"#,
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(dir.join("z-not-a-session.json"), r#"{"unrelated":true}"#).unwrap();
+        std::fs::write(dir.join("z-empty-messages.json"), r#"{"messages":[]}"#).unwrap();
         std::fs::write(dir.join("ignored.txt"), "{}").unwrap();
         assert_eq!(Agent::list_sessions(&root).unwrap(), vec!["valid.json"]);
         assert_eq!(Agent::latest_session(&root), Some("valid.json".into()));
@@ -4226,6 +4309,62 @@ mod tests {
             }
         }
         assert!(announced);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_parallel_batch_completes_pending_tool_calls_in_history() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_cancel_parallel_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.persist_sessions = false;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let calls = vec![
+            ToolCall {
+                id: "read-a".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"a.txt"}"#.into(),
+            },
+            ToolCall {
+                id: "read-b".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"b.txt"}"#.into(),
+            },
+        ];
+        agent.history.push(json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": calls.iter().map(|call| json!({
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.name, "arguments": call.arguments}
+            })).collect::<Vec<_>>()
+        }));
+        let (_cancel, mut cancel_rx) = watch::channel(true);
+
+        assert!(!agent
+            .dispatch_parallel_tool_batch(&calls, &mut cancel_rx)
+            .await
+            .unwrap());
+
+        let result_ids = agent
+            .history
+            .iter()
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+            .filter_map(|message| message.get("tool_call_id").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(result_ids, vec!["read-a", "read-b"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -13,12 +13,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAX_FILE: u64 = 512_000;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
+    /// Relative path; Unix names escape invalid UTF-8 bytes as `%XX` and literal `%` as `%25`.
     pub path: String,
     pub size: u64,
     pub mtime: u64,
@@ -113,21 +114,123 @@ fn change_token(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
     Some(format!("{:016x}", hasher.finish()))
 }
 
-fn safe_indexed_file(root: &Path, relative: &str) -> Option<PathBuf> {
-    let relative_path = Path::new(relative);
-    if relative_path.as_os_str().is_empty()
-        || relative_path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
+#[cfg(unix)]
+fn append_valid_path_text(output: &mut String, valid: &str) {
+    for character in valid.chars() {
+        if character == '%' {
+            output.push_str("%25");
+        } else {
+            output.push(character);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn encode_path_component(component: &std::ffi::OsStr) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut remaining = component.as_bytes();
+    let mut encoded = String::new();
+    while !remaining.is_empty() {
+        match std::str::from_utf8(remaining) {
+            Ok(valid) => {
+                append_valid_path_text(&mut encoded, valid);
+                break;
+            }
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                let valid = std::str::from_utf8(&remaining[..valid_len])
+                    .expect("the prefix before a UTF-8 error is valid");
+                append_valid_path_text(&mut encoded, valid);
+                let invalid_len = error
+                    .error_len()
+                    .unwrap_or(remaining.len().saturating_sub(valid_len));
+                for byte in &remaining[valid_len..valid_len + invalid_len] {
+                    let _ = write!(encoded, "%{byte:02X}");
+                }
+                remaining = &remaining[valid_len + invalid_len..];
+            }
+        }
+    }
+    encoded
+}
+
+#[cfg(unix)]
+fn decode_path_component(component: &str) -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+
+    fn hex_digit(value: u8) -> Option<u8> {
+        match value {
+            b'0'..=b'9' => Some(value - b'0'),
+            b'a'..=b'f' => Some(value - b'a' + 10),
+            b'A'..=b'F' => Some(value - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    let bytes = component.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_digit(*bytes.get(index + 1)?)?;
+            let low = hex_digit(*bytes.get(index + 2)?)?;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            let character = component.get(index..)?.chars().next()?;
+            let end = index + character.len_utf8();
+            decoded.extend_from_slice(bytes.get(index..end)?);
+            index = end;
+        }
+    }
+    if decoded.is_empty()
+        || decoded.contains(&0)
+        || decoded.contains(&b'/')
+        || decoded == b"."
+        || decoded == b".."
     {
+        return None;
+    }
+    Some(std::ffi::OsString::from_vec(decoded))
+}
+
+fn safe_indexed_file(root: &Path, relative: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let components: Vec<std::ffi::OsString> = {
+        if relative.is_empty() {
+            return None;
+        }
+        relative
+            .split('/')
+            .map(decode_path_component)
+            .collect::<Option<_>>()?
+    };
+    #[cfg(not(unix))]
+    let components: Vec<std::ffi::OsString> = {
+        let relative_path = Path::new(relative);
+        if relative_path.as_os_str().is_empty()
+            || relative_path
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return None;
+        }
+        relative_path
+            .components()
+            .map(|component| match component {
+                Component::Normal(name) => Some(name.to_os_string()),
+                _ => None,
+            })
+            .collect::<Option<_>>()?
+    };
+    if components.is_empty() {
         return None;
     }
     let canonical_root = root.canonicalize().ok()?;
     let mut candidate = canonical_root.clone();
-    for component in relative_path.components() {
-        let Component::Normal(name) = component else {
-            return None;
-        };
+    for name in components {
         candidate.push(name);
         let metadata = std::fs::symlink_metadata(&candidate).ok()?;
         if metadata.file_type().is_symlink() {
@@ -152,14 +255,32 @@ fn terms(text: &str) -> BTreeMap<String, u32> {
 }
 
 fn relative_index_path(root: &Path, path: &Path) -> Option<String> {
-    let relative = path.strip_prefix(root).ok()?.to_string_lossy().into_owned();
-    #[cfg(windows)]
+    let relative = path.strip_prefix(root).ok()?;
+    #[cfg(unix)]
     {
-        Some(relative.replace('\\', "/"))
+        let mut encoded = String::new();
+        for (index, component) in relative.components().enumerate() {
+            let Component::Normal(name) = component else {
+                return None;
+            };
+            if index > 0 {
+                encoded.push('/');
+            }
+            encoded.push_str(&encode_path_component(name));
+        }
+        Some(encoded)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(unix))]
     {
-        Some(relative)
+        let relative = relative.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        {
+            Some(relative.replace('\\', "/"))
+        }
+        #[cfg(not(windows))]
+        {
+            Some(relative)
+        }
     }
 }
 
@@ -501,6 +622,36 @@ mod tests {
             .search("uniquebackslashneedle", 10)
             .iter()
             .any(|hit| hit.path == expected));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn indexes_non_utf8_filename_bytes_without_colliding_with_percent_names() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = workspace("non_utf8_filename");
+        let non_utf8 = root
+            .join("src")
+            .join(std::ffi::OsString::from_vec(b"bad-\xff.txt".to_vec()));
+        let percent_name = root.join("src/bad-%FF.txt");
+        std::fs::write(&non_utf8, "unique_non_utf8_token").unwrap();
+        std::fs::write(&percent_name, "unique_literal_percent_token").unwrap();
+
+        let index = WorkspaceIndex::load_or_build(&root).unwrap();
+        assert!(index.search("unique_non_utf8_token", 10).iter().any(|hit| {
+            hit.path == "src/bad-%FF.txt" && hit.snippet == "unique_non_utf8_token"
+        }));
+        assert!(index
+            .search("unique_literal_percent_token", 10)
+            .iter()
+            .any(|hit| hit.path == "src/bad-%25FF.txt"));
+
+        let reloaded = WorkspaceIndex::load(&root).unwrap().unwrap();
+        assert!(reloaded
+            .search("unique_non_utf8_token", 10)
+            .iter()
+            .any(|hit| hit.path == "src/bad-%FF.txt"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

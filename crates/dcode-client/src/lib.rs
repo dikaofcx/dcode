@@ -332,6 +332,7 @@ impl HttpTransport {
         let mut ndjson = NdjsonDecoder::default();
         let mut result = StreamResult::default();
         let mut calls: BTreeMap<usize, ToolCall> = BTreeMap::new();
+        let mut stream_done = false;
 
         loop {
             let next = tokio::time::timeout(self.stream_idle_timeout, stream.next())
@@ -353,11 +354,17 @@ impl HttpTransport {
                 })?;
             } else {
                 decoder.push_chunk(&chunk, |frame| {
+                    if stream_done {
+                        return Ok(());
+                    }
                     let previous_text_len = result.text.len();
-                    self.handle_frame(frame, &mut result, &mut calls, events)?;
+                    stream_done = self.handle_frame(frame, &mut result, &mut calls, events)?;
                     *observable_output |= result.text.len() > previous_text_len;
                     Ok(())
                 })?;
+            }
+            if stream_done {
+                break;
             }
         }
         if self.protocol == ApiProtocol::Ollama {
@@ -367,7 +374,7 @@ impl HttpTransport {
                 *observable_output |= result.text.len() > previous_text_len;
                 Ok(())
             })?;
-        } else {
+        } else if !stream_done {
             decoder.finish(|frame| {
                 let previous_text_len = result.text.len();
                 self.handle_frame(frame, &mut result, &mut calls, events)?;
@@ -651,7 +658,7 @@ impl HttpTransport {
         result: &mut StreamResult,
         calls: &mut BTreeMap<usize, ToolCall>,
         events: &UnboundedSender<AgentEvent>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let frame =
             std::str::from_utf8(frame).map_err(|e| anyhow!("invalid UTF-8 in SSE frame: {e}"))?;
         let mut data_lines = Vec::new();
@@ -664,11 +671,14 @@ impl HttpTransport {
             }
         }
         if data_lines.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let data = data_lines.join("\n");
-        if data == "[DONE]" || data.trim().is_empty() {
-            return Ok(());
+        if data == "[DONE]" {
+            return Ok(true);
+        }
+        if data.trim().is_empty() {
+            return Ok(false);
         }
         let value = serde_json::from_str::<Value>(&data).map_err(|e| {
             anyhow!(
@@ -697,7 +707,7 @@ impl HttpTransport {
             ApiProtocol::Google => handle_google(&value, result, calls, events),
             ApiProtocol::Ollama => self.handle_ollama(&value, result, calls, events)?,
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -1523,6 +1533,32 @@ mod tests {
         client
     }
 
+    fn start_done_stalling_server() -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request);
+            let payload =
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n";
+            let mut response = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n".to_vec();
+            response.extend_from_slice(format!("{:X}\r\n", payload.len()).as_bytes());
+            response.extend_from_slice(payload);
+            response.extend_from_slice(b"\r\n");
+            let _ = socket.write_all(&response);
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(900));
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        });
+        format!("http://{address}")
+    }
+
     fn start_stalling_server(
         send_delta: bool,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
@@ -1583,6 +1619,18 @@ mod tests {
         );
         assert_eq!(deltas.len(), 1, "duplicate delta after retry: {deltas:?}");
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn sse_done_terminator_returns_without_waiting_for_connection_close() {
+        let client = test_client_at(start_done_stalling_server());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let result = client
+            .chat(&[], &[], &tx)
+            .await
+            .expect("[DONE] should finish a complete stream without waiting for EOF");
+        assert_eq!(result.text, "hello");
     }
 
     #[tokio::test]

@@ -837,7 +837,7 @@ impl Integrations {
             Framing::Lsp,
         )
         .await?;
-        let root = format!("file://{}", config.workspace.display());
+        let root = lsp_file_uri(&config.workspace)?;
         conn.request(
             "initialize",
             json!({
@@ -856,7 +856,7 @@ impl Integrations {
                         }
                     }
                 },
-                "workspaceFolders": [{"uri": format!("file://{}", config.workspace.display()), "name": "workspace"}],
+                "workspaceFolders": [{"uri": root.clone(), "name": "workspace"}],
             }),
         )
         .await?;
@@ -867,7 +867,7 @@ impl Integrations {
 
     async fn lsp_open(&self, config: &Config, path: &Path) -> Result<(String, String)> {
         let name = self.lsp_connection(config, path).await?;
-        let uri = format!("file://{}", path.display());
+        let uri = lsp_file_uri(path)?;
         let text = tokio::fs::read_to_string(path).await?;
         let mut documents = self.documents.lock().await;
         let mut map = self.lsp.lock().await;
@@ -1392,6 +1392,17 @@ fn language_id(path: &Path) -> &str {
     }
 }
 
+fn lsp_file_uri(path: &Path) -> Result<String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    reqwest::Url::from_file_path(&absolute)
+        .map(|url| url.to_string())
+        .map_err(|_| anyhow!("cannot construct file URI for {}", absolute.display()))
+}
+
 fn uri_to_path(uri: &str) -> Result<PathBuf> {
     let raw = uri
         .strip_prefix("file://")
@@ -1691,6 +1702,16 @@ for line in sys.stdin:
         let (next_version, next) = did_change_params("file:///src.rs", version, "updated");
         assert_eq!(next_version, 3);
         assert_eq!(next["textDocument"]["version"], 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lsp_file_uris_encode_spaces_and_uri_delimiters() {
+        let path = Path::new("/tmp/project space/issue#1.rs");
+        let uri = lsp_file_uri(path).unwrap();
+
+        assert_eq!(uri, "file:///tmp/project%20space/issue%231.rs");
+        assert_eq!(uri_to_path(&uri).unwrap(), path);
     }
 
     #[test]
