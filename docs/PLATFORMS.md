@@ -4,34 +4,32 @@ The release pipeline and source-build checks are different things. A successful
 compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
-The current source candidate is CLI/Termux `0.3.5` and Android
-`0.4.0-beta.26` (version code 29). It is not a tagged GitHub Release. The latest
-CLI release remains `v0.3.4`; beta.26 is a debug-signed review APK prepared for
+The current CLI/Termux source version is `0.3.5`, published for desktop in the
+[`v0.3.5` GitHub Release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5).
+It provides six Linux, macOS, and Windows archives (x86_64 and ARM64), with
+individual SHA-256 checksums and a combined `SHA256SUMS`. Android
+`0.4.0-beta.26` (version code 29) remains a debug-signed review APK prepared for
 the beta branch and updater feed, not a production-signed Android release. Its
 APK v2 signer matches beta.25; device installation and in-place update remain
 untested.
 
-The six-target CLI `0.3.5` desktop archives are being prepared through a
-build-only Actions workflow as temporary run artifacts for review; they are not
-stable public release downloads. The
-website and updater continue to point to the published `v0.3.4` release until
-release notes and assets are approved and a tagged release is authorized.
-
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
-| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | `v0.3.4` archive and checksum published; updater selects it |
-| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archive and checksum published; automatic updater path is not verified end-to-end |
-| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | `v0.3.4` archives and checksums published; automatic updater path is not verified end-to-end |
-| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | `v0.3.4` archive and checksum published; replacing the running executable through the updater is unverified and may fail |
-| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | `v0.3.4` archive and checksum published; update installation is unverified |
+| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | [v0.3.5 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-unknown-linux-gnu.tar.gz.sha256) published; updater selects it |
+| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | [v0.3.5 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-unknown-linux-gnu.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
+| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | [Intel archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-apple-darwin.tar.gz.sha256) and [ARM64 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-apple-darwin.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
+| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | [v0.3.5 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-x86_64-pc-windows-msvc.tar.gz.sha256) published; replacing the running executable through the updater is unverified and may fail |
+| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | [v0.3.5 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/dcode-0.3.5-aarch64-pc-windows-msvc.tar.gz.sha256) published; update installation is unverified |
 | Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.26 (version code 29) is the current debug-signed review APK candidate; signer matches beta.25; not production-signed or a GitHub Release asset |
-| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.5`; real-device compilation and runtime remain unverified |
+| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source version is `0.3.5`; real-device compilation and runtime remain unverified |
 | Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app `0.1.0`; Arch `PKGBUILD` and vendored source archive are provided under `packaging/arch`; `makepkg`/`pacman` are unavailable here |
 
-The published `v0.3.4` release includes six target archives (Linux, macOS, and
-Windows on x86_64 and ARM64), each with an individual `.sha256` file and the
-combined `SHA256SUMS`. The older `v0.2.18` release had only Linux x86_64. Build
-success does not verify runtime behavior or automatic updater replacement.
+The [published `v0.3.5` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.5)
+includes six target archives (Linux, macOS, and Windows on x86_64 and ARM64), each
+with an individual `.sha256` file and the combined
+[`SHA256SUMS`](https://github.com/dikaofcx/dcode/releases/download/v0.3.5/SHA256SUMS).
+The older `v0.2.18` release had only Linux x86_64. Build success does not verify
+runtime behavior or automatic updater replacement.
 The public [`install.sh` bootstrap](install.sh) detects Termux and builds its CLI
 from source instead of selecting a GNU/Linux release binary. By default it uses
 `~/.local/share/dcode` for the checkout, then runs `packaging/install.sh`; set
