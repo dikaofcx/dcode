@@ -3722,6 +3722,7 @@ public final class MainActivity extends Activity {
                 if (!result.optBoolean("ok")) throw new Exception(result.optString("error", "download failed"));
                 String path = result.optString("path");
                 if (path.isEmpty()) throw new Exception("No downloaded APK path was returned.");
+                UpdateApkCache.pruneUpdateApks(getCacheDir(), path);
                 getPreferences(MODE_PRIVATE).edit().putString(UPDATE_MANIFEST, manifest).putString(UPDATE_PATH, path).apply();
                 runOnUiThread(() -> {
                     if (updateProgressBar != null) {
@@ -3743,6 +3744,15 @@ public final class MainActivity extends Activity {
             }
         });
     }
+    static void clearCompletedUpdatePreferences(Context context, String installedPath) {
+        if (context == null || installedPath == null || installedPath.isEmpty()) return;
+        android.content.SharedPreferences preferences = context.getSharedPreferences(
+                MainActivity.class.getSimpleName(), Context.MODE_PRIVATE);
+        if (installedPath.equals(preferences.getString(UPDATE_PATH, ""))) {
+            preferences.edit().remove(UPDATE_PATH).remove(UPDATE_MANIFEST).apply();
+        }
+    }
+
     private void continueInstallIfAllowed() {
         String path = getPreferences(MODE_PRIVATE).getString(UPDATE_PATH, "");
         if (path.isEmpty()) {
@@ -3874,8 +3884,9 @@ public final class MainActivity extends Activity {
                     session.fsync(output);
                 }
                 Intent callback = new Intent(this, UpdateInstallReceiver.class)
-                        .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS);
-                PendingIntent pendingIntent = PendingIntent.getBroadcast(this, 0, callback,
+                        .setAction(UpdateInstallReceiver.ACTION_INSTALL_STATUS)
+                        .putExtra(UpdateInstallReceiver.EXTRA_APK_PATH, apk.getAbsolutePath());
+                PendingIntent pendingIntent = PendingIntent.getBroadcast(this, sessionId, callback,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 session.commit(pendingIntent.getIntentSender());
             }
