@@ -29,7 +29,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y dbus-daemon desktop-file-utils libgtk-4-dev pkg-config xvfb
       - run: cargo build --locked --release -p dcode-desktop --features native-gui
-      - run: cargo test --locked -p dcode-desktop --features native-gui
+      - run: xvfb-run -a dbus-run-session -- env DCODE_REQUIRE_GTK_TESTS=1 cargo test --locked -p dcode-desktop --features native-gui -- --test-threads=1
       - run: desktop-file-validate packaging/linux/dcode-desktop.desktop
       - run: bash tests/linux-desktop-smoke.sh
 
@@ -55,6 +55,8 @@ jobs:
         run: |
           cargo build --locked --release --workspace
           if (!(Test-Path target/release/dcode.exe) -or !(Test-Path target/release/dcode-daemon.exe)) { throw "Native Windows executables were not produced" }
+      - name: Test CLI atomic file replacement
+        run: cargo test --locked -p dcode --bin dcode
       - name: Check Windows installer PowerShell syntax
         shell: pwsh
         run: |

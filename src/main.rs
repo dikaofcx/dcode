@@ -1556,28 +1556,68 @@ fn ensure_report_output_safe(
     Ok(Some(output))
 }
 
-fn write_report(path: &Path, body: &str) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = parent.join(format!(".dcode-report-{}.tmp", new_batch_id()));
+fn replace_file_atomically(temporary: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+
+        let source = temporary
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let destination = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let replaced = unsafe {
+            MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        };
+        if replaced == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(temporary, destination)
+    }
+}
+
+fn write_atomic_file(
+    destination: &Path,
+    temporary: &Path,
+    contents: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
     let result = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temporary)?;
-        file.write_all(body.as_bytes())?;
+            .open(temporary)?;
+        file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        std::fs::rename(&temporary, path)?;
+        replace(temporary, destination)?;
         Ok(())
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(temporary);
     }
     result
+}
+
+fn write_report(path: &Path, body: &str) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temporary = parent.join(format!(".dcode-report-{}.tmp", new_batch_id()));
+    write_atomic_file(path, &temporary, body.as_bytes(), replace_file_atomically)
 }
 
 fn save_batch_state(workspace: &Path, id: &str, state: &serde_json::Value) -> Result<()> {
@@ -1587,25 +1627,8 @@ fn save_batch_state(workspace: &Path, id: &str, state: &serde_json::Value) -> Re
     let parent = batch_state_directory(workspace, true)?;
     let path = batch_state_path(workspace, id)?;
     let temporary = parent.join(format!(".{id}-{}.json.tmp", new_batch_id()));
-    let result = (|| -> Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(serde_json::to_vec_pretty(state)?.as_slice())?;
-        file.sync_all()?;
-        drop(file);
-        #[cfg(windows)]
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
-        std::fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
+    let contents = serde_json::to_vec_pretty(state)?;
+    write_atomic_file(&path, &temporary, &contents, replace_file_atomically)
 }
 
 fn validate_batch_state(
@@ -2321,6 +2344,43 @@ mod batch_state_tests {
             "active_index": active_index,
             "results": [{"ok": true, "text": "done"}]
         })
+    }
+
+    #[test]
+    fn atomic_write_preserves_existing_data_when_replacement_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode_atomic_replace_failure_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".dcode/batches")).unwrap();
+
+        for relative in ["report.json", ".dcode/batches/batch-123.json"] {
+            let destination = root.join(relative);
+            let temporary = destination.with_extension("tmp");
+            std::fs::write(&destination, "previous contents").unwrap();
+
+            let error =
+                write_atomic_file(&destination, &temporary, b"replacement contents", |_, _| {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "injected replacement failure",
+                    ))
+                })
+                .unwrap_err();
+
+            assert!(error.to_string().contains("injected replacement failure"));
+            assert_eq!(
+                std::fs::read_to_string(&destination).unwrap(),
+                "previous contents"
+            );
+            assert!(
+                !temporary.exists(),
+                "failed writes must clean up the temp file"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

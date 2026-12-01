@@ -530,6 +530,7 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
     let event_model = model_badge.clone();
     let event_buffer = transcript_buffer.clone();
     let event_transcript = transcript.clone();
+    let event_scroll = conversation_scroll.clone();
     let event_empty = empty_state.clone();
     let event_setup_card = setup_card.clone();
     let event_suggestions = suggestions.clone();
@@ -552,6 +553,10 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
     let event_provider_state = provider_state_label.clone();
     let event_spinner = activity_spinner.clone();
     glib::timeout_add_local(Duration::from_millis(30), move || {
+        let event_adjustment = event_scroll.vadjustment();
+        let should_follow_transcript = transcript_is_near_bottom(&event_adjustment);
+        let previous_upper = event_adjustment.upper();
+        let mut transcript_changed = false;
         while let Ok(event) = ui_rx.try_recv() {
             match event {
                 UiEvent::WorkspaceReady {
@@ -589,6 +594,9 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     event_project
                         .set_tooltip_text(Some(&format!("Project: {}", workspace.display())));
                     event_buffer.set_text("");
+                    event_scroll
+                        .vadjustment()
+                        .set_value(event_scroll.vadjustment().lower());
                     event_transcript.set_visible(false);
                     event_empty.set_visible(true);
                     event_setup_card.set_visible(missing_api_key);
@@ -619,9 +627,9 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                 }
                 UiEvent::PromptFinished { answer, streamed } => {
                     if !streamed && !answer.is_empty() {
-                        append_text(&event_buffer, &answer);
+                        append_event_text(&event_buffer, &answer, &mut transcript_changed);
                     }
-                    append_text(&event_buffer, "\n\n");
+                    append_event_text(&event_buffer, "\n\n", &mut transcript_changed);
                     event_status.set_text("Response complete · ready for another prompt");
                     event_send.set_label("Send");
                     event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
@@ -637,7 +645,11 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     event_spinner.set_visible(false);
                 }
                 UiEvent::PromptCancelled => {
-                    append_text(&event_buffer, "\n[Task cancelled]\n\n");
+                    append_event_text(
+                        &event_buffer,
+                        "\n[Task cancelled]\n\n",
+                        &mut transcript_changed,
+                    );
                     event_status.set_text("Task cancelled · ready for another prompt");
                     event_send.set_label("Send");
                     event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
@@ -653,7 +665,11 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     event_spinner.set_visible(false);
                 }
                 UiEvent::PromptFailed(message) => {
-                    append_text(&event_buffer, &format!("\nError: {message}\n\n"));
+                    append_event_text(
+                        &event_buffer,
+                        &format!("\nError: {message}\n\n"),
+                        &mut transcript_changed,
+                    );
                     event_status.set_text("Prompt failed · review the error and retry");
                     event_send.set_label("Send");
                     event_send.set_sensitive(send_enabled(true, *event_missing_key.borrow()));
@@ -669,26 +685,44 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     event_spinner.set_visible(false);
                 }
                 UiEvent::Status(message) => event_status.set_text(&message),
-                UiEvent::Delta(text) => append_text(&event_buffer, &text),
+                UiEvent::Delta(text) => {
+                    append_event_text(&event_buffer, &text, &mut transcript_changed)
+                }
                 UiEvent::ToolStart { name } => {
                     event_status.set_text(&format!("Running tool · {name}"));
-                    append_text(&event_buffer, &format!("\n  ↳ {name} started\n"));
+                    append_event_text(
+                        &event_buffer,
+                        &format!("\n  ↳ {name} started\n"),
+                        &mut transcript_changed,
+                    );
                 }
                 UiEvent::ToolEnd { name, ok } => {
                     let state = if ok { "completed" } else { "failed" };
                     event_status.set_text(&format!("Tool {name} {state}"));
-                    append_text(&event_buffer, &format!("  ↳ {name} {state}\n"));
+                    append_event_text(
+                        &event_buffer,
+                        &format!("  ↳ {name} {state}\n"),
+                        &mut transcript_changed,
+                    );
                 }
                 UiEvent::Notice(message) => {
                     event_status.set_text(&message);
-                    append_text(&event_buffer, &format!("\n[Info] {message}\n"));
+                    append_event_text(
+                        &event_buffer,
+                        &format!("\n[Info] {message}\n"),
+                        &mut transcript_changed,
+                    );
                 }
                 UiEvent::Error {
                     message,
                     session_available,
                 } => {
                     event_status.set_text("Workspace or session error");
-                    append_text(&event_buffer, &format!("\n[Error] {message}\n"));
+                    append_event_text(
+                        &event_buffer,
+                        &format!("\n[Error] {message}\n"),
+                        &mut transcript_changed,
+                    );
                     event_send.set_sensitive(send_enabled(
                         session_available,
                         *event_missing_key.borrow(),
@@ -708,6 +742,12 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                 } => show_approval_dialog(&event_window, description, key, reply),
             }
         }
+        finish_transcript_update(
+            &event_adjustment,
+            should_follow_transcript,
+            previous_upper,
+            transcript_changed,
+        );
         glib::ControlFlow::Continue
     });
 
@@ -1034,6 +1074,57 @@ fn append_text(buffer: &gtk::TextBuffer, text: &str) {
     buffer.insert(&mut end, text);
 }
 
+const TRANSCRIPT_FOLLOW_THRESHOLD_PIXELS: f64 = 32.0;
+
+fn transcript_is_near_bottom(adjustment: &gtk::Adjustment) -> bool {
+    let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+    bottom - adjustment.value() <= TRANSCRIPT_FOLLOW_THRESHOLD_PIXELS
+}
+
+fn append_event_text(buffer: &gtk::TextBuffer, text: &str, changed: &mut bool) {
+    if !text.is_empty() {
+        append_text(buffer, text);
+        *changed = true;
+    }
+}
+
+fn finish_transcript_update(
+    adjustment: &gtk::Adjustment,
+    should_follow: bool,
+    previous_upper: f64,
+    changed: bool,
+) {
+    if should_follow && changed {
+        schedule_transcript_follow(adjustment.clone(), adjustment.value(), previous_upper, 4);
+    }
+}
+
+fn schedule_transcript_follow(
+    adjustment: gtk::Adjustment,
+    expected_value: f64,
+    previous_upper: f64,
+    attempts_remaining: u8,
+) {
+    glib::timeout_add_local_once(Duration::from_millis(16), move || {
+        if (adjustment.value() - expected_value).abs() > TRANSCRIPT_FOLLOW_THRESHOLD_PIXELS {
+            return;
+        }
+        let upper = adjustment.upper();
+        if upper > previous_upper + 1.0 || attempts_remaining == 0 {
+            let bottom = (upper - adjustment.page_size()).max(adjustment.lower());
+            adjustment.set_value(bottom);
+        }
+        if attempts_remaining > 0 {
+            schedule_transcript_follow(
+                adjustment.clone(),
+                adjustment.value(),
+                upper,
+                attempts_remaining - 1,
+            );
+        }
+    });
+}
+
 fn show_approval_dialog(
     window: &gtk::ApplicationWindow,
     description: String,
@@ -1076,10 +1167,92 @@ fn show_approval_dialog(
 
 #[cfg(test)]
 mod tests {
+    use super::gtk;
     use super::{
-        default_provider_url, is_default_provider_url, project_name, send_enabled, APP_CSS,
+        append_event_text, default_provider_url, finish_transcript_update, is_default_provider_url,
+        project_name, send_enabled, transcript_is_near_bottom, APP_CSS,
     };
+    use gtk::prelude::*;
     use std::path::Path;
+
+    #[test]
+    fn transcript_follows_streamed_output_but_preserves_manual_scroll() {
+        if let Err(error) = gtk::init() {
+            assert!(
+                std::env::var_os("DCODE_REQUIRE_GTK_TESTS").is_none(),
+                "GTK display is required for the transcript scroll test: {error}"
+            );
+            return;
+        }
+        let transcript = gtk::TextView::new();
+        let buffer = transcript.buffer();
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_child(Some(&transcript));
+        let window = gtk::Window::new();
+        window.set_default_size(360, 160);
+        window.set_child(Some(&scroll));
+        window.present();
+
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..10 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let adjustment = scroll.vadjustment();
+        let should_follow = transcript_is_near_bottom(&adjustment);
+        let previous_upper = adjustment.upper();
+        let mut changed = false;
+        append_event_text(&buffer, &"streamed line\n".repeat(200), &mut changed);
+        finish_transcript_update(&adjustment, should_follow, previous_upper, changed);
+        for _ in 0..20 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        assert!(
+            bottom > 0.0,
+            "test content should exceed the visible viewport"
+        );
+        assert!(
+            adjustment.value() >= bottom - 1.0,
+            "new streamed output should remain visible when the user was at the end; value={} bottom={bottom}",
+            adjustment.value()
+        );
+
+        adjustment.set_value(adjustment.lower());
+        for _ in 0..10 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let should_follow = transcript_is_near_bottom(&adjustment);
+        assert!(
+            !should_follow,
+            "manual scroll-up should disable auto-follow"
+        );
+        let mut changed = false;
+        let previous_upper = adjustment.upper();
+        append_event_text(&buffer, &"more streamed output\n".repeat(50), &mut changed);
+        finish_transcript_update(&adjustment, should_follow, previous_upper, changed);
+        for _ in 0..10 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            adjustment.value() <= adjustment.lower() + 1.0,
+            "streaming should not pull a reader away from older transcript text"
+        );
+        window.close();
+    }
 
     #[test]
     fn desktop_theme_reuses_android_dark_palette_and_rounding_direction() {
