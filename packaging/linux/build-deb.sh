@@ -43,7 +43,8 @@ Description: Native Linux desktop client for Dcode
 CONTROL
 
 mkdir -p "$OUT"
-DEB="$OUT/dcode-desktop_${VERSION}_amd64.deb"
+cd "$OUT"
+DEB="dcode-desktop_${VERSION}_amd64.deb"
 dpkg-deb --build --root-owner-group "$PKG" "$DEB"
 sha256sum "$DEB" > "$DEB.sha256"
 printf 'Built package: %s\n' "$DEB"

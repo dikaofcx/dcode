@@ -69,6 +69,15 @@ NATIVE_GUI
 chmod +x "$BINARY"
 PATH="$FAKEBIN:$PATH" DEB_BUILD_MARKER="$TMP/deb-built" bash "$FIXTURE/packaging/linux/build-deb.sh" > "$TMP/native.log" 2>&1
 [[ -e "$TMP/deb-built" ]]
+CHECKSUM_FILE="$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb.sha256"
+if grep -Fq "$FIXTURE" "$CHECKSUM_FILE"; then
+  echo 'Debian checksum unexpectedly contains a build-machine path.' >&2
+  exit 1
+fi
+(
+  cd "$FIXTURE/artifacts/linux"
+  sha256sum -c "$(basename "$CHECKSUM_FILE")"
+)
 [[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb" ]]
 [[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb.sha256" ]]
 grep -q 'Built package:' "$TMP/native.log"

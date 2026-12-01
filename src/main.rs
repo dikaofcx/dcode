@@ -260,7 +260,24 @@ impl Approver for CliApprover {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let workspace = std::env::current_dir()?;
-    let settings = dcode_core::settings::load(&workspace)?;
+    let settings = if matches!(
+        args.command.as_ref(),
+        Some(
+            Command::Telemetry
+                | Command::Doctor
+                | Command::Index { .. }
+                | Command::Init { .. }
+                | Command::Completions { .. }
+                | Command::Update { .. }
+                | Command::Sessions
+                | Command::Rewind { .. }
+                | Command::Goal { .. }
+        )
+    ) {
+        dcode_core::settings::Settings::default()
+    } else {
+        dcode_core::settings::load(&workspace)?
+    };
 
     match &args.command {
         Some(Command::Models) => {

@@ -12,6 +12,7 @@ pub enum WorkerCommand {
     Prompt(String),
     Cancel,
     SwitchWorkspace(PathBuf),
+    NewChat(PathBuf),
     Shutdown,
 }
 
@@ -142,6 +143,18 @@ async fn worker_loop(
             WorkerCommand::Cancel => {
                 let _ = ui.send(UiEvent::Notice("No prompt is running.".into()));
             }
+            WorkerCommand::NewChat(workspace) => {
+                session = None;
+                match open_session(&workspace, &ui) {
+                    Ok(next_session) => session = Some(next_session),
+                    Err(error) => {
+                        let _ = ui.send(UiEvent::Error {
+                            message: format!("Could not open project: {error:#}"),
+                            session_available: false,
+                        });
+                    }
+                }
+            }
             WorkerCommand::SwitchWorkspace(workspace) => match open_session(&workspace, &ui) {
                 Ok(next_session) => session = Some(next_session),
                 Err(error) => {
@@ -219,7 +232,8 @@ async fn drive_prompt(
                         let _ = canceller.send(true);
                         let _ = ui.send(UiEvent::Status("Cancelling current task…".into()));
                     }
-                    Some(WorkerCommand::SwitchWorkspace(workspace)) => {
+                    Some(WorkerCommand::SwitchWorkspace(workspace))
+                    | Some(WorkerCommand::NewChat(workspace)) => {
                         switch_workspace = Some(workspace);
                         let _ = canceller.send(true);
                         let _ = ui.send(UiEvent::Status("Cancelling to switch project…".into()));
@@ -321,7 +335,7 @@ fn provider_requires_api_key(protocol: &str, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_requires_api_key, GuiApprover, UiEvent};
+    use super::{provider_requires_api_key, spawn_worker, GuiApprover, UiEvent, WorkerCommand};
     use dcode_core::{Approval, Approver};
     use std::sync::mpsc;
 
@@ -368,5 +382,62 @@ mod tests {
         assert!(!provider_requires_api_key("OLLAMA", " "));
         assert!(provider_requires_api_key("openai", ""));
         assert!(!provider_requires_api_key("anthropic", "configured"));
+    }
+
+    #[test]
+    fn failed_new_chat_does_not_leave_previous_session_active() {
+        let root =
+            std::env::temp_dir().join(format!("dcode_new_chat_session_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (ui, events) = mpsc::channel();
+        let worker = spawn_worker(root.clone(), ui);
+
+        loop {
+            match events
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+            {
+                UiEvent::WorkspaceReady { .. } => break,
+                UiEvent::Error { message, .. } => {
+                    panic!("could not initialize the test session: {message}")
+                }
+                _ => {}
+            }
+        }
+
+        worker
+            .send(WorkerCommand::NewChat(root.join("missing-project")))
+            .unwrap();
+        match events
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+        {
+            UiEvent::Error {
+                session_available, ..
+            } => assert!(!session_available),
+            _ => panic!("expected an error for the missing new-chat project"),
+        }
+
+        worker
+            .send(WorkerCommand::Prompt("must not be sent".into()))
+            .unwrap();
+        match events
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+        {
+            UiEvent::Error {
+                message,
+                session_available,
+            } => {
+                assert!(!session_available);
+                assert!(message.contains("No Dcode session is available"));
+            }
+            _ => panic!("expected a no-session error instead of a model request"),
+        }
+
+        worker.send(WorkerCommand::Shutdown).unwrap();
+        drop(worker);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

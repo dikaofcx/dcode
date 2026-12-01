@@ -417,7 +417,7 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
         new_setup_button.set_sensitive(false);
         new_chat_ref.set_sensitive(false);
         let path = new_workspace.borrow().clone();
-        let _ = new_worker.send(WorkerCommand::SwitchWorkspace(path));
+        let _ = new_worker.send(WorkerCommand::NewChat(path));
     });
 
     let send_buffer = composer_buffer.clone();
@@ -718,6 +718,8 @@ fn build_window(application: &gtk::Application, smoke_test: bool) {
                     session_available,
                 } => {
                     event_status.set_text("Workspace or session error");
+                    event_transcript.set_visible(true);
+                    event_empty.set_visible(false);
                     append_event_text(
                         &event_buffer,
                         &format!("\n[Error] {message}\n"),

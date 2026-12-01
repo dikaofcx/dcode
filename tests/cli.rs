@@ -69,6 +69,31 @@ fn init_scaffolds_workspace() {
 }
 
 #[test]
+fn init_force_recovers_corrupt_project_config() {
+    let root = std::env::temp_dir().join(format!("dcode_init_force_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".dcode")).unwrap();
+    std::fs::write(root.join(".dcode/config.json"), "{invalid json").unwrap();
+    let config_home = root.join("home");
+    let out = bin()
+        .args(["init", "--force"])
+        .env("DCODE_HOME", &config_home)
+        .current_dir(&root)
+        .output()
+        .expect("run init --force");
+    assert!(
+        out.status.success(),
+        "init --force failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(".dcode/config.json")).unwrap(),
+        "{\n  \"auto_approve\": false,\n  \"save_sessions\": true\n}\n"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn completions_render_for_bash() {
     let out = bin()
         .args(["completions", "bash"])
@@ -77,6 +102,28 @@ fn completions_render_for_bash() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("_dcode"));
+}
+
+#[test]
+fn completions_work_with_corrupt_project_config() {
+    let root =
+        std::env::temp_dir().join(format!("dcode_completions_corrupt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".dcode")).unwrap();
+    std::fs::write(root.join(".dcode/config.json"), "{invalid json").unwrap();
+    let out = bin()
+        .args(["completions", "bash"])
+        .env("DCODE_HOME", root.join("home"))
+        .current_dir(&root)
+        .output()
+        .expect("run completions with corrupt project config");
+    assert!(
+        out.status.success(),
+        "completions failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("_dcode"));
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
