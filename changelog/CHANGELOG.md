@@ -34,7 +34,7 @@
 - Fixed index refresh following a symlinked `.dcode` directory and writing its lock or index outside the workspace.
 - Fixed background-process logging following symlinked `.dcode` or `processes` directories.
 - Fixed background log creation truncating an existing log on ID collision; creation is exclusive and retries collisions.
-- Every fix has a regression test that reproduced the defect before the fix. All affected Rust suites passed (248 tests total, including `dcode-desktop` with `native-gui`); formatting and diff-whitespace checks passed. No new Android APK was built or published; Android device/emulator runtime and Windows-runner tests were not performed.
+- Every fix has a regression test that reproduced the defect before the fix. The locked workspace test run passed (342 tests total, including `dcode-desktop` with `native-gui`); formatting and diff-whitespace checks passed. No new Android APK was built or published; Android device/emulator runtime and Windows-runner tests were not performed.
 
 ## 0.3.6
 
