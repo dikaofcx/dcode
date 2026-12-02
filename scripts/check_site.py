@@ -422,24 +422,24 @@ def check(site_root: Path = DOCS) -> int:
     required_download_assets = (
         "dcode-0.4.0-beta.27-universal-debug.apk",
         "dcode-0.4.0-beta.27-universal-debug.apk.sha256",
-        "dcode-0.3.5-x86_64-unknown-linux-gnu.tar.gz",
-        "dcode-0.3.5-x86_64-unknown-linux-gnu.tar.gz.sha256",
-        "dcode-0.3.5-aarch64-unknown-linux-gnu.tar.gz",
-        "dcode-0.3.5-aarch64-unknown-linux-gnu.tar.gz.sha256",
-        "dcode-0.3.5-x86_64-pc-windows-msvc.tar.gz",
-        "dcode-0.3.5-x86_64-pc-windows-msvc.tar.gz.sha256",
-        "dcode-0.3.5-aarch64-pc-windows-msvc.tar.gz",
-        "dcode-0.3.5-aarch64-pc-windows-msvc.tar.gz.sha256",
-        "dcode-0.3.5-x86_64-apple-darwin.tar.gz",
-        "dcode-0.3.5-x86_64-apple-darwin.tar.gz.sha256",
-        "dcode-0.3.5-aarch64-apple-darwin.tar.gz",
-        "dcode-0.3.5-aarch64-apple-darwin.tar.gz.sha256",
+        "dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz",
+        "dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz.sha256",
+        "dcode-0.3.6-aarch64-unknown-linux-gnu.tar.gz",
+        "dcode-0.3.6-aarch64-unknown-linux-gnu.tar.gz.sha256",
+        "dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz",
+        "dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz.sha256",
+        "dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz",
+        "dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz.sha256",
+        "dcode-0.3.6-x86_64-apple-darwin.tar.gz",
+        "dcode-0.3.6-x86_64-apple-darwin.tar.gz.sha256",
+        "dcode-0.3.6-aarch64-apple-darwin.tar.gz",
+        "dcode-0.3.6-aarch64-apple-darwin.tar.gz.sha256",
     )
     for asset in required_download_assets:
         if not any(href.endswith(asset) for href in page_hrefs):
             errors.append(f"platform download is missing verified asset {asset}")
-    if "the latest published cli downloads are v0.3.5" not in normalized_source:
-        errors.append("platform downloads must identify the published v0.3.5 CLI release")
+    if "the latest published cli downloads are v0.3.6" not in normalized_source:
+        errors.append("platform downloads must identify the published v0.3.6 CLI release")
     if any("releases/download/v0.3.4/" in href.lower() for href in page_hrefs):
         errors.append("platform downloads must not link to superseded v0.3.4 assets")
     if "termux uses the android-compatible source build below, never the linux archive." not in normalized_source:
