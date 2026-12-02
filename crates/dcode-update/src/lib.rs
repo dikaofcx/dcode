@@ -540,9 +540,16 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
+        if let Err(error) = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+        {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error).context("set staged binary permissions");
+        }
     }
-    std::fs::rename(&temp, target).with_context(|| format!("replace {}", target.display()))?;
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("replace {}", target.display()));
+    }
     Ok(())
 }
 
@@ -1149,6 +1156,27 @@ mod tests {
             assert_eq!(std::fs::read(&outside).unwrap(), b"must stay unchanged");
             assert_eq!(std::fs::read(&target).unwrap(), b"new binary");
         }
+    }
+
+    #[test]
+    fn replace_file_cleans_staging_copy_when_replacement_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("new-binary");
+        let target = temp.path().join("dcode");
+        std::fs::write(&source, b"new binary").unwrap();
+        std::fs::create_dir(&target).unwrap();
+
+        assert!(replace_file(&source, &target).is_err());
+
+        let leftovers = std::fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with("dcode.dcode-new-"))
+            .collect::<Vec<_>>();
+        assert!(
+            leftovers.is_empty(),
+            "staging files left behind: {leftovers:?}"
+        );
     }
 
     #[test]

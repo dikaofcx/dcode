@@ -4,14 +4,17 @@ The release pipeline and source-build checks are different things. A successful
 compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
-The current CLI/Termux source version on `main` is `0.3.6`, now also the latest
-published desktop CLI release, [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
-It provides six Linux, macOS, and Windows archives (x86_64 and ARM64), with
+The current CLI/Termux source candidate on `main` is `0.3.7`; the latest
+published desktop CLI release remains
+[`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6). That release
+provides six Linux, macOS, and Windows archives (x86_64 and ARM64), with
 individual SHA-256 checksums and a combined `SHA256SUMS`. Android
 `0.4.0-beta.27` (version code 30) is a debug-signed review APK prepared for the
 beta branch and updater feed, not a production-signed Android release. Its APK
 v2 signer matches beta.26; device installation and in-place update remain
-untested.
+untested. The beta branch and updater still link to this version, which does not
+include the 0.3.7 candidate changes; no new APK version or updater manifest was
+published and no device/emulator runtime test was performed.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
@@ -21,8 +24,8 @@ untested.
 | Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz.sha256) published; replacing the running executable through the updater is unverified and may fail |
 | Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz.sha256) published; update installation is unverified |
 | Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.27 (version code 30) is the current debug-signed review APK candidate; signer matches beta.26; not production-signed or a GitHub Release asset |
-| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source version is `0.3.6`; real-device compilation and runtime remain unverified |
-| Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app `0.1.0`; Arch `PKGBUILD` and vendored source archive are provided under `packaging/arch`; `makepkg`/`pacman` are unavailable here |
+| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.7`; real-device compilation and runtime remain unverified |
+| Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app source candidate `0.1.1`; the currently vendored Arch archive remains `0.1.0`; `makepkg`/`pacman` are unavailable here |
 
 The [published `v0.3.6` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6)
 includes six target archives (Linux, macOS, and Windows on x86_64 and ARM64), each

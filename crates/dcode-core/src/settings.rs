@@ -311,13 +311,27 @@ fn legacy_user_config_path() -> PathBuf {
 /// Create the user's dcode.json on `dcode init`, without overwriting an existing
 /// file. Existing dcode config.json is copied forward as a one-time migration.
 pub fn ensure_user_config() -> Result<PathBuf> {
-    let path = user_config_path();
+    ensure_user_config_at(&config_directory())
+}
+
+fn ensure_user_config_at(directory: &Path) -> Result<PathBuf> {
+    let path = directory.join("dcode.json");
     if path.exists() {
         return Ok(path);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let legacy_path = directory.join("config.json");
+    let body = match std::fs::read(&legacy_path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            include_str!("../../../examples/dcode.json")
+                .as_bytes()
+                .to_vec()
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -327,17 +341,17 @@ pub fn ensure_user_config() -> Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(path),
         Err(error) => return Err(error.into()),
     };
-    let body = if legacy_user_config_path().exists() {
-        std::fs::read(legacy_user_config_path())?
-    } else {
-        include_str!("../../../examples/dcode.json")
-            .as_bytes()
-            .to_vec()
-    };
-    file.write_all(&body)?;
-    file.sync_all()?;
     #[cfg(unix)]
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.into());
+    }
+    if let Err(error) = file.write_all(&body).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error.into());
+    }
     Ok(path)
 }
 
@@ -422,7 +436,7 @@ use std::os::unix::fs::PermissionsExt;
 
 #[cfg(test)]
 mod tests {
-    use super::{config_directory_from, load_from_paths, Settings};
+    use super::{config_directory_from, ensure_user_config_at, load_from_paths, Settings};
     use std::path::Path;
 
     #[test]
@@ -446,6 +460,33 @@ mod tests {
         assert_eq!(
             config_directory_from(None, None, Some(Path::new("/home/test"))),
             Path::new("/home/test/.config/dcode")
+        );
+    }
+
+    #[test]
+    fn failed_legacy_config_read_does_not_leave_canonical_config_file() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode-config-migration-failure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(root.join("config.json")).unwrap();
+
+        let result = ensure_user_config_at(&root);
+        let canonical = root.join("dcode.json");
+        let canonical_was_left_behind = canonical.exists();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(
+            result.is_err(),
+            "reading a legacy config directory must fail"
+        );
+        assert!(
+            !canonical_was_left_behind,
+            "failed migration must not leave an empty canonical config that masks the legacy config"
         );
     }
 

@@ -25,8 +25,8 @@ The updater:
 Check [GitHub Releases](https://github.com/dikaofcx/dcode/releases) for the
 latest published version and its assets; `--force` can install an older selected
 release. The current public desktop CLI release is `v0.3.6`; the current Termux
-source version is `0.3.6`. Desktop updates discover GitHub Releases directly, not
-a separate JSON feed; `artifacts/android/latest.json` serves the Android APK
+source candidate is `0.3.7`. Desktop updates discover GitHub Releases directly,
+not a separate JSON feed; `artifacts/android/latest.json` serves the Android APK
 updater. The source selects Linux, macOS and Windows x86_64/ARM64 assets. The
 previous `v0.3.4` release published six target archives (Linux, macOS and Windows
 on x86_64 and ARM64), each with a matching checksum. The older `v0.2.18` release contains

@@ -24,8 +24,8 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 [Releases](https://github.com/dikaofcx/dcode/releases) refer to published
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
-The current CLI/Termux source version on `main` is `0.3.6`, now also the latest
-published desktop CLI release: [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
+The current CLI/Termux source candidate on `main` is `0.3.7`; the latest
+published desktop CLI release remains [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
 It provides six Linux, macOS, and Windows archives with SHA-256 checksums. Android
 `0.4.0-beta.27` (version code 30) is a debug-signed review candidate; its signer
 matches beta.26, but device runtime and in-place update remain untested. It is
@@ -214,7 +214,14 @@ expected to be eligible; no device installation test was performed. Beta.27 is
 not production-signed or a GitHub Release asset. Previous APKs, including
 beta.26, remain preserved.
 
-The 0.3.6 CLI/Termux source release fixes ten newly reproduced defects, each
+The 0.3.7 CLI/Termux source candidate fixes ten newly reproduced defects, each
+with a regression test; the full list and host-test limits are in the
+[changelog](changelog/CHANGELOG.md). The latest published desktop CLI release
+remains v0.3.6. The beta.27 APK linked from the beta branch is still built from
+the earlier source and does not include this candidate; no Android
+device/emulator test was performed.
+
+The 0.3.6 CLI/Termux source release fixed ten newly reproduced defects, each
 with a regression test: invalid MCP handshake state; forked-session IDs; SSE
 `[DONE]` handling; invalid UTF-8 index paths; updater backup collisions; missing
 usage accounting during compaction; invalid saved-session records; dangling
@@ -256,8 +263,8 @@ Android device or emulator runtime test was available, so the error's resolution
 on the Infinix HOT 60i and direct selected-Project behavior are still unverified.
 The owner’s Linux PC was not tested. Call and Android UI details and limitations are documented in
 [`android/README.md`](android/README.md).
-CLI/Termux source version `0.3.6` is the current release; desktop archives are
-available in published [release `v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
+CLI/Termux source version `0.3.7` is the current source candidate; the latest
+published desktop release remains [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
 Termux uses a source build rather than a prebuilt Android CLI binary.
 
 On Windows, run the source installer from PowerShell in the cloned repository:

@@ -11,7 +11,7 @@ mkdir -p "$FIXTURE/packaging/linux" "$FIXTURE/crates/dcode-desktop" "$FIXTURE/ta
 cp "$ROOT/packaging/linux/build-deb.sh" "$FIXTURE/packaging/linux/build-deb.sh"
 cp "$ROOT/packaging/linux/dcode-desktop.desktop" "$FIXTURE/packaging/linux/dcode-desktop.desktop"
 cp "$ROOT/packaging/linux/dcode-desktop.svg" "$FIXTURE/packaging/linux/dcode-desktop.svg"
-printf '[package]\nversion = "0.1.0"\n' > "$FIXTURE/crates/dcode-desktop/Cargo.toml"
+printf '[package]\nversion = "0.1.1"\n' > "$FIXTURE/crates/dcode-desktop/Cargo.toml"
 
 cat > "$FAKEBIN/dpkg" <<'FAKE_DPKG'
 #!/usr/bin/env bash
@@ -69,7 +69,7 @@ NATIVE_GUI
 chmod +x "$BINARY"
 PATH="$FAKEBIN:$PATH" DEB_BUILD_MARKER="$TMP/deb-built" bash "$FIXTURE/packaging/linux/build-deb.sh" > "$TMP/native.log" 2>&1
 [[ -e "$TMP/deb-built" ]]
-CHECKSUM_FILE="$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb.sha256"
+CHECKSUM_FILE="$FIXTURE/artifacts/linux/dcode-desktop_0.1.1_amd64.deb.sha256"
 if grep -Fq "$FIXTURE" "$CHECKSUM_FILE"; then
   echo 'Debian checksum unexpectedly contains a build-machine path.' >&2
   exit 1
@@ -78,7 +78,7 @@ fi
   cd "$FIXTURE/artifacts/linux"
   sha256sum -c "$(basename "$CHECKSUM_FILE")"
 )
-[[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb" ]]
-[[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.0_amd64.deb.sha256" ]]
+[[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.1_amd64.deb" ]]
+[[ -f "$FIXTURE/artifacts/linux/dcode-desktop_0.1.1_amd64.deb.sha256" ]]
 grep -q 'Built package:' "$TMP/native.log"
 printf 'Debian package rejects non-GUI binaries and accepts native GUI output: PASS\n'

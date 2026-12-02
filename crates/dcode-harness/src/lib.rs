@@ -159,7 +159,12 @@ async fn run_case(case: &Case, base: &Config) -> CaseResult {
         "dcode-harness-{stamp}-{}",
         case.name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
     ));
-    if let Err(error) = prepare_seed_files(&root, &case.seed_files).await {
+    run_case_at(case, base, &root).await
+}
+
+async fn run_case_at(case: &Case, base: &Config, root: &Path) -> CaseResult {
+    if let Err(error) = prepare_seed_files(root, &case.seed_files).await {
+        let _ = tokio::fs::remove_dir_all(root).await;
         return CaseResult {
             name: case.name.clone(),
             passed: false,
@@ -170,7 +175,7 @@ async fn run_case(case: &Case, base: &Config) -> CaseResult {
     }
 
     let mut config = base.clone();
-    config.workspace = root.clone();
+    config.workspace = root.to_path_buf();
     config.auto_approve = true;
     config.api_key = "harness".into();
     config.persist_sessions = false;
@@ -224,7 +229,7 @@ async fn run_case(case: &Case, base: &Config) -> CaseResult {
         }
     }
 
-    let _ = tokio::fs::remove_dir_all(&root).await;
+    let _ = tokio::fs::remove_dir_all(root).await;
     CaseResult {
         name: case.name.clone(),
         passed: reasons.is_empty(),
@@ -375,6 +380,26 @@ mod tests {
         let result = run_case(&seed_case(case_seeds), &Config::default()).await;
         assert!(!result.passed);
         assert!(result.reason.contains("failed to prepare seed files"));
+    }
+
+    #[tokio::test]
+    async fn failed_seed_preparation_cleans_case_workspace() {
+        let root = test_path("failed-seed-cleanup");
+        let case = seed_case(HashMap::from([(
+            String::from("../escape"),
+            String::from("no"),
+        )]));
+
+        let result = run_case_at(&case, &Config::default(), &root).await;
+        let workspace_left_behind = tokio::fs::try_exists(&root).await.unwrap();
+        let _ = tokio::fs::remove_dir_all(&root).await;
+
+        assert!(!result.passed);
+        assert!(result.reason.contains("failed to prepare seed files"));
+        assert!(
+            !workspace_left_behind,
+            "failed seed preparation must remove the temporary case workspace"
+        );
     }
 
     #[tokio::test]

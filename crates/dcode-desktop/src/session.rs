@@ -214,6 +214,7 @@ async fn drive_prompt(
     let mut streamed = false;
     let mut switch_workspace = None;
     let mut shutdown = false;
+    let mut cancellation_requested = false;
 
     let result = loop {
         tokio::select! {
@@ -229,17 +230,20 @@ async fn drive_prompt(
             command = commands.recv() => {
                 match command {
                     Some(WorkerCommand::Cancel) => {
+                        cancellation_requested = true;
                         let _ = canceller.send(true);
                         let _ = ui.send(UiEvent::Status("Cancelling current task…".into()));
                     }
                     Some(WorkerCommand::SwitchWorkspace(workspace))
                     | Some(WorkerCommand::NewChat(workspace)) => {
                         switch_workspace = Some(workspace);
+                        cancellation_requested = true;
                         let _ = canceller.send(true);
                         let _ = ui.send(UiEvent::Status("Cancelling to switch project…".into()));
                     }
                     Some(WorkerCommand::Shutdown) | None => {
                         shutdown = true;
+                        cancellation_requested = true;
                         let _ = canceller.send(true);
                     }
                     Some(WorkerCommand::Prompt(_)) => {
@@ -256,22 +260,29 @@ async fn drive_prompt(
         }
         forward_event(event, ui);
     }
+    finish_prompt_result(result, streamed, cancellation_requested, ui);
+    PromptOutcome {
+        switch_workspace,
+        shutdown,
+    }
+}
+
+fn finish_prompt_result(
+    result: Result<String>,
+    streamed: bool,
+    cancellation_requested: bool,
+    ui: &std_mpsc::Sender<UiEvent>,
+) {
     match result {
         Ok(answer) => {
             let _ = ui.send(UiEvent::PromptFinished { answer, streamed });
         }
-        Err(error) => {
-            let message = error.to_string();
-            if message.to_ascii_lowercase().contains("cancel") {
-                let _ = ui.send(UiEvent::PromptCancelled);
-            } else {
-                let _ = ui.send(UiEvent::PromptFailed(message));
-            }
+        Err(_) if cancellation_requested => {
+            let _ = ui.send(UiEvent::PromptCancelled);
         }
-    }
-    PromptOutcome {
-        switch_workspace,
-        shutdown,
+        Err(error) => {
+            let _ = ui.send(UiEvent::PromptFailed(error.to_string()));
+        }
     }
 }
 
@@ -335,7 +346,10 @@ fn provider_requires_api_key(protocol: &str, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_requires_api_key, spawn_worker, GuiApprover, UiEvent, WorkerCommand};
+    use super::{
+        finish_prompt_result, provider_requires_api_key, spawn_worker, GuiApprover, UiEvent,
+        WorkerCommand,
+    };
     use dcode_core::{Approval, Approver};
     use std::sync::mpsc;
 
@@ -382,6 +396,32 @@ mod tests {
         assert!(!provider_requires_api_key("OLLAMA", " "));
         assert!(provider_requires_api_key("openai", ""));
         assert!(!provider_requires_api_key("anthropic", "configured"));
+    }
+
+    #[test]
+    fn prompt_error_text_does_not_override_explicit_cancellation_state() {
+        let (ui, events) = mpsc::channel();
+        finish_prompt_result(
+            Err(anyhow::anyhow!(
+                "provider rejected request: subscription cancelled"
+            )),
+            false,
+            false,
+            &ui,
+        );
+        match events.recv().unwrap() {
+            UiEvent::PromptFailed(message) => assert!(message.contains("subscription cancelled")),
+            _ => panic!("provider rejection must not be reported as a user cancellation"),
+        }
+
+        let (ui, events) = mpsc::channel();
+        finish_prompt_result(
+            Err(anyhow::anyhow!("request interrupted")),
+            false,
+            true,
+            &ui,
+        );
+        assert!(matches!(events.recv().unwrap(), UiEvent::PromptCancelled));
     }
 
     #[test]

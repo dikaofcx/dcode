@@ -122,6 +122,28 @@ pub struct HttpTransport {
     http: reqwest::Client,
 }
 
+#[derive(Debug)]
+struct HttpStatusError {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl HttpStatusError {
+    fn is_retryable(&self) -> bool {
+        !self.status.is_client_error()
+            || self.status == reqwest::StatusCode::REQUEST_TIMEOUT
+            || self.status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    }
+}
+
+impl std::fmt::Display for HttpStatusError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "API {}: {}", self.status, self.body)
+    }
+}
+
+impl std::error::Error for HttpStatusError {}
+
 const MAX_SSE_FRAME_BYTES: usize = 1_048_576;
 const MAX_NDJSON_LINE_BYTES: usize = 1_048_576;
 
@@ -324,7 +346,11 @@ impl HttpTransport {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("API {}: {}", status, dcode_core::cap(&text, 800)));
+            return Err(HttpStatusError {
+                status,
+                body: dcode_core::cap(&text, 800),
+            }
+            .into());
         }
 
         let mut stream = resp.bytes_stream();
@@ -909,6 +935,11 @@ impl Transport for HttpTransport {
                     // A failed attempt may already have emitted visible deltas. Replaying
                     // the request would duplicate those deltas in the consuming UI.
                     if observable_output {
+                        return Err(e);
+                    }
+                    if e.downcast_ref::<HttpStatusError>()
+                        .is_some_and(|error| !error.is_retryable())
+                    {
                         return Err(e);
                     }
                     last = Some(e);
@@ -1595,6 +1626,46 @@ mod tests {
             }
         });
         (format!("http://{address}"), requests)
+    }
+
+    #[tokio::test]
+    async fn permanent_http_client_error_is_not_retried() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        socket.set_read_timeout(Some(Duration::from_secs(1))).ok();
+                        let mut request = [0; 4096];
+                        let _ = socket.read(&mut request);
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\nConnection: close\r\n\r\ninvalid model",
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let client = test_client_at(format!("http://{address}")).with_attempts(3);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let error = client.chat(&[], &[], &tx).await.unwrap_err();
+        assert!(error.to_string().contains("API 400 Bad Request"));
+        server.join().unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -437,9 +437,83 @@ fn tail_text(text: &str, max_bytes: usize) -> String {
 static BACKGROUND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+fn ensure_real_workspace_directory(path: &Path, workspace: &Path) -> Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::create_dir(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        anyhow::bail!(
+            "background log directory must be a real directory: {}",
+            path.display()
+        );
+    }
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(workspace) {
+        anyhow::bail!(
+            "background log directory is outside the workspace: {}",
+            path.display()
+        );
+    }
+    Ok(canonical)
+}
+
+fn background_log_directory(workspace: &Path) -> Result<PathBuf> {
+    let canonical_workspace = workspace.canonicalize()?;
+    let metadata =
+        ensure_real_workspace_directory(&canonical_workspace.join(".dcode"), &canonical_workspace)?;
+    ensure_real_workspace_directory(&metadata.join("processes"), &canonical_workspace)
+}
+
 fn background_id_at(millis: u128) -> String {
     let sequence = BACKGROUND_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("bg-{}-{millis}-{sequence}", std::process::id())
+}
+
+async fn create_background_log_at(
+    directory: &Path,
+    id: &str,
+) -> std::io::Result<(PathBuf, tokio::fs::File)> {
+    let log = directory.join(format!("{id}.log"));
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&log)
+        .await?;
+    Ok((log, file))
+}
+
+async fn create_background_log(
+    directory: &Path,
+    millis: u128,
+) -> Result<(String, PathBuf, tokio::fs::File)> {
+    create_background_log_with(directory, || background_id_at(millis)).await
+}
+
+async fn create_background_log_with<F>(
+    directory: &Path,
+    mut next_id: F,
+) -> Result<(String, PathBuf, tokio::fs::File)>
+where
+    F: FnMut() -> String,
+{
+    for _ in 0..128 {
+        let id = next_id();
+        match create_background_log_at(directory, &id).await {
+            Ok((log, file)) => return Ok((id, log, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(anyhow!("could not allocate a unique background log file"))
 }
 
 async fn output_with_timeout(
@@ -1683,15 +1757,12 @@ impl ToolRegistry {
             "semantic_search" => self.integrations.semantic_search(&self.config, args).await,
             "run_background" => {
                 let cmd = str_arg(args, "command")?;
-                let dir = self.workspace.join(".dcode").join("processes");
-                tokio::fs::create_dir_all(&dir).await?;
+                let dir = background_log_directory(&self.workspace)?;
                 let millis = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|duration| duration.as_millis())
                     .unwrap_or(0);
-                let id = background_id_at(millis);
-                let log = dir.join(format!("{id}.log"));
-                let log_file = tokio::fs::File::create(&log).await?;
+                let (id, log, log_file) = create_background_log(&dir, millis).await?;
                 let mut process = if self.config.sandbox_commands {
                     require_command_sandbox()?;
                     let ws = self.workspace.to_string_lossy().into_owned();
@@ -3990,11 +4061,94 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_background_rejects_symlinked_metadata_directory() {
+        use std::os::unix::fs::symlink;
+
+        let root = make_temp_path_root();
+        let outside = root.with_file_name(format!(
+            "dcode_bg_external_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join(".dcode")).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+
+        let result = registry
+            .execute("run_background", &json!({"command": "printf leaked"}))
+            .await;
+        let external_process_directory_was_created = outside.join("processes").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+
+        assert!(
+            !external_process_directory_was_created,
+            "background log directory was created outside the workspace"
+        );
+        assert!(
+            result.is_err(),
+            "symlinked metadata directory must be rejected"
+        );
+    }
+
     #[test]
     fn background_ids_are_unique_within_the_same_millisecond() {
         let first = background_id_at(1234);
         let second = background_id_at(1234);
         assert_ne!(first, second);
+    }
+
+    #[tokio::test]
+    async fn background_log_collision_does_not_truncate_existing_file() {
+        let root = make_temp_path_root();
+        let existing = root.join("bg-123-456-7.log");
+        std::fs::write(&existing, b"preexisting user log").unwrap();
+
+        let result = create_background_log_at(&root, "bg-123-456-7").await;
+        let contents = std::fs::read(&existing).unwrap();
+        let rejected_collision = matches!(
+            result,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(rejected_collision, "existing log path must not be reopened");
+        assert_eq!(contents, b"preexisting user log");
+    }
+
+    #[tokio::test]
+    async fn background_log_allocator_retries_collision_without_truncating() {
+        let root = make_temp_path_root();
+        let collision_id = "bg-collision";
+        let retry_id = "bg-retry";
+        let existing = root.join(format!("{collision_id}.log"));
+        std::fs::write(&existing, b"preexisting user log").unwrap();
+        let mut ids = [collision_id, retry_id].into_iter();
+
+        let result = create_background_log_with(&root, || ids.next().unwrap().to_string()).await;
+        let contents = std::fs::read(&existing).unwrap();
+        let allocated = result
+            .as_ref()
+            .ok()
+            .map(|(id, log, _)| (id.clone(), log.exists()));
+        drop(result);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (id, retry_log_exists) = allocated.expect("allocator should retry the collision");
+        assert_eq!(id, retry_id);
+        assert!(retry_log_exists, "retry must create a fresh log file");
+        assert_eq!(contents, b"preexisting user log");
     }
 
     #[tokio::test]

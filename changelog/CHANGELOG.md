@@ -22,6 +22,20 @@
 - Beta.25/code28 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,546,805 bytes, SHA-256 `c935843ad782abe1e18760737c8b6f82794dfd6d425a53c6b6486aa04fe9bc95`; apksigner verified APK v2 and signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.24. Host Cargo check and APK assembly passed; no device/emulator runtime or in-place install test was available.
 - Beta.26/code29 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,546,617 bytes, SHA-256 `125da1e959088fe0d2ed3794448712b570d70e19367ca7b314616a3069f02aa9`; apksigner verifies APK v2 and its signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.25. Code 29 exceeds beta.25/code 28. No Android device or emulator was attached, so runtime or in-place installation was not tested.
 
+## 0.3.7
+
+- Fixed config migration creating an empty canonical config when reading a legacy config failed; failed writes also clean up the incomplete target.
+- Fixed HTTP transport retrying permanent 4xx responses; 408, 429, and transient failures still use bounded retries.
+- Fixed `/fork` and `/rename` fallback selection to choose the most recently modified valid session.
+- Fixed GTK cancellation reporting false positives when an unrelated error message contained “cancel”; classification now uses explicit cancellation state.
+- Fixed the eval harness leaking its temporary case workspace when seed preparation failed.
+- Fixed telemetry traversing symlinked session directories or reading symlinked session files.
+- Fixed the updater leaving a staged binary behind when permission changes or final replacement failed.
+- Fixed index refresh following a symlinked `.dcode` directory and writing its lock or index outside the workspace.
+- Fixed background-process logging following symlinked `.dcode` or `processes` directories.
+- Fixed background log creation truncating an existing log on ID collision; creation is exclusive and retries collisions.
+- Every fix has a regression test that reproduced the defect before the fix. All affected Rust suites passed (248 tests total, including `dcode-desktop` with `native-gui`); formatting and diff-whitespace checks passed. No new Android APK was built or published; Android device/emulator runtime and Windows-runner tests were not performed.
+
 ## 0.3.6
 
 - Fixed MCP accepting `notifications/initialized` before `initialize`; the server now enforces handshake state and returns the protocol error for an invalid transition.

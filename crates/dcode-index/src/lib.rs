@@ -65,7 +65,35 @@ fn lock_path(root: &Path) -> PathBuf {
     root.join(".dcode").join("index.lock")
 }
 
+fn ensure_index_directory(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root).context("create workspace directory")?;
+    let canonical_root = root.canonicalize().context("canonicalize workspace")?;
+    let directory = root.join(".dcode");
+    if let Err(error) = std::fs::symlink_metadata(&directory) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
+        }
+        std::fs::create_dir_all(&directory).context("create workspace index directory")?;
+    }
+    let metadata = std::fs::symlink_metadata(&directory)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        anyhow::bail!(
+            "workspace index directory must be a real directory: {}",
+            directory.display()
+        );
+    }
+    let canonical_directory = directory.canonicalize()?;
+    if !canonical_directory.starts_with(&canonical_root) {
+        anyhow::bail!(
+            "workspace index directory is outside the workspace: {}",
+            directory.display()
+        );
+    }
+    Ok(())
+}
+
 fn lock_index(root: &Path) -> Result<dcode_core::FileLock> {
+    ensure_index_directory(root)?;
     dcode_core::acquire_file_lock(&lock_path(root)).context("lock workspace index")
 }
 
@@ -865,6 +893,39 @@ mod tests {
             .collect();
         assert!(temps.is_empty(), "leftover temporary files: {temps:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_rejects_symlinked_metadata_directory_without_writing_outside() {
+        use std::os::unix::fs::symlink;
+
+        let root = workspace("symlinked_metadata");
+        let outside = std::env::temp_dir().join(format!(
+            "dcode_index_metadata_outside_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join(".dcode")).unwrap();
+
+        let result = WorkspaceIndex::new(&root).refresh();
+        let external_index_was_created = outside.join("index.json").exists();
+        let external_lock_was_created = outside.join("index.lock").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+
+        assert!(
+            !external_index_was_created && !external_lock_was_created,
+            "index refresh wrote metadata through the `.dcode` symlink"
+        );
+        assert!(
+            result.is_err(),
+            "symlinked metadata directory must be rejected"
+        );
     }
 
     #[cfg(unix)]

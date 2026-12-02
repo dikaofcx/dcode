@@ -2037,9 +2037,8 @@ impl Agent {
         if own.exists() {
             return own;
         }
-        Self::list_sessions(&self.config.workspace)
-            .ok()
-            .and_then(|names| names.last().map(|name| dir.join(name)))
+        Self::latest_session(&self.config.workspace)
+            .map(|name| dir.join(name))
             .unwrap_or(own)
     }
 
@@ -2957,6 +2956,69 @@ mod tests {
         assert!(dir.join("source.json").exists());
         drop(agent);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn session_fallback_uses_most_recent_record_for_fork_and_rename() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("dcode_session_fallback_{stamp}"));
+
+        for operation in ["fork", "rename"] {
+            let root = base.join(operation);
+            let dir = root.join(".dcode/sessions");
+            std::fs::create_dir_all(&dir).unwrap();
+            for (index, (id, final_text)) in [("aaa", "old"), ("zzz", "middle"), ("mmm", "newest")]
+                .into_iter()
+                .enumerate()
+            {
+                let record = json!({
+                    "id": id,
+                    "model": "m",
+                    "prompt": final_text,
+                    "final": final_text,
+                    "messages": []
+                });
+                std::fs::write(
+                    dir.join(format!("{id}.json")),
+                    serde_json::to_vec(&record).unwrap(),
+                )
+                .unwrap();
+                if index < 2 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            assert_eq!(Agent::latest_session(&root).as_deref(), Some("mmm.json"));
+
+            let mut agent = session_test_agent(&root);
+            agent.session_id = "unsaved-current-session".into();
+            let message = if operation == "fork" {
+                agent.fork_session("chosen")
+            } else {
+                agent.rename_session("chosen")
+            };
+            assert_eq!(
+                message,
+                if operation == "fork" {
+                    "forked session as chosen"
+                } else {
+                    "renamed session to chosen"
+                }
+            );
+
+            let record: Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join("chosen.json")).unwrap())
+                    .unwrap();
+            assert_eq!(
+                record["final"], "newest",
+                "{operation} selected the wrong session"
+            );
+            drop(agent);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]

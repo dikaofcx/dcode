@@ -19,16 +19,41 @@ pub struct TelemetryReport {
     pub malformed: usize,
 }
 
-pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
-    let mut report = TelemetryReport::default();
-    let dir = workspace.join(".dcode").join("sessions");
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+fn is_real_directory(path: &Path) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     };
+    if metadata.file_type().is_symlink() {
+        anyhow::bail!("refusing symlinked telemetry directory: {}", path.display());
+    }
+    if !metadata.is_dir() {
+        anyhow::bail!("telemetry path is not a directory: {}", path.display());
+    }
+    Ok(true)
+}
+
+pub fn summarize(workspace: &Path) -> Result<TelemetryReport> {
+    let mut report = TelemetryReport::default();
+    let dcode_dir = workspace.join(".dcode");
+    if !is_real_directory(&dcode_dir)? {
+        return Ok(report);
+    }
+    let dir = dcode_dir.join("sessions");
+    if !is_real_directory(&dir)? {
+        return Ok(report);
+    }
+    let entries = std::fs::read_dir(dir)?;
     for entry in entries.flatten() {
         if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(entry.path()) else {
@@ -91,6 +116,56 @@ mod tests {
         assert_eq!(report.models.get("m1"), Some(&2));
         assert_eq!(report.malformed, 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn summarize_ignores_session_symlinks_outside_workspace() {
+        use std::os::unix::fs::symlink;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_tel_symlink_{stamp}"));
+        let dir = root.join(".dcode").join("sessions");
+        let external = root.with_file_name(format!("dcode_tel_external_{stamp}.json"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &external,
+            r#"{"model":"outside-secret-model","usage":{"prompt_tokens":37,"completion_tokens":4,"calls":2}}"#,
+        )
+        .unwrap();
+        symlink(&external, dir.join("linked.json")).unwrap();
+
+        let report = summarize(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&external);
+
+        assert_eq!(report, TelemetryReport::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn summarize_rejects_symlinked_sessions_directory() {
+        use std::os::unix::fs::symlink;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_tel_dir_symlink_{stamp}"));
+        let external = root.with_file_name(format!("dcode_tel_external_dir_{stamp}"));
+        std::fs::create_dir_all(root.join(".dcode")).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(external.join("outside.json"), r#"{"usage":{"calls":9}}"#).unwrap();
+        symlink(&external, root.join(".dcode").join("sessions")).unwrap();
+
+        let result = summarize(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&external);
+
+        assert!(result.is_err());
     }
 
     #[test]
