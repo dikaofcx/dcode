@@ -1,116 +1,282 @@
 name: release
 on:
-  push:
-    tags: ["v*"]
-
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing owner-approved tag to publish (for example v0.3.8)
+        required: true
+        type: string
+      review_run_id:
+        description: Exact successful prepare-release-assets run ID approved by the owner
+        required: true
+        type: string
 permissions:
+  actions: read
   contents: write
-
 jobs:
-  build:
-    name: build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-          - target: aarch64-apple-darwin
-            os: macos-15-intel
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-          - target: aarch64-pc-windows-msvc
-            os: windows-11-arm
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify tag matches package version
-        shell: bash
-        run: |
-          manifest_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
-          tag_version="${GITHUB_REF_NAME#v}"
-          if [[ "$tag_version" != "$manifest_version" ]]; then
-            echo "Release tag $GITHUB_REF_NAME does not match Cargo.toml version $manifest_version" >&2
-            exit 1
-          fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
-      - run: cargo build --release --workspace --target ${{ matrix.target }}
-      - name: Package (unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          stage="dcode-${version}-${{ matrix.target }}"
-          mkdir -p "dist/$stage"
-          cp "target/${{ matrix.target }}/release/dcode" "target/${{ matrix.target }}/release/dcode-daemon" "dist/$stage/"
-          cp README.md LICENSE changelog/CHANGELOG.md "dist/$stage/"
-          cp -r docs "dist/$stage/"
-          tar -C dist -czf "dist/$stage.tar.gz" "$stage"
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "$stage.tar.gz" > "$stage.tar.gz.sha256")
-          elif command -v shasum >/dev/null 2>&1; then
-            (cd dist && shasum -a 256 "$stage.tar.gz" > "$stage.tar.gz.sha256")
-          else
-            echo "No supported SHA-256 utility found (need sha256sum or shasum)" >&2
-            exit 1
-          fi
-      - name: Package (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $version = "$env:GITHUB_REF_NAME".TrimStart("v")
-          $stage = "dcode-$version-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist/$stage" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/dcode.exe" "dist/$stage/"
-          Copy-Item "target/${{ matrix.target }}/release/dcode-daemon.exe" "dist/$stage/"
-          Copy-Item README.md, LICENSE, changelog/CHANGELOG.md "dist/$stage/"
-          Copy-Item -Recurse docs "dist/$stage/docs"
-          tar -C dist -czf "dist/$stage.tar.gz" $stage
-          $hash = (Get-FileHash "dist/$stage.tar.gz" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $stage.tar.gz" | Out-File -Encoding ascii "dist/$stage.tar.gz.sha256"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dcode-${{ matrix.target }}
-          path: |
-            dist/*.tar.gz
-            dist/*.sha256
-          if-no-files-found: error
-
   publish:
-    needs: build
+    name: Publish exact reviewed assets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Combined checksums
-        run: |
-          cd dist
-          ls -la
-          for f in *.tar.gz; do
-            [ -f "$f.sha256" ] || sha256sum "$f" > "$f.sha256"
-          done
-          cat *.sha256 > SHA256SUMS
-      - name: Publish
+      - name: Validate dispatch ref and inputs
+        id: request
+        shell: bash
         env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          REVIEW_RUN_ID: ${{ inputs.review_run_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            release_version="${BASH_REMATCH[1]}"
+          else
+            echo "Expected a stable version tag such as v0.3.8; got $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ ! "$REVIEW_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "review_run_id must be numeric" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "Dispatch this workflow against the approved tag ref $RELEASE_TAG" >&2
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$release_version" >> "$GITHUB_OUTPUT"
+          echo "review_run_id=$REVIEW_RUN_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.request.outputs.tag }}
+          fetch-depth: 0
+      - name: Verify tag source and extract approved release notes
+        id: source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.request.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS --clobber
-          else
-            version="${GITHUB_REF_NAME#v}"
-            python3 scripts/extract_release_notes.py "$version" changelog/CHANGELOG.md > dist/RELEASE_NOTES.md
-            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
-              --title "$GITHUB_REF_NAME" --notes-file dist/RELEASE_NOTES.md
+          set -euo pipefail
+          tag_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+          head_commit="$(git rev-parse HEAD)"
+          if [[ "$tag_commit" != "$head_commit" ]]; then
+            echo "Checked out commit $head_commit does not match tag target $tag_commit" >&2
+            exit 1
           fi
+          manifest_version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$RELEASE_VERSION" != "$manifest_version" ]]; then
+            echo "Tag version $RELEASE_VERSION does not match Cargo.toml version $manifest_version" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          python3 scripts/extract_release_notes.py "$RELEASE_VERSION" changelog/CHANGELOG.md > dist/RELEASE_NOTES.md
+          releases_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+          if jq -e --arg tag "$RELEASE_TAG" 'add | any(.tag_name == $tag)' <<< "$releases_json" >/dev/null; then
+            echo "A release object already exists for $RELEASE_TAG; refusing to overwrite it" >&2
+            exit 1
+          fi
+          echo "target_sha=$tag_commit" >> "$GITHUB_OUTPUT"
+      - name: Verify the exact reviewed workflow run and artifact
+        id: review
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEW_RUN_ID: ${{ steps.request.outputs.review_run_id }}
+          EXPECTED_SHA: ${{ steps.source.outputs.target_sha }}
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REVIEW_RUN_ID}")"
+          jq -e --arg sha "$EXPECTED_SHA" '
+            .name == "prepare-release-assets" and
+            .event == "workflow_dispatch" and
+            .status == "completed" and
+            .conclusion == "success" and
+            .head_branch == "main" and
+            .head_sha == $sha
+          ' <<< "$run_json" >/dev/null || {
+            echo "Review run must be a successful prepare-release-assets run from main at $EXPECTED_SHA" >&2
+            exit 1
+          }
+          artifact_name="dcode-${RELEASE_VERSION}-all-targets-review"
+          artifacts_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REVIEW_RUN_ID}/artifacts?per_page=100")"
+          artifact_id="$(jq -er --arg name "$artifact_name" '
+            [.artifacts[] | select(.name == $name and .expired == false)]
+            | if length == 1 then .[0].id else error("expected exactly one unexpired matching review artifact") end
+          ' <<< "$artifacts_json")"
+          echo "run_id=$REVIEW_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+      - name: Download the exact reviewed artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.review.outputs.artifact_id }}
+          path: dist/review
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.review.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify reviewed archive inventory and bytes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist/review
+          targets=(
+            aarch64-apple-darwin
+            aarch64-pc-windows-msvc
+            aarch64-unknown-linux-gnu
+            x86_64-apple-darwin
+            x86_64-pc-windows-msvc
+            x86_64-unknown-linux-gnu
+          )
+          expected_archives=()
+          for target in "${targets[@]}"; do
+            archive="dcode-${RELEASE_VERSION}-${target}.tar.gz"
+            expected_archives+=("$archive")
+            test -f "$archive"
+            test -f "${archive}.sha256"
+          done
+          test -f SHA256SUMS
+          unexpected="$(find . -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
+          if [[ -n "$unexpected" ]]; then
+            echo "Unexpected non-file in review artifact: $unexpected" >&2
+            exit 1
+          fi
+          mapfile -t files < <(find . -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          if [[ ${#files[@]} -ne 13 ]]; then
+            echo "Expected exactly 13 review files; found ${#files[@]}" >&2
+            printf '%s\n' "${files[@]}" >&2
+            exit 1
+          fi
+          mapfile -t archives < <(find . -mindepth 1 -maxdepth 1 -type f -name "dcode-${RELEASE_VERSION}-*.tar.gz" -printf '%f\n' | LC_ALL=C sort)
+          if [[ ${#archives[@]} -ne 6 ]]; then
+            echo "Expected six target archives; found ${#archives[@]}" >&2
+            exit 1
+          fi
+          expected_names="$(printf '%s\n' "${expected_archives[@]}" | LC_ALL=C sort)"
+          manifest_names="$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)"
+          if [[ "$manifest_names" != "$expected_names" ]]; then
+            echo "SHA256SUMS does not list exactly the six expected target archives" >&2
+            exit 1
+          fi
+          sha256sum --check SHA256SUMS
+          for archive in "${expected_archives[@]}"; do
+            sidecar="$(tr -d '\r' < "${archive}.sha256")"
+            if [[ "$sidecar" != "$(sha256sum "$archive")" ]]; then
+              echo "Per-archive checksum mismatch: ${archive}.sha256" >&2
+              exit 1
+            fi
+            tar -tzf "$archive" | grep -Fx "${archive%.tar.gz}/CHANGELOG.md" >/dev/null
+          done
+          test -s ../RELEASE_NOTES.md
+      - name: Create a draft with the exact reviewed files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.request.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          targets=(
+            aarch64-apple-darwin
+            aarch64-pc-windows-msvc
+            aarch64-unknown-linux-gnu
+            x86_64-apple-darwin
+            x86_64-pc-windows-msvc
+            x86_64-unknown-linux-gnu
+          )
+          assets=()
+          for target in "${targets[@]}"; do
+            base="dist/review/dcode-${RELEASE_VERSION}-${target}.tar.gz"
+            assets+=("$base" "${base}.sha256")
+          done
+          assets+=("dist/review/SHA256SUMS")
+          gh release create "$RELEASE_TAG" "${assets[@]}" \
+            --verify-tag --draft --title "$RELEASE_TAG" \
+            --notes-file dist/RELEASE_NOTES.md
+      - name: Verify draft assets byte-for-byte through authenticated REST APIs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.request.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          repo="repos/${GITHUB_REPOSITORY}"
+          releases_json="$(gh api --paginate --slurp "${repo}/releases?per_page=100")"
+          draft_json="$(jq -cer --arg tag "$RELEASE_TAG" '
+            add
+            | [.[] | select(.tag_name == $tag and .draft == true)]
+            | if length == 1 then .[0] else error("expected exactly one draft release for the tag") end
+          ' <<< "$releases_json")"
+          release_id="$(jq -er '.id' <<< "$draft_json")"
+          jq -r '.body // ""' <<< "$draft_json" > dist/draft-notes.md
+          cmp --silent dist/RELEASE_NOTES.md dist/draft-notes.md
+
+          assets_json="$(gh api --paginate --slurp "${repo}/releases/${release_id}/assets?per_page=100")"
+          targets=(
+            aarch64-apple-darwin
+            aarch64-pc-windows-msvc
+            aarch64-unknown-linux-gnu
+            x86_64-apple-darwin
+            x86_64-pc-windows-msvc
+            x86_64-unknown-linux-gnu
+          )
+          expected_assets=()
+          for target in "${targets[@]}"; do
+            archive="dcode-${RELEASE_VERSION}-${target}.tar.gz"
+            expected_assets+=("$archive" "${archive}.sha256")
+          done
+          expected_assets+=(SHA256SUMS)
+          expected_names="$(printf '%s\n' "${expected_assets[@]}" | LC_ALL=C sort)"
+          remote_names="$(jq -er 'add | map(.name) | sort | join("\n")' <<< "$assets_json")"
+          if [[ "$remote_names" != "$expected_names" ]]; then
+            echo "Draft assets do not match the exact reviewed 13-file inventory" >&2
+            printf 'expected:\n%s\nreceived:\n%s\n' "$expected_names" "$remote_names" >&2
+            exit 1
+          fi
+
+          mkdir -p dist/published-assets
+          for asset_name in "${expected_assets[@]}"; do
+            asset_json="$(jq -cer --arg name "$asset_name" '
+              add
+              | [.[] | select(.name == $name)]
+              | if length == 1 then .[0] else error("expected exactly one release asset with this name") end
+            ' <<< "$assets_json")"
+            asset_id="$(jq -er '.id' <<< "$asset_json")"
+            remote_size="$(jq -er '.size' <<< "$asset_json")"
+            local_file="dist/review/${asset_name}"
+            local_size="$(stat -c %s "$local_file")"
+            if [[ "$remote_size" != "$local_size" ]]; then
+              echo "Draft asset size differs from reviewed file: $asset_name" >&2
+              exit 1
+            fi
+            remote_digest="$(jq -r '.digest // ""' <<< "$asset_json")"
+            local_digest="sha256:$(sha256sum "$local_file" | awk '{print $1}')"
+            if [[ -n "$remote_digest" && "$remote_digest" != "$local_digest" ]]; then
+              echo "GitHub asset digest differs from reviewed file: $asset_name" >&2
+              exit 1
+            fi
+            gh api "${repo}/releases/assets/${asset_id}" \
+              -H 'Accept: application/octet-stream' \
+              > "dist/published-assets/${asset_name}"
+            cmp --silent "$local_file" "dist/published-assets/${asset_name}"
+          done
+          diff -qr dist/review dist/published-assets
+          (cd dist/published-assets && sha256sum --check SHA256SUMS)
+      - name: Publish the verified draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.request.outputs.tag }}
+          EXPECTED_SHA: ${{ steps.source.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          remote_tag_commit="$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+          if [[ "$remote_tag_commit" != "$EXPECTED_SHA" ]]; then
+            echo "Remote tag now targets $remote_tag_commit, expected $EXPECTED_SHA" >&2
+            exit 1
+          fi
+          gh release edit "$RELEASE_TAG" --verify-tag --draft=false \
+            --title "$RELEASE_TAG" --notes-file dist/RELEASE_NOTES.md

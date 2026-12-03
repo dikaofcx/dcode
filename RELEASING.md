@@ -1,50 +1,16 @@
 # Releasing
 
-The version in the root and workspace crate manifests describes the source on
-`main`. It may be ahead of the latest published release; see the release badge
-and GitHub Releases for available downloads.
+The root and workspace crate versions describe the source on `main`. They may be ahead of the latest public release; check the release badge and GitHub Releases for published downloads.
 
-1. Prepare matching versions in the root `Cargo.toml`, each workspace crate's
-   `Cargo.toml`, and `Cargo.lock`. If an independent workspace consumes the
-   shared crates (for example, `android/rust-bridge`), update its lockfile too;
-   CI builds that bridge with `--locked`. Keep the proposed changes under
-   **Unreleased** in `changelog/CHANGELOG.md` until the version and release notes
-   are approved.
-2. Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-   `cargo test --locked --workspace`, and `cargo build --locked --release --workspace`.
-3. Run `bash tests/install.sh`, `python3 scripts/check_site.py`, and
-   `./target/release/dcode harness --file examples/cases.json --jobs 4`.
-4. Check the relevant GitHub CI jobs and review the platform limitations in
-   `docs/PLATFORMS.md`; mocked installer tests and compile checks do not prove
-   success on a real device. Run the benchmark or installer on suitable test
-   systems when available.
-5. Show the exact version and release notes to the owner and obtain approval
-   before creating a public tag or release. Then place the approved notes under
-   the version heading in the changelog, commit them, and tag the matching commit
-   as `v<version>`.
+1. Prepare matching versions in the root `Cargo.toml`, workspace crate manifests, and `Cargo.lock`. If an independent workspace consumes shared crates (for example, `android/rust-bridge`), update that lockfile too; CI builds it with `--locked`.
+2. Keep proposed notes under `## Unreleased` while fixes are being developed. For a release candidate, move only the intended release notes into one standalone, non-empty `## <version>` section. The extractor requires that exact heading; candidate subheadings under `Unreleased` are not release notes.
+3. Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --locked --workspace`, `cargo build --locked --release --workspace`, `bash tests/install.sh`, `python3 scripts/check_site.py`, and `./target/release/dcode harness --file examples/cases.json --jobs 4`. Check relevant GitHub CI and document platform limitations; host checks do not prove runtime behavior on a real device.
+4. Commit and sync the release-ready candidate to `main` and `beta`. Run the manual `prepare-release-assets` workflow from `main` for the version. It produces a review-only artifact for the selected commit and does not create a tag or release. Its artifact expires after 14 days.
+5. Before any tag or publication, show the owner the exact versioned notes, candidate commit SHA, successful review workflow run ID and artifact ID, six archive hashes, and `SHA256SUMS`. The owner must approve that exact payload. If the commit, notes, run, or any asset changes—or the artifact expires—prepare and review a new payload.
+6. Only after explicit approval, create and push `v<version>` at the exact reviewed candidate commit. A tag push does not publish a release. Then manually dispatch the `release` workflow against that tag ref with the approved `review_run_id`.
 
-The Android CI job creates a short-lived, locally debug-signed APK artifact; it
-is not uploaded by the release workflow. An explicitly approved review copy may
-also be committed to the `beta` branch, but that is not a production build or a
-GitHub Release. Public Android distribution needs a separate release decision
-and production signing setup. Do not imply that a tag creates an Android app
-release.
+The manual publisher checks that the dispatch ref, tag, package version, and review run all identify the same commit. It requires one successful, unexpired `prepare-release-assets` artifact from `main` at that exact SHA; downloads it by immutable artifact ID; verifies the six-archive inventory, per-archive checksums, combined manifest, and packaged changelog; and creates a draft with those exact files. Using authenticated release-list and release-asset REST endpoints (which can see drafts for a token with repository write access), it checks the draft notes, exact 13-file inventory, asset sizes and any returned SHA-256 digests, then downloads each asset by its asset ID and requires byte-for-byte equality with the reviewed artifact before publishing the draft. It never rebuilds release binaries, creates tags, overwrites an existing release, or publishes automatically on a tag push. Any mismatch fails closed and leaves the release unpublished for inspection.
 
-A `v*` tag starts the release workflow. It verifies the tag against the root
-package version and is configured to build archives and SHA-256 checksums for
-Linux, macOS and Windows on x86_64 and ARM64. Publication depends on every build
-job succeeding. This new matrix and non-Linux runtime paths must be verified;
-see `docs/PLATFORMS.md` for the current public release and limitations.
+The Android CI job may create a short-lived, locally debug-signed APK artifact; it is not included in the desktop release. An explicitly approved review APK may be committed to `beta`, but that is not a production build or a GitHub Release. Public Android distribution requires a separate release decision and production signing setup.
 
-The manual `prepare-release-assets` workflow builds the same six-target archives
-and checksums as temporary Actions run artifacts for review. It does not create
-a tag or publish a GitHub Release; the tagged release workflow remains the only
-publisher of public desktop download assets.
-
-When creating a new release, the workflow extracts notes only from the unique,
-non-empty `## <version>` section matching the tag (without its leading `v`).
-Missing, duplicate, or empty sections stop that creation path; keep approved
-notes under that exact heading. For an existing release, the workflow uploads
-or replaces assets without re-extracting release notes.
-Unix archives use `sha256sum` where available and fall back to `shasum -a 256`
-on macOS.
+Unix archives use `sha256sum` where available and fall back to `shasum -a 256` on macOS.
