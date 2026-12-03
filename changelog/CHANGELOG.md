@@ -5,6 +5,20 @@
 ### Candidate: Android 0.4.0-beta.27 (version code 30)
 - Beta.27/code30 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,576,481 bytes with SHA-256 `8f94142d0606f3cd435f3fc2e7e93a21a58a394c7fa5d33c7b675cfa06bc6651`; zipalign and APK v2 signature verification passed, and the signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.26. Version code 30 exceeds beta.26's 29. No Android device or emulator was attached, so runtime or in-place installation was not tested.
 
+## 0.3.9
+
+- Fixed `dcode goal TEXT --clear` being accepted; the conflicting request is now rejected without changing the goal.
+- Fixed doctor workspace probes failing when a generated probe name collides with a stale path; probes now retry with a bound.
+- Fixed history summarization leaving serialized assistant history above the configured character limit.
+- Fixed Git integrations treating nonzero command exits as successful output instead of surfacing diagnostics.
+- Fixed `search` returning no matches when its path directly names a matching regular file, while preserving symlink checks.
+- Fixed failed LSP connections remaining cached and breaking the next request; stale connections are discarded before reconnecting.
+- Fixed `lsp_symbols` without an explicit path failing before the configured server is initialized.
+- Fixed cancellation during approval or tool execution being reported as a successful tool result.
+- Fixed killing a local RPC stdio process leaving its descendant processes running.
+- Fixed RPC framing losing partial header bytes when a notification poll is canceled.
+- Each of the ten fixes has a regression test that failed before the change and passed afterward. This is a review candidate; no release tag or public release assets have been created.
+
 ### Android remote-image security hardening (beta.26 candidate)
 - Remote Markdown image fetches resolve each HTTPS hop once, reject non-public or special-use DNS answers, and pin the direct socket to a vetted IP while retaining the original TLS hostname and HTTPS endpoint identification. Redirects remain bounded and independently resolved. Host Java regressions cover mixed/private DNS responses, address classification, pinning, timeouts, and TLS hostname propagation; Android runtime/TLS behavior remains untested. This hardening is included in the beta.26 candidate; beta.25 remains preserved as the previous APK.
 

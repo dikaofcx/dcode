@@ -1421,7 +1421,12 @@ impl ToolRegistry {
                 let pattern = str_arg(args, "pattern")?;
                 let root = self.safe_path(opt_str(args, "path").unwrap_or("."))?;
                 let mut hits = Vec::new();
-                walk(&root, &root, pattern, &mut hits, 0);
+                if root.is_file() {
+                    let base = root.parent().unwrap_or(&root);
+                    search_file(base, &root, pattern, &mut hits);
+                } else {
+                    walk(&root, &root, pattern, &mut hits, 0);
+                }
                 hits.truncate(200);
                 Ok(if hits.is_empty() {
                     "no matches".into()
@@ -2132,6 +2137,14 @@ impl ToolRegistry {
                 .await?;
             let mut text = out.stdout;
             text.push_str(&out.stderr);
+            if out.exit_code != 0 {
+                return Err(anyhow!(
+                    "git {} failed (exit {}): {}",
+                    args.join(" "),
+                    out.exit_code,
+                    text.trim()
+                ));
+            }
             return Ok(cap(
                 if text.trim().is_empty() {
                     "(clean)"
@@ -2146,9 +2159,18 @@ impl ToolRegistry {
             .current_dir(&self.workspace)
             .output()
             .await?;
+        let status = out.status;
         let mut s = String::new();
         s.push_str(&String::from_utf8_lossy(&out.stdout));
         s.push_str(&String::from_utf8_lossy(&out.stderr));
+        if !status.success() {
+            return Err(anyhow!(
+                "git {} failed ({}): {}",
+                args.join(" "),
+                status,
+                s.trim()
+            ));
+        }
         Ok(cap(if s.trim().is_empty() { "(clean)" } else { &s }, 10000))
     }
 
@@ -2579,17 +2601,42 @@ fn walk(root: &Path, dir: &Path, pattern: &str, hits: &mut Vec<String>, depth: u
         if file_type.is_dir() {
             walk(root, &p, pattern, hits, depth + 1);
         } else if file_type.is_file() {
-            let Ok(text) = std::fs::read_to_string(&p) else {
-                continue;
-            };
-            for (i, line) in text.lines().enumerate() {
-                if line.contains(pattern) {
-                    let rel = p.strip_prefix(root).unwrap_or(&p);
-                    hits.push(format!("{}:{}: {}", rel.display(), i + 1, line.trim()));
-                    if hits.len() >= 200 {
-                        return;
-                    }
-                }
+            search_file(root, &p, pattern, hits);
+        }
+    }
+}
+
+fn search_file(root: &Path, path: &Path, pattern: &str, hits: &mut Vec<String>) {
+    if hits.len() >= 200 {
+        return;
+    }
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.file_type().is_file() {
+        return;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if name.starts_with('.') || name == "target" {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (index, line) in text.lines().enumerate() {
+        if line.contains(pattern) {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            hits.push(format!(
+                "{}:{}: {}",
+                relative.display(),
+                index + 1,
+                line.trim()
+            ));
+            if hits.len() >= 200 {
+                return;
             }
         }
     }
@@ -3006,6 +3053,32 @@ mod tests {
             .status
             .success());
         workspace
+    }
+
+    #[tokio::test]
+    async fn git_argv_reports_nonzero_exit_as_an_error() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace =
+            std::env::temp_dir().join(format!("dcode_git_nonzero_{}_{stamp}", std::process::id()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let registry = ToolRegistry::new(
+            workspace.clone(),
+            Config {
+                sandbox_commands: true,
+                ..Config::default()
+            },
+        );
+
+        let result = registry.git_argv(vec!["log".into()]).await;
+        std::fs::remove_dir_all(&workspace).unwrap();
+
+        assert!(
+            result.is_err(),
+            "git log outside a repository should not be returned as successful tool output: {result:?}"
+        );
     }
 
     #[tokio::test]
@@ -4717,6 +4790,31 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
         assert!(out.contains("src/lib.rs"), "search output: {out}");
         assert!(out.contains("needle"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn search_finds_matches_when_path_is_a_file() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let workspace = std::env::temp_dir().join(format!("dcode_search_file_{stamp}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("file.txt"), "needle\nother\n").unwrap();
+        let registry = ToolRegistry::new(
+            workspace.clone(),
+            Config {
+                workspace: workspace.clone(),
+                ..Config::default()
+            },
+        );
+
+        let output = registry
+            .execute("search", &json!({"pattern":"needle","path":"file.txt"}))
+            .await;
+        let _ = std::fs::remove_dir_all(&workspace);
+
+        assert_eq!(output.unwrap(), "file.txt:1: needle");
     }
 
     #[cfg(unix)]

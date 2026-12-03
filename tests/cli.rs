@@ -321,3 +321,33 @@ fn goal_refuses_symlinked_storage_without_modifying_targets() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn goal_clear_rejects_text_and_preserves_existing_goal() {
+    let root =
+        std::env::temp_dir().join(format!("dcode_goal_clear_conflict_{}", std::process::id()));
+    let workspace = root.join("workspace");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+    let goal_path = workspace.join(".dcode/goal.md");
+    let original = "existing goal\n";
+    std::fs::write(&goal_path, original).unwrap();
+
+    let out = bin()
+        .args(["goal", "Ship the release", "--clear"])
+        .env("DCODE_HOME", root.join("home"))
+        .current_dir(&workspace)
+        .output()
+        .expect("run conflicting goal command");
+    let exists = goal_path.exists();
+    let remaining = std::fs::read_to_string(&goal_path).ok();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        !out.status.success(),
+        "conflicting goal input should be rejected; stdout: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(remaining.as_deref(), Some(original));
+    assert!(exists, "existing goal was deleted by conflicting input");
+}

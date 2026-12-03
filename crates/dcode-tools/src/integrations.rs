@@ -823,11 +823,22 @@ impl Integrations {
             .find(|s| s.extensions.iter().any(|e| e == &ext))
             .ok_or_else(|| anyhow!("no LSP server for {ext}"))?;
         let name = server.name.clone();
-        {
-            let map = self.lsp.lock().await;
-            if map.contains_key(&name) {
-                return Ok(name);
+        let stale_connection = {
+            let mut map = self.lsp.lock().await;
+            match map.get(&name).map(RpcConn::is_usable) {
+                Some(true) => return Ok(name),
+                Some(false) => {
+                    map.remove(&name);
+                    true
+                }
+                None => false,
             }
+        };
+        if stale_connection {
+            self.documents
+                .lock()
+                .await
+                .retain(|key, _| key.0.as_str() != name.as_str());
         }
         let mut conn = RpcConn::spawn(
             &server.command,
@@ -985,7 +996,14 @@ impl Integrations {
                 .lsp_servers
                 .first()
                 .ok_or_else(|| anyhow!("no LSP servers configured"))?;
-            let name = server.name.clone();
+            let extension = server
+                .extensions
+                .first()
+                .ok_or_else(|| anyhow!("LSP server has no extensions"))?;
+            let probe = config
+                .workspace
+                .join(format!("dcode-symbol-probe{extension}"));
+            let name = self.lsp_connection(config, &probe).await?;
             let mut map = self.lsp.lock().await;
             let conn = map
                 .get_mut(&name)
@@ -1554,6 +1572,152 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(succeeded, "completed");
+    }
+
+    #[tokio::test]
+    async fn lsp_transport_failure_evicts_cached_connection_and_reconnects() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_lsp_reconnect_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("sample.rs"), "fn sample() {}\n").unwrap();
+        let script = r#"
+import json, os, sys
+attempts = os.path.join(os.getcwd(), 'attempts')
+try:
+    count = int(open(attempts).read())
+except FileNotFoundError:
+    count = 0
+count += 1
+open(attempts, 'w').write(str(count))
+def receive():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b'\r\n', b'\n'):
+            break
+        name, _, value = line.partition(b':')
+        if name.lower() == b'content-length':
+            length = int(value.strip())
+    if length is None:
+        return None
+    return json.loads(sys.stdin.buffer.read(length))
+def send(value):
+    body = json.dumps(value).encode()
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    sys.stdout.buffer.flush()
+while True:
+    message = receive()
+    if message is None:
+        break
+    method = message.get('method')
+    if method == 'initialize':
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':{}})
+    elif method == 'textDocument/hover':
+        if count == 1:
+            sys.exit(0)
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':{'contents':'recovered'}})
+    elif 'id' in message:
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':None})
+"#;
+        let config = Config {
+            workspace: root.clone(),
+            lsp_servers: vec![dcode_core::LspServerConfig {
+                name: "unstable".into(),
+                command: "python3".into(),
+                args: vec!["-c".into(), script.into()],
+                extensions: vec![".rs".into()],
+            }],
+            ..Config::default()
+        };
+        let integrations = Integrations::default();
+        let first = integrations
+            .lsp_hover(&config, &json!({"path":"sample.rs","line":0,"character":0}))
+            .await;
+        let second = integrations
+            .lsp_hover(&config, &json!({"path":"sample.rs","line":0,"character":0}))
+            .await;
+        let attempts = std::fs::read_to_string(root.join("attempts")).unwrap_or_default();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert!(first.is_err(), "the first fake server should disconnect");
+        assert!(
+            second.is_ok(),
+            "the cached server was not reconnected: {second:?}"
+        );
+        assert!(second.unwrap().contains("recovered"));
+        assert_eq!(attempts, "2");
+    }
+
+    #[tokio::test]
+    async fn lsp_symbols_without_path_initializes_configured_server() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_lsp_symbols_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let script = r#"
+import json, os, sys
+open(os.path.join(os.getcwd(), 'attempts'), 'w').write('1')
+def receive():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b'\r\n', b'\n'):
+            break
+        name, _, value = line.partition(b':')
+        if name.lower() == b'content-length':
+            length = int(value.strip())
+    if length is None:
+        return None
+    return json.loads(sys.stdin.buffer.read(length))
+def send(value):
+    body = json.dumps(value).encode()
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    sys.stdout.buffer.flush()
+while True:
+    message = receive()
+    if message is None:
+        break
+    method = message.get('method')
+    if method == 'initialize':
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':{}})
+    elif method == 'workspace/symbol':
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':[{'name':'needle'}]})
+    elif 'id' in message:
+        send({'jsonrpc':'2.0', 'id':message['id'], 'result':None})
+"#;
+        let config = Config {
+            workspace: root.clone(),
+            lsp_servers: vec![dcode_core::LspServerConfig {
+                name: "symbols".into(),
+                command: "python3".into(),
+                args: vec!["-c".into(), script.into()],
+                extensions: vec![".rs".into()],
+            }],
+            ..Config::default()
+        };
+        let integrations = Integrations::default();
+
+        let result = integrations
+            .lsp_symbols(&config, &json!({"query":"needle"}))
+            .await;
+        let attempts = std::fs::read_to_string(root.join("attempts")).unwrap_or_default();
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert!(
+            result.is_ok(),
+            "optional-path workspace symbols failed: {result:?}"
+        );
+        assert!(result.unwrap().contains("needle"));
+        assert_eq!(attempts, "1");
     }
 
     #[tokio::test]

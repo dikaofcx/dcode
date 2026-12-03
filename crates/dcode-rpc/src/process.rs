@@ -187,7 +187,7 @@ impl ProcessSpawner for LocalProcessSpawner {
             .stdout(Stdio::piped())
             .kill_on_drop(mode == ProcessMode::Stdio);
         #[cfg(unix)]
-        if mode == ProcessMode::Background {
+        {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
@@ -231,7 +231,7 @@ impl ProcessSpawner for LocalProcessSpawner {
             stderr,
             control: Box::new(LocalProcessControl {
                 child,
-                kill_process_tree: mode == ProcessMode::Background,
+                kill_process_tree: true,
             }),
         })
     }
@@ -256,8 +256,8 @@ impl ProcessControl for LocalProcessControl {
             if let Some(pid) = self.child.id() {
                 #[cfg(unix)]
                 {
-                    // Background commands are launched as a new process group. A
-                    // negative PID targets the shell and every descendant that
+                    // Managed processes are launched as a new process group. A
+                    // negative PID targets the process and every descendant that
                     // remains in that group.
                     let result = unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
                     if result == 0 {
@@ -324,6 +324,47 @@ mod tests {
         process.stdout.read_to_string(&mut output).await.unwrap();
         assert_eq!(output, "got:hello");
         assert_eq!(process.control.wait().await.unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_stdio_process_stops_descendants() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_stdio_tree_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut process = spawn_process(
+            "sh",
+            &[
+                "-c".into(),
+                "(touch child-started; sleep 0.7; touch child-leaked) & wait".into(),
+            ],
+            &HashMap::new(),
+            &root,
+            ProcessMode::Stdio,
+        )
+        .await
+        .unwrap();
+        let started = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !root.join("child-started").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        let killed = process.control.kill().await;
+        let waited =
+            tokio::time::timeout(std::time::Duration::from_secs(2), process.control.wait()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        let leaked = root.join("child-leaked").exists();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(started, "stdio process did not start its child");
+        assert!(killed.is_ok());
+        assert!(waited.is_ok(), "stdio parent was not reaped");
+        assert!(!leaked, "stdio descendant survived parent cleanup");
     }
 
     #[tokio::test]

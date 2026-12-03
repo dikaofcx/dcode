@@ -6,7 +6,7 @@ on:
       version:
         description: Source version from the root Cargo.toml
         required: true
-        default: "0.3.8"
+        default: "0.3.9"
         type: string
 
 # This workflow intentionally builds and retains temporary Actions run artifacts for review only.

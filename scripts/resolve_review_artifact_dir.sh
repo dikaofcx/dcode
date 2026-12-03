@@ -18,7 +18,7 @@ if [[ ! -d "$download_root" ]]; then
 fi
 
 # download-artifact@v4 with merge-multiple:false extracts a single artifact under
-# <path>/<artifact-name>/, e.g. dist/review/dcode-0.3.8-all-targets-review/.
+# <path>/<artifact-name>/, e.g. dist/review/dcode-0.3.9-all-targets-review/.
 artifact_dir="${download_root%/}/$artifact_name"
 if [[ ! -d "$artifact_dir" ]]; then
   echo "Expected nested download-artifact directory: $artifact_dir" >&2

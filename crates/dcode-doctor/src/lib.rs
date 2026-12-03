@@ -56,8 +56,39 @@ fn sandbox_bwrap_available_at(path: &Path) -> bool {
     executable_file(path)
 }
 
-fn workspace_probe_path(workspace: &Path, sequence: u64) -> PathBuf {
-    workspace.join(format!(".dcode-doctor-{}-{sequence}", std::process::id()))
+fn workspace_probe_path(workspace: &Path, process_id: u32, sequence: u64) -> PathBuf {
+    workspace.join(format!(".dcode-doctor-{process_id}-{sequence}"))
+}
+
+fn workspace_is_writable_with_sequence(workspace: &Path, process_id: u32, sequence: u64) -> bool {
+    if !workspace.is_dir() {
+        return false;
+    }
+    use std::io::Write;
+    let mut sequence = sequence;
+    for _ in 0..16 {
+        let probe = workspace_probe_path(workspace, process_id, sequence);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let Some(next_sequence) = sequence.checked_add(1) else {
+                    return false;
+                };
+                sequence = next_sequence;
+                continue;
+            }
+            Err(_) => return false,
+        };
+        let writable = file.write_all(b"ok").is_ok();
+        drop(file);
+        let _ = std::fs::remove_file(probe);
+        return writable;
+    }
+    false
 }
 
 fn workspace_is_writable(workspace: &Path) -> bool {
@@ -65,19 +96,7 @@ fn workspace_is_writable(workspace: &Path) -> bool {
         return false;
     }
     let sequence = PROBE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let probe = workspace_probe_path(workspace, sequence);
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    else {
-        return false;
-    };
-    use std::io::Write;
-    let writable = file.write_all(b"ok").is_ok();
-    drop(file);
-    let _ = std::fs::remove_file(probe);
-    writable
+    workspace_is_writable_with_sequence(workspace, std::process::id(), sequence)
 }
 
 pub fn check(workspace: &Path) -> DoctorReport {
@@ -151,10 +170,28 @@ mod tests {
     #[test]
     fn writable_probe_targets_workspace_root() {
         let workspace = Path::new("sample-workspace");
-        let probe = workspace_probe_path(workspace, 1);
+        let probe = workspace_probe_path(workspace, 4242, 1);
         let dcode = workspace.join(".dcode");
         assert_eq!(probe.parent(), Some(workspace));
         assert_ne!(probe.parent(), Some(dcode.as_path()));
+    }
+
+    #[test]
+    fn stale_probe_file_does_not_make_writable_workspace_appear_read_only() {
+        let workspace =
+            std::env::temp_dir().join(format!("dcode-doctor-stale-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&workspace);
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stale_probe = workspace_probe_path(&workspace, 4242, 0);
+        let stale_contents = b"left by an interrupted prior doctor run";
+        std::fs::write(&stale_probe, stale_contents).unwrap();
+
+        let writable = workspace_is_writable_with_sequence(&workspace, 4242, 0);
+        let preserved = std::fs::read(&stale_probe).ok();
+        let _ = std::fs::remove_dir_all(&workspace);
+
+        assert!(writable, "a stale probe-name collision should be skipped");
+        assert_eq!(preserved.as_deref(), Some(stale_contents.as_slice()));
     }
 
     #[cfg(unix)]

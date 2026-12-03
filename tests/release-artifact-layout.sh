@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Mirror actions/download-artifact@v4 with merge-multiple:false: the artifact's
 # 13 files are nested under the artifact name, rather than directly under path.
 download_root="$tmp/dist/review"
-artifact_name=dcode-0.3.8-all-targets-review
+artifact_name=dcode-0.3.9-all-targets-review
 artifact_dir="$download_root/$artifact_name"
 mkdir -p "$artifact_dir"
 targets=(
@@ -20,7 +20,7 @@ targets=(
   x86_64-unknown-linux-gnu
 )
 for target in "${targets[@]}"; do
-  archive="dcode-0.3.8-${target}.tar.gz"
+  archive="dcode-0.3.9-${target}.tar.gz"
   printf 'fixture archive %s\n' "$target" > "$artifact_dir/$archive"
   printf 'fixture hash  %s\n' "$archive" > "$artifact_dir/${archive}.sha256"
 done

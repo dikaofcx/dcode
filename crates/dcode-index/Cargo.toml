@@ -1,6 +1,6 @@
 [package]
 name = "dcode-index"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 description = "Incremental workspace text index for dcode search"
 license = "MIT"

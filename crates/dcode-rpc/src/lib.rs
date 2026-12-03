@@ -24,9 +24,9 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 
 async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
     reader: &mut R,
+    bytes: &mut Vec<u8>,
     max_bytes: usize,
 ) -> Result<Option<String>> {
-    let mut bytes = Vec::new();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
@@ -47,7 +47,7 @@ async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
         bytes.extend_from_slice(&available[..take]);
         reader.consume(take);
         if complete {
-            return Ok(Some(String::from_utf8_lossy(&bytes).into_owned()));
+            return Ok(Some(String::from_utf8_lossy(bytes).into_owned()));
         }
     }
 }
@@ -79,6 +79,7 @@ pub struct RpcConn {
     reader: BufReader<BoxAsyncRead>,
     next_id: u64,
     framing: Framing,
+    pending_line: Vec<u8>,
     notifications: Vec<Value>,
     unusable: bool,
 }
@@ -100,6 +101,7 @@ impl RpcConn {
             reader: BufReader::new(stdout),
             next_id: 1,
             framing,
+            pending_line: Vec::new(),
             notifications: Vec::new(),
             unusable: false,
         })
@@ -125,9 +127,14 @@ impl RpcConn {
     async fn read_value(&mut self) -> Result<Value> {
         match self.framing {
             Framing::Newline => loop {
-                let line = read_bounded_line(&mut self.reader, MAX_MESSAGE_BYTES + 1)
-                    .await?
-                    .ok_or_else(|| anyhow!("rpc server closed"))?;
+                let line = read_bounded_line(
+                    &mut self.reader,
+                    &mut self.pending_line,
+                    MAX_MESSAGE_BYTES + 1,
+                )
+                .await?
+                .ok_or_else(|| anyhow!("rpc server closed"))?;
+                self.pending_line.clear();
                 if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
                     return Ok(value);
                 }
@@ -136,9 +143,14 @@ impl RpcConn {
                 let mut length: Option<usize> = None;
                 let mut header_bytes = 0;
                 loop {
-                    let line = read_bounded_line(&mut self.reader, MAX_FRAMING_LINE_BYTES)
-                        .await?
-                        .ok_or_else(|| anyhow!("rpc server closed"))?;
+                    let line = read_bounded_line(
+                        &mut self.reader,
+                        &mut self.pending_line,
+                        MAX_FRAMING_LINE_BYTES,
+                    )
+                    .await?
+                    .ok_or_else(|| anyhow!("rpc server closed"))?;
+                    self.pending_line.clear();
                     header_bytes += line.len();
                     if header_bytes > MAX_HEADER_BYTES {
                         return Err(anyhow!("rpc header block exceeds {MAX_HEADER_BYTES} bytes"));
@@ -176,11 +188,23 @@ impl RpcConn {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.write_value(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await?;
+        if let Err(error) = self
+            .write_value(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await
+        {
+            self.unusable = true;
+            let _ = self.control.kill().await;
+            return Err(error);
+        }
         let future = async {
             loop {
-                let value = self.read_value().await?;
+                let value = match self.read_value().await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.unusable = true;
+                        return Err(error);
+                    }
+                };
                 if value.get("id").and_then(Value::as_u64) != Some(id) {
                     if value.get("method").is_some() {
                         self.queue_server_message(value).await?;
@@ -194,7 +218,12 @@ impl RpcConn {
             }
         };
         match tokio::time::timeout(Duration::from_secs(20), future).await {
-            Ok(result) => result,
+            Ok(result) => {
+                if self.unusable {
+                    let _ = self.control.kill().await;
+                }
+                result
+            }
             Err(_) => {
                 self.unusable = true;
                 let _ = self.control.kill().await;
@@ -244,12 +273,22 @@ impl RpcConn {
         std::mem::take(&mut self.notifications)
     }
 
+    pub fn is_usable(&self) -> bool {
+        !self.unusable
+    }
+
     pub async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
         if self.unusable {
             return Err(anyhow!("rpc connection is unusable after a read timeout"));
         }
-        self.write_value(&json!({"jsonrpc":"2.0","method":method,"params":params}))
-            .await
+        let result = self
+            .write_value(&json!({"jsonrpc":"2.0","method":method,"params":params}))
+            .await;
+        if result.is_err() {
+            self.unusable = true;
+            let _ = self.control.kill().await;
+        }
+        result
     }
 }
 
@@ -326,8 +365,9 @@ mod tests {
         let mut within = vec![b'a'; MAX_FRAMING_LINE_BYTES - 1];
         within.push(b'\n');
         let mut reader = BufReader::new(std::io::Cursor::new(within));
+        let mut pending_line = Vec::new();
         assert_eq!(
-            read_bounded_line(&mut reader, MAX_FRAMING_LINE_BYTES)
+            read_bounded_line(&mut reader, &mut pending_line, MAX_FRAMING_LINE_BYTES)
                 .await
                 .unwrap()
                 .unwrap()
@@ -337,10 +377,34 @@ mod tests {
 
         let oversized = vec![b'a'; MAX_FRAMING_LINE_BYTES + 1];
         let mut reader = BufReader::new(std::io::Cursor::new(oversized));
-        let error = read_bounded_line(&mut reader, MAX_FRAMING_LINE_BYTES)
+        let mut pending_line = Vec::new();
+        let error = read_bounded_line(&mut reader, &mut pending_line, MAX_FRAMING_LINE_BYTES)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("framing line exceeds"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_partial_framing_line_preserves_consumed_prefix() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut writer, input) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(input);
+        let mut pending_line = Vec::new();
+        writer.write_all(b"Content-Len").await.unwrap();
+        let first_read = tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            read_bounded_line(&mut reader, &mut pending_line, MAX_FRAMING_LINE_BYTES),
+        )
+        .await;
+        assert!(first_read.is_err(), "partial line should remain incomplete");
+
+        writer.write_all(b"gth: 2\r\n").await.unwrap();
+        let line = read_bounded_line(&mut reader, &mut pending_line, MAX_FRAMING_LINE_BYTES)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line, "Content-Length: 2\r\n");
     }
 
     #[tokio::test]

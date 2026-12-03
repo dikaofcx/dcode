@@ -3,7 +3,7 @@
 #   irm https://dikaofcx.github.io/dcode/install.ps1 | iex
 #
 # Env:
-#   $env:DCODE_VERSION = "v0.2.19"   pin a release
+#   $env:DCODE_VERSION = "v0.3.8"   pin a release
 #   $env:DCODE_DIR     = "C:\tools"  install destination
 $ErrorActionPreference = "Stop"
 

@@ -228,7 +228,7 @@ enum Command {
         /// Objective text. Omit to show the current goal.
         text: Vec<String>,
         /// Remove the stored goal.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "text")]
         clear: bool,
     },
 }

@@ -1448,7 +1448,7 @@ impl Agent {
 
         let mut cancel_rx = self.cancel.subscribe();
         if *cancel_rx.borrow() {
-            return ("cancelled".into(), true);
+            return ("cancelled".into(), false);
         }
         if self.tools.risk(name) == Risk::Destructive
             && !self.config.auto_approve
@@ -1458,10 +1458,10 @@ impl Agent {
             let description = format!("{display_name} {display}");
             let approval = tokio::select! {
                 approval = self.approver.approve_command(&description, command_prefix.as_deref()) => approval,
-                _ = cancel_rx.changed() => return ("cancelled".into(), true),
+                _ = cancel_rx.changed() => return ("cancelled".into(), false),
             };
             if *cancel_rx.borrow() {
-                return ("cancelled".into(), true);
+                return ("cancelled".into(), false);
             }
             match approval {
                 Approval::Deny => return ("user declined".into(), false),
@@ -1479,7 +1479,7 @@ impl Agent {
 
         let outcome = tokio::select! {
             result = self.tools.execute(name, args) => result,
-            _ = cancel_rx.changed() => Ok("cancelled".into()),
+            _ = cancel_rx.changed() => return ("cancelled".into(), false),
         };
         if outcome.is_ok() {
             match name {
@@ -1616,6 +1616,8 @@ impl Agent {
                         json!({"role": "user", "content": format!("## Conversation summary\n{}", cap(&result.text, 4000))}),
                     ];
                     self.history.extend(tail);
+                    trim_last_assistant_content_to_limit(&mut self.history, self.config.max_chars);
+                    trim_history_to_limit(&mut self.history, self.config.max_chars);
                     let _ = self
                         .events
                         .send(AgentEvent::Notice("context summarized".into()));
@@ -2482,6 +2484,44 @@ fn history_size(history: &[Value]) -> usize {
     serde_json::to_string(history).map(|s| s.len()).unwrap_or(0)
 }
 
+fn trim_last_assistant_content_to_limit(history: &mut [Value], max_chars: usize) {
+    if history_size(history) <= max_chars {
+        return;
+    }
+    let Some((index, original)) = history
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                return None;
+            }
+            message
+                .get("content")
+                .and_then(Value::as_str)
+                .map(|content| (index, content.to_string()))
+        })
+    else {
+        return;
+    };
+
+    let mut low = 0usize;
+    let mut high = original.len();
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        history[index]["content"] = Value::String(cap(&original, middle));
+        if history_size(history) <= max_chars {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    history[index]["content"] = Value::String(cap(&original, low));
+    if history_size(history) > max_chars {
+        history[index]["content"] = Value::String(String::new());
+    }
+}
+
 fn trim_history_to_limit(history: &mut Vec<Value>, max_chars: usize) {
     while history_size(history) > max_chars {
         let Some(next_turn_start) =
@@ -2496,6 +2536,9 @@ fn trim_history_to_limit(history: &mut Vec<Value>, max_chars: usize) {
             break;
         };
         history.drain(1..next_turn_start);
+    }
+    if history_size(history) > max_chars {
+        trim_last_assistant_content_to_limit(history, max_chars);
     }
 }
 
@@ -2714,6 +2757,42 @@ mod tests {
             let id = message["tool_call_id"].as_str().unwrap();
             assert!(call_ids.contains(id), "orphan tool result remained: {id}");
         }
+    }
+
+    #[tokio::test]
+    async fn successful_summary_keeps_history_within_configured_limit() {
+        let mut agent = session_test_agent(Path::new("/tmp"));
+        agent.config.summarize = true;
+        agent.config.max_chars = 2_000;
+        agent.transport = Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+            text: "summary retained".into(),
+            ..Default::default()
+        }]));
+        agent.history = vec![
+            json!({"role":"system","content":"system"}),
+            json!({"role":"user","content":"old request"}),
+            json!({"role":"assistant","content":"old response"}),
+            json!({"role":"user","content":"keep this request"}),
+            json!({"role":"assistant","content":"x".repeat(3_000)}),
+        ];
+
+        agent.compact().await;
+
+        assert!(
+            history_size(&agent.history) <= agent.config.max_chars,
+            "successful compaction left {} serialized bytes over the {} byte limit",
+            history_size(&agent.history),
+            agent.config.max_chars
+        );
+        assert!(agent.history.iter().any(|message| {
+            message.get("content").and_then(Value::as_str) == Some("keep this request")
+        }));
+        assert!(agent.history.iter().any(|message| {
+            message
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|content| content.contains("summary retained"))
+        }));
     }
 
     #[test]
@@ -4449,9 +4528,60 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(1), &mut dispatch)
             .await
             .expect("cancellation should release the pending approval");
-        assert_eq!(result, ("cancelled".into(), true));
+        assert_eq!(result, ("cancelled".into(), false));
         assert!(!root.join("should-not-exist").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_in_flight_tool_is_not_reported_as_success() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("dcode_cancel_tool_{stamp}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::default();
+        config.workspace = root.clone();
+        config.auto_approve = true;
+        config.persist_sessions = false;
+        config.command_timeout_secs = 120;
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let cancel = agent.canceller();
+        let mut dispatch = tokio::spawn(async move {
+            agent
+                .dispatch(
+                    "run_command",
+                    &json!({"command":"echo $$ > command.pid; exec sleep 60"}),
+                    "sleep 60",
+                )
+                .await
+        });
+        let started = tokio::time::timeout(Duration::from_secs(2), async {
+            while !root.join("command.pid").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        cancel.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(2), &mut dispatch).await;
+        if outcome.is_err() {
+            dispatch.abort();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert!(started, "run_command never reached the executing shell");
+        let result = outcome
+            .expect("cancellation should stop the in-flight tool")
+            .unwrap();
+        assert_eq!(result, ("cancelled".into(), false));
     }
 
     #[tokio::test]
