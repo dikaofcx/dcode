@@ -5,8 +5,11 @@ The version in the root and workspace crate manifests describes the source on
 and GitHub Releases for available downloads.
 
 1. Prepare matching versions in the root `Cargo.toml`, each workspace crate's
-   `Cargo.toml`, and `Cargo.lock`. Keep the proposed changes under **Unreleased**
-   in `changelog/CHANGELOG.md` until the version and release notes are approved.
+   `Cargo.toml`, and `Cargo.lock`. If an independent workspace consumes the
+   shared crates (for example, `android/rust-bridge`), update its lockfile too;
+   CI builds that bridge with `--locked`. Keep the proposed changes under
+   **Unreleased** in `changelog/CHANGELOG.md` until the version and release notes
+   are approved.
 2. Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
    `cargo test --locked --workspace`, and `cargo build --locked --release --workspace`.
 3. Run `bash tests/install.sh`, `python3 scripts/check_site.py`, and
