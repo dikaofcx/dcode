@@ -1,6 +1,6 @@
 [package]
 name = "dcode-telemetry"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2021"
 description = "Local-only session metrics for dcode; no network, no background upload"
 license = "MIT"

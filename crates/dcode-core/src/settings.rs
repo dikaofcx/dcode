@@ -192,6 +192,18 @@ impl Settings {
     }
 
     fn merge_shared_provider(&mut self, shared: ProjectProviderSettings) {
+        let provider_name = shared
+            .model
+            .split_once('/')
+            .map(|(name, _)| name)
+            .filter(|name| self.providers.contains_key(*name))
+            .map(str::to_string)
+            .or_else(|| self.default_provider.clone());
+        if let Some(name) = provider_name {
+            let provider = self.providers.entry(name).or_default();
+            provider.base_url = Some(shared.base_url.clone());
+            provider.protocol = Some(shared.protocol.clone());
+        }
         self.model = Some(shared.model);
         self.base_url = Some(shared.base_url);
         self.protocol = Some(shared.protocol);
@@ -611,6 +623,42 @@ mod tests {
             settings.resolve_model("shared-model").api_key.as_deref(),
             Some("local-only-key")
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shared_project_provider_overrides_default_provider_route_without_losing_key() {
+        let root = std::env::temp_dir().join(format!(
+            "dcode-provider-precedence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home_file = root.join("dcode.json");
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(workspace.join(".dcode")).unwrap();
+        std::fs::write(
+            &home_file,
+            r#"{"default_provider":"openai","providers":{"openai":{"base_url":"https://global.example/v1","api_key":"local-openai-key","protocol":"openai"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join(".dcode/provider.json"),
+            r#"{"model":"project-model","base_url":"https://project.example/v1","protocol":"anthropic","vision_model":null}"#,
+        )
+        .unwrap();
+
+        let settings = load_from_paths(Some(&home_file), &workspace).unwrap();
+        let resolved = settings.resolve_model(settings.model.as_deref().unwrap());
+
+        assert_eq!(
+            resolved.base_url.as_deref(),
+            Some("https://project.example/v1")
+        );
+        assert_eq!(resolved.protocol.as_deref(), Some("anthropic"));
+        assert_eq!(resolved.api_key.as_deref(), Some("local-openai-key"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

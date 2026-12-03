@@ -118,6 +118,8 @@ fn ensure_checkpoint_dir(workspace: &Path, id: &str) -> Result<PathBuf> {
             bail!("rewind storage is not a directory: {}", path.display());
         }
     }
+    #[cfg(unix)]
+    fs::set_permissions(&rewind, fs::Permissions::from_mode(0o700))?;
     let dir = rewind.join(id);
     reject_symlink(&dir)?;
     if !dir.exists() {
@@ -126,6 +128,8 @@ fn ensure_checkpoint_dir(workspace: &Path, id: &str) -> Result<PathBuf> {
     if !fs::symlink_metadata(&dir)?.is_dir() {
         bail!("checkpoint is not a directory");
     }
+    #[cfg(unix)]
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     Ok(dir)
 }
 
@@ -306,7 +310,14 @@ fn checked(workspace: &Path, reference: &str) -> Result<PathBuf> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    crate::atomic_write_file(path, bytes).with_context(|| format!("replace {}", path.display()))
+    #[cfg(unix)]
+    {
+        write_atomic_with_mode(path, bytes, 0o600)
+    }
+    #[cfg(not(unix))]
+    {
+        crate::atomic_write_file(path, bytes).with_context(|| format!("replace {}", path.display()))
+    }
 }
 
 #[cfg(unix)]
@@ -609,6 +620,36 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o755
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_directories_and_before_images_are_private() {
+        let dir = scratch();
+        let path = dir.join("private.txt");
+        fs::write(&path, b"private contents").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut turn = Turn::new(&dir, "private prompt");
+        turn.record("private.txt", Some(b"private contents"), true)
+            .unwrap();
+        let checkpoint = turn.dir.clone();
+        let blob = checkpoint.join("000.bin");
+        let rewind = dir.join(".dcode/rewind");
+
+        assert_eq!(
+            fs::metadata(&rewind).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&checkpoint).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&blob).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(turn);
         fs::remove_dir_all(dir).unwrap();
     }
 

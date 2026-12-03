@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -413,6 +413,8 @@ struct Background {
     control: Box<dyn ProcessControl>,
     _stdin: Option<dcode_rpc::BoxAsyncWrite>,
     log: PathBuf,
+    log_truncated: Arc<AtomicBool>,
+    log_failed: Arc<AtomicBool>,
     command: String,
     started: Instant,
     output_tasks: Vec<JoinHandle<()>>,
@@ -470,7 +472,14 @@ fn background_log_directory(workspace: &Path) -> Result<PathBuf> {
     let canonical_workspace = workspace.canonicalize()?;
     let metadata =
         ensure_real_workspace_directory(&canonical_workspace.join(".dcode"), &canonical_workspace)?;
-    ensure_real_workspace_directory(&metadata.join("processes"), &canonical_workspace)
+    let directory =
+        ensure_real_workspace_directory(&metadata.join("processes"), &canonical_workspace)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(directory)
 }
 
 fn background_id_at(millis: u128) -> String {
@@ -483,7 +492,20 @@ async fn create_background_log_at(
     id: &str,
 ) -> std::io::Result<(PathBuf, tokio::fs::File)> {
     let log = directory.join(format!("{id}.log"));
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&log)?;
+        tokio::fs::File::from_std(file)
+    };
+    #[cfg(not(unix))]
     let file = tokio::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(&log)
@@ -552,6 +574,34 @@ async fn output_with_timeout(
     }
 }
 
+const MAX_BACKGROUND_LOG_BYTES: u64 = 1_048_576;
+
+async fn trim_background_log(
+    file: &mut tokio::fs::File,
+    incoming_bytes: usize,
+) -> std::io::Result<bool> {
+    let length = file.metadata().await?.len();
+    if length.saturating_add(incoming_bytes as u64) <= MAX_BACKGROUND_LOG_BYTES {
+        return Ok(false);
+    }
+
+    let retain_bytes = (MAX_BACKGROUND_LOG_BYTES / 2).min(length);
+    let retain_len = retain_bytes as usize;
+    if retain_len > 0 {
+        file.seek(std::io::SeekFrom::Start(length - retain_bytes))
+            .await?;
+    }
+    let mut retained = vec![0u8; retain_len];
+    if retain_len > 0 {
+        file.read_exact(&mut retained).await?;
+    }
+    file.seek(std::io::SeekFrom::Start(0)).await?;
+    file.write_all(&retained).await?;
+    file.set_len(retained.len() as u64).await?;
+    file.seek(std::io::SeekFrom::End(0)).await?;
+    Ok(true)
+}
+
 async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
     let Ok(mut file) = tokio::fs::File::open(path).await else {
         return String::new();
@@ -579,16 +629,32 @@ async fn read_log_tail(path: &Path, max_bytes: usize) -> String {
 async fn copy_process_output(
     mut source: dcode_rpc::BoxAsyncRead,
     output: Arc<Mutex<tokio::fs::File>>,
+    log_truncated: Arc<AtomicBool>,
+    log_failed: Arc<AtomicBool>,
 ) {
     let mut buffer = [0u8; 8192];
+    let mut logging = true;
     loop {
         let count = match source.read(&mut buffer).await {
             Ok(0) | Err(_) => return,
             Ok(count) => count,
         };
+        if !logging || log_failed.load(Ordering::Relaxed) {
+            continue;
+        }
         let mut file = output.lock().await;
+        match trim_background_log(&mut file, count).await {
+            Ok(true) => log_truncated.store(true, Ordering::Relaxed),
+            Ok(false) => {}
+            Err(_) => {
+                log_failed.store(true, Ordering::Relaxed);
+                logging = false;
+                continue;
+            }
+        }
         if file.write_all(&buffer[..count]).await.is_err() {
-            return;
+            log_failed.store(true, Ordering::Relaxed);
+            logging = false;
         }
     }
 }
@@ -1800,12 +1866,21 @@ impl ToolRegistry {
                 };
                 let stdin = process.stdin.take();
                 let log_file = Arc::new(Mutex::new(log_file));
+                let log_truncated = Arc::new(AtomicBool::new(false));
+                let log_failed = Arc::new(AtomicBool::new(false));
                 let mut output_tasks = vec![tokio::spawn(copy_process_output(
                     process.stdout,
                     log_file.clone(),
+                    log_truncated.clone(),
+                    log_failed.clone(),
                 ))];
                 if let Some(stderr) = process.stderr {
-                    output_tasks.push(tokio::spawn(copy_process_output(stderr, log_file)));
+                    output_tasks.push(tokio::spawn(copy_process_output(
+                        stderr,
+                        log_file,
+                        log_truncated.clone(),
+                        log_failed.clone(),
+                    )));
                 }
                 self.processes.lock().await.insert(
                     id.clone(),
@@ -1813,6 +1888,8 @@ impl ToolRegistry {
                         control: process.control,
                         _stdin: stdin,
                         log: log.clone(),
+                        log_truncated,
+                        log_failed,
                         command: cmd.to_string(),
                         started: Instant::now(),
                         output_tasks,
@@ -1833,13 +1910,22 @@ impl ToolRegistry {
                 };
                 let log = bg.log.clone();
                 let started = bg.started.elapsed().as_secs();
+                let log_truncated = bg.log_truncated.clone();
+                let log_failed = bg.log_failed.clone();
                 drop(map);
                 let tail = args
                     .get("tail")
                     .and_then(Value::as_u64)
                     .unwrap_or(20_000)
                     .min(50_000) as usize;
-                let text = read_log_tail(&log, tail).await;
+                let mut text = String::new();
+                if log_truncated.load(Ordering::Relaxed) {
+                    text.push_str("[earlier process output truncated after 1 MiB]\n");
+                }
+                if log_failed.load(Ordering::Relaxed) {
+                    text.push_str("[process output log write failed; output may be incomplete]\n");
+                }
+                text.push_str(&read_log_tail(&log, tail).await);
                 Ok(cap(&format!("{id} · {state} · {started}s\n{text}"), 50_000))
             }
             "process_wait" => {
@@ -1856,12 +1942,19 @@ impl ToolRegistry {
                     .min(50_000) as usize;
                 let started = Instant::now();
                 let deadline = started + Duration::from_millis(timeout_ms);
-                let (log, process_started, first_status) = {
+                let (log, process_started, first_status, log_truncated, log_failed) = {
                     let mut map = self.processes.lock().await;
                     let Some(bg) = map.get_mut(id) else {
                         return Err(anyhow!("no background process: {id}"));
                     };
-                    (bg.log.clone(), bg.started, bg.control.try_wait().await?)
+                    let first_status = bg.control.try_wait().await?;
+                    (
+                        bg.log.clone(),
+                        bg.started,
+                        first_status,
+                        bg.log_truncated.clone(),
+                        bg.log_failed.clone(),
+                    )
                 };
                 let exit_code = if let Some(code) = first_status {
                     Some(code)
@@ -1894,7 +1987,15 @@ impl ToolRegistry {
                     finish_process_output_tasks(tasks, deadline).await;
                 }
                 let elapsed_secs = process_started.elapsed().as_secs();
-                let log = read_log_tail(&log, tail).await;
+                let mut output = String::new();
+                if log_truncated.load(Ordering::Relaxed) {
+                    output.push_str("[earlier process output truncated after 1 MiB]\n");
+                }
+                if log_failed.load(Ordering::Relaxed) {
+                    output
+                        .push_str("[process output log write failed; output may be incomplete]\n");
+                }
+                output.push_str(&read_log_tail(&log, tail).await);
                 let timed_out = exit_code.is_none();
                 Ok(json!({
                     "id": id,
@@ -1904,7 +2005,7 @@ impl ToolRegistry {
                     "success": exit_code.map(|code| code == 0),
                     "waited_ms": started.elapsed().as_millis(),
                     "elapsed_secs": elapsed_secs,
-                    "output": log,
+                    "output": output,
                 })
                 .to_string())
             }
@@ -4483,6 +4584,115 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
             "a descendant continued running after process_kill and wrote its marker"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_process_log_size_is_bounded_and_keeps_recent_output() {
+        let root = std::env::temp_dir().join(format!("dcode_log_limit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ToolRegistry::new(
+            root.clone(),
+            Config {
+                workspace: root.clone(),
+                ..Config::default()
+            },
+        );
+        let started = registry
+            .execute(
+                "run_background",
+                &json!({"command":"yes x | head -c 2097152"}),
+            )
+            .await
+            .unwrap();
+        let started: Value = serde_json::from_str(&started).unwrap();
+        let id = started["id"].as_str().unwrap();
+        let log_path = PathBuf::from(started["log"].as_str().unwrap());
+        let waited = registry
+            .execute(
+                "process_wait",
+                &json!({"id":id,"timeout_ms":30000,"tail":1000}),
+            )
+            .await
+            .unwrap();
+        let waited: Value = serde_json::from_str(&waited).unwrap();
+
+        assert_eq!(waited["state"], "exited", "{waited}");
+        let length = std::fs::metadata(&log_path).unwrap().len();
+        assert!(
+            length <= MAX_BACKGROUND_LOG_BYTES,
+            "background log grew to {length} bytes"
+        );
+        assert!(
+            waited["output"]
+                .as_str()
+                .unwrap()
+                .contains("earlier process output truncated after 1 MiB"),
+            "truncation was not reported to the caller"
+        );
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.ends_with("x\n"), "log did not retain the latest output");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_pipe_is_drained_after_log_write_failure() {
+        let (mut writer, reader) = tokio::io::duplex(16);
+        let log_file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .await
+            .unwrap();
+        let output = Arc::new(Mutex::new(log_file));
+        let truncated = Arc::new(AtomicBool::new(false));
+        let log_failed = Arc::new(AtomicBool::new(false));
+        let copier = tokio::spawn(copy_process_output(
+            Box::new(reader),
+            output,
+            truncated,
+            log_failed.clone(),
+        ));
+        let data = vec![b'x'; 64 * 1024];
+
+        let result = tokio::time::timeout(Duration::from_secs(1), writer.write_all(&data)).await;
+        assert!(
+            result.is_ok(),
+            "log write failure stopped draining the child pipe"
+        );
+        assert!(
+            result.unwrap().is_ok(),
+            "log write error closed the output pipe"
+        );
+        drop(writer);
+        copier.await.unwrap();
+        assert!(log_failed.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_process_log_directory_and_file_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("dcode_log_private_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let directory = background_log_directory(&root).unwrap();
+        let (log, file) = create_background_log_at(&directory, "private-test")
+            .await
+            .unwrap();
+        drop(file);
+
+        assert_eq!(
+            std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

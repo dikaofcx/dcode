@@ -222,6 +222,55 @@ fn models_and_config_use_dcode_settings_and_redact_secrets() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn goal_over_limit_returns_failure_and_does_not_write() {
+    let root = std::env::temp_dir().join(format!("dcode_goal_limit_{}", std::process::id()));
+    let workspace = root.join("workspace");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&workspace).unwrap();
+    let text = "x".repeat(4_001);
+    let out = bin()
+        .arg("goal")
+        .arg(text)
+        .env("DCODE_HOME", root.join("home"))
+        .current_dir(&workspace)
+        .output()
+        .expect("run over-limit goal");
+
+    assert!(!out.status.success(), "over-limit goal exited successfully");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("goal too long"), "{stderr}");
+    assert!(!workspace.join(".dcode/goal.md").exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn goal_limit_counts_unicode_characters_not_utf8_bytes() {
+    let root = std::env::temp_dir().join(format!("dcode_goal_unicode_{}", std::process::id()));
+    let workspace = root.join("workspace");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&workspace).unwrap();
+    let text = "🦊".repeat(1_500);
+    let out = bin()
+        .arg("goal")
+        .arg(&text)
+        .env("DCODE_HOME", root.join("home"))
+        .current_dir(&workspace)
+        .output()
+        .expect("run Unicode goal");
+
+    assert!(
+        out.status.success(),
+        "valid Unicode goal rejected: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".dcode/goal.md")).unwrap(),
+        format!("{text}\n")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[cfg(unix)]
 #[test]
 fn goal_refuses_symlinked_storage_without_modifying_targets() {

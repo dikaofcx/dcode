@@ -24,8 +24,8 @@ The version in [`Cargo.toml`](Cargo.toml) identifies the current source on
 [Releases](https://github.com/dikaofcx/dcode/releases) refer to published
 downloads, not necessarily the features on `main`; see the
 [changelog](changelog/CHANGELOG.md) for unreleased changes.
-The current CLI/Termux source candidate on `main` is `0.3.7`; the latest
-published desktop CLI release remains [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
+The current CLI/Termux source candidate on `main` is `0.3.8`; the latest
+published desktop CLI release is [`v0.3.7`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.7).
 It provides six Linux, macOS, and Windows archives with SHA-256 checksums. Android
 `0.4.0-beta.27` (version code 30) is a debug-signed review candidate; its signer
 matches beta.26, but device runtime and in-place update remain untested. It is
@@ -142,8 +142,8 @@ or cleaning it. An occupied non-checkout path is preserved unchanged and
 rejected; choose an unused `DCODE_SOURCE_DIR` or inspect and move the existing
 files yourself. The installer never deletes or overwrites them.
 In Termux, `DCODE_VERSION` can select a source tag for a new checkout; on desktop
-it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.6"` and
-POSIX uses `DCODE_VERSION=v0.3.6` before running the script.
+it pins an available release. Windows uses `$env:DCODE_VERSION = "v0.3.7"` and
+POSIX uses `DCODE_VERSION=v0.3.7` before running the script.
 
 ### From source
 
@@ -214,12 +214,11 @@ expected to be eligible; no device installation test was performed. Beta.27 is
 not production-signed or a GitHub Release asset. Previous APKs, including
 beta.26, remain preserved.
 
-The 0.3.7 CLI/Termux source candidate fixes ten newly reproduced defects, each
+The 0.3.8 CLI/Termux source candidate fixes 11 newly reproduced defects, each
 with a regression test; the full list and host-test limits are in the
-[changelog](changelog/CHANGELOG.md). The latest published desktop CLI release
-remains v0.3.6. The beta.27 APK linked from the beta branch is still built from
-the earlier source and does not include this candidate; no Android
-device/emulator test was performed.
+[changelog](changelog/CHANGELOG.md). The latest published desktop CLI release is
+v0.3.7. The beta.27 APK linked from the beta branch does not include these 0.3.8
+candidate fixes; no Android device/emulator test was performed.
 
 The 0.3.6 CLI/Termux source release fixed ten newly reproduced defects, each
 with a regression test: invalid MCP handshake state; forked-session IDs; SSE
@@ -263,8 +262,8 @@ Android device or emulator runtime test was available, so the error's resolution
 on the Infinix HOT 60i and direct selected-Project behavior are still unverified.
 The owner’s Linux PC was not tested. Call and Android UI details and limitations are documented in
 [`android/README.md`](android/README.md).
-CLI/Termux source version `0.3.7` is the current source candidate; the latest
-published desktop release remains [`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6).
+CLI/Termux source version `0.3.8` is the current source candidate; the latest
+published desktop release is [`v0.3.7`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.7).
 Termux uses a source build rather than a prebuilt Android CLI binary.
 
 On Windows, run the source installer from PowerShell in the cloned repository:
@@ -280,18 +279,18 @@ limitations.
 
 ### Prebuilt release
 
-The published [`v0.3.6` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6)
+The published [`v0.3.7` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.7)
 includes six target archives for Linux, macOS, and Windows (x86_64 and aarch64),
 each with a matching `.sha256` file and a combined
-[`SHA256SUMS`](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/SHA256SUMS).
-For a manual Linux x86_64 install, download the [archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz)
-and its [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz.sha256), verify it, and put both binaries on your `PATH`.
+[`SHA256SUMS`](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/SHA256SUMS).
+For a manual Linux x86_64 install, download the [archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz)
+and its [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz.sha256), verify it, and put both binaries on your `PATH`.
 Updater asset selection is implemented; automatic update and replacement
 limitations are described in the [platform notes](docs/PLATFORMS.md).
 
 ```bash
-sha256sum -c dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz.sha256
-tar -xzf dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz
+sha256sum -c dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz
 install -Dm755 dcode-*/dcode ~/.local/bin/dcode
 install -Dm755 dcode-*/dcode-daemon ~/.local/bin/dcode-daemon
 ```

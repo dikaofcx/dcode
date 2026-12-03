@@ -607,8 +607,8 @@ async fn main() -> Result<()> {
                 let goal = goal.trim();
                 if goal.is_empty() {
                     println!("no active goal");
-                } else if goal.len() > 4_000 {
-                    println!("goal too long · keep it under 4000 chars");
+                } else if goal.chars().count() > 4_000 {
+                    return Err(anyhow::anyhow!("goal too long · keep it under 4000 chars"));
                 } else {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;

@@ -158,6 +158,26 @@ fn link_destination_end(text: &str, start: usize) -> Option<usize> {
     None
 }
 
+fn unescape_link_destination(destination: &str) -> String {
+    let mut chars = destination.chars();
+    let mut output = String::with_capacity(destination.len());
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(next) if next.is_ascii_punctuation() => output.push(next),
+                Some(next) => {
+                    output.push('\\');
+                    output.push(next);
+                }
+                None => output.push('\\'),
+            }
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
 fn inline(text: &str) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut buffer = String::new();
@@ -218,7 +238,8 @@ fn inline(text: &str) -> Vec<Span<'static>> {
                         text[label_start..label_end].to_string(),
                         Style::new().fg(Color::LightBlue).underlined(),
                     ));
-                    spans.push(Span::raw(format!(" <{}>", &text[url_start..end])));
+                    let destination = unescape_link_destination(&text[url_start..end]);
+                    spans.push(Span::raw(format!(" <{destination}>")));
                     i = end + 1;
                     continue;
                 }
@@ -316,6 +337,12 @@ mod tests {
     fn plain_text_pipes_are_not_replaced_with_box_drawing_glyphs() {
         let rendered = render("echo value | grep value");
         assert_eq!(text(&rendered[0].spans), "echo value | grep value");
+    }
+
+    #[test]
+    fn markdown_links_decode_backslash_escaped_destination_punctuation() {
+        let rendered = render(r"[guide](https://example.com/a\(b\))");
+        assert_eq!(text(&rendered[0].spans), "guide <https://example.com/a(b)>");
     }
 
     #[test]

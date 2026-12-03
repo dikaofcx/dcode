@@ -720,7 +720,12 @@ impl Agent {
             self.usage.add(&usage);
             let _ = self.events.send(AgentEvent::Usage(self.usage.clone()));
         }
-        self.hook("user_prompt", &json!({"prompt": prompt})).await;
+        let hook_payload = json!({"prompt": prompt});
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return self.cancelled(prompt).await,
+            _ = self.hook("user_prompt", &hook_payload) => {}
+        }
         self.checkpoint_session(prompt, "").await;
         self.rewind = Some(dcode_core::rewind::Turn::new(
             &self.config.workspace,
@@ -982,6 +987,7 @@ impl Agent {
                         >= 3
                     {
                         let message = format!("loop detected: {} repeated 3 times", tc.name);
+                        repair_pending_tool_calls(&mut self.history);
                         let _ = self.events.send(AgentEvent::Notice(message.clone()));
                         return Err(anyhow::anyhow!(message));
                     }
@@ -1170,6 +1176,7 @@ impl Agent {
                 >= 3
             {
                 let message = format!("loop detected: {} repeated 3 times", tc.name);
+                repair_pending_tool_calls(&mut self.history);
                 let _ = self.events.send(AgentEvent::Notice(message.clone()));
                 return Err(anyhow!(message));
             }
@@ -1737,7 +1744,7 @@ impl Agent {
             self.apply_goal();
             return "goal cleared".into();
         }
-        if arg.len() > 4_000 {
+        if arg.chars().count() > 4_000 {
             return "goal too long · keep it under 4000 chars".into();
         }
         let path = match goal_path(&self.config.workspace) {
@@ -2618,6 +2625,23 @@ mod tests {
         assert_eq!(agent.config.base_url, "https://new.example/v1");
         assert!(agent.config.api_key.is_empty());
         assert_eq!(agent.config.protocol, "anthropic");
+    }
+
+    #[test]
+    fn goal_limit_counts_unicode_characters_not_utf8_bytes() {
+        let root =
+            std::env::temp_dir().join(format!("dcode_agent_goal_unicode_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut agent = session_test_agent(&root);
+        let goal = "🦊".repeat(1_500);
+
+        assert!(agent.goal_command(&goal).starts_with("goal set"));
+        assert_eq!(
+            std::fs::read_to_string(root.join(".dcode/goal.md")).unwrap(),
+            format!("{goal}\n")
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -4137,6 +4161,121 @@ mod tests {
         let future = agent.run("cancel immediately");
         cancel.send_replace(true);
         assert_eq!(future.await.unwrap(), "cancelled by user");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellation_interrupts_user_prompt_hook() {
+        let root = std::env::temp_dir().join(format!("dcode_hook_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ready = root.join("hook-ready");
+        let finished = root.join("hook-finished");
+        let mut config = Config {
+            workspace: root.clone(),
+            persist_sessions: false,
+            ..Config::default()
+        };
+        config.hooks.push(dcode_core::HookConfig {
+            event: "user_prompt".into(),
+            command: format!(
+                "touch '{}' ; sleep 1 ; touch '{}'",
+                ready.display(),
+                finished.display()
+            ),
+            timeout_secs: Some(5),
+        });
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![dcode_core::StreamResult {
+                text: "should not run".into(),
+                ..Default::default()
+            }])),
+            Arc::new(AutoApprover),
+            events,
+        );
+        let cancel = agent.canceller();
+        let mut run = tokio::spawn(async move { agent.run("cancel while hook is active").await });
+        for _ in 0..100 {
+            if ready.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if !ready.exists() {
+            run.abort();
+            let _ = run.await;
+            let _ = std::fs::remove_dir_all(&root);
+            panic!("user_prompt hook did not start");
+        }
+
+        cancel.send_replace(true);
+        let result = tokio::time::timeout(Duration::from_millis(200), &mut run).await;
+        if result.is_err() {
+            run.abort();
+            let _ = run.await;
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+            let hook_survived = finished.exists();
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(!hook_survived, "cancelled hook child continued running");
+            panic!("run did not observe cancellation promptly while the hook was active");
+        }
+        match result.unwrap() {
+            Ok(Ok(reply)) => assert_eq!(reply, "cancelled by user"),
+            Ok(Err(error)) => panic!("agent returned an error: {error}"),
+            Err(error) => panic!("agent task failed: {error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert!(
+            !finished.exists(),
+            "cancelled hook child was not terminated"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn loop_guard_repairs_pending_tool_call_before_returning_error() {
+        let root = std::env::temp_dir().join(format!("dcode_loop_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("fixture.txt"), "repeatable result").unwrap();
+        let call = |id: &str| dcode_core::StreamResult {
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments: json!({"path":"fixture.txt"}).to_string(),
+            }],
+            ..Default::default()
+        };
+        let mut config = Config {
+            workspace: root.clone(),
+            auto_approve: true,
+            persist_sessions: false,
+            ..Config::default()
+        };
+        config.workspace = root.clone();
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut agent = Agent::new(
+            config,
+            Box::new(ScriptedTransport::new(vec![
+                call("read-1"),
+                call("read-2"),
+                call("read-3"),
+            ])),
+            Arc::new(AutoApprover),
+            events,
+        );
+
+        let error = agent.run("read the same file").await.unwrap_err();
+        assert!(error.to_string().contains("loop detected"), "{error}");
+        let mut history = agent.history.clone();
+        assert_eq!(
+            repair_pending_tool_calls(&mut history),
+            0,
+            "loop guard left an unmatched assistant tool call"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

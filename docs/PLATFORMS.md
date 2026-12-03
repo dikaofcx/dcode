@@ -4,33 +4,33 @@ The release pipeline and source-build checks are different things. A successful
 compile check does not prove that the TUI, shell tools, installer, updater, or
 all runtime integrations work on that operating system.
 
-The current CLI/Termux source candidate on `main` is `0.3.7`; the latest
+The current CLI/Termux source candidate on `main` is `0.3.8`; the latest
 published desktop CLI release remains
-[`v0.3.6`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6). That release
+[`v0.3.7`](https://github.com/dikaofcx/dcode/releases/tag/v0.3.7). That release
 provides six Linux, macOS, and Windows archives (x86_64 and ARM64), with
 individual SHA-256 checksums and a combined `SHA256SUMS`. Android
 `0.4.0-beta.27` (version code 30) is a debug-signed review APK prepared for the
 beta branch and updater feed, not a production-signed Android release. Its APK
 v2 signer matches beta.26; device installation and in-place update remain
 untested. The beta branch and updater still link to this version, which does not
-include the 0.3.7 candidate changes; no new APK version or updater manifest was
+include the 0.3.7 source-release changes or the 0.3.8 candidate fixes; no new APK version or updater manifest was
 published and no device/emulator runtime test was performed.
 
 | Platform | Source install | CI coverage configured here | Public release and updater status |
 |---|---|---|---|
-| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-unknown-linux-gnu.tar.gz.sha256) published; updater selects it |
-| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-unknown-linux-gnu.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
-| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | [Intel archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-apple-darwin.tar.gz.sha256) and [ARM64 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-apple-darwin.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
-| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-x86_64-pc-windows-msvc.tar.gz.sha256) published; replacing the running executable through the updater is unverified and may fail |
-| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | [v0.3.6 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/dcode-0.3.6-aarch64-pc-windows-msvc.tar.gz.sha256) published; update installation is unverified |
+| Linux x86_64 | `packaging/install.sh` | Full test, Clippy, release build, and harness job | [v0.3.7 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-unknown-linux-gnu.tar.gz.sha256) published; updater selects it |
+| Linux ARM64 | `packaging/install.sh` | Native `cargo check` only | [v0.3.7 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-unknown-linux-gnu.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-unknown-linux-gnu.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
+| macOS Intel and ARM64 | `packaging/install.sh` | Native `cargo check` only | [Intel archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-apple-darwin.tar.gz.sha256) and [ARM64 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-apple-darwin.tar.gz) / [checksum](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-apple-darwin.tar.gz.sha256) published; automatic updater path is not verified end-to-end |
+| Windows x86_64 | `packaging/install.ps1` | Native `.exe` release build, PowerShell syntax check, and shell-selection test | [v0.3.7 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-x86_64-pc-windows-msvc.tar.gz.sha256) published; replacing the running executable through the updater is unverified and may fail |
+| Windows ARM64 | `packaging/install.ps1` | No routine runtime coverage | [v0.3.7 archive](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-pc-windows-msvc.tar.gz) and [SHA-256](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/dcode-0.3.7-aarch64-pc-windows-msvc.tar.gz.sha256) published; update installation is unverified |
 | Android app, universal | `android/` Gradle project; standalone APK | CI and local builds assemble four ABIs; no physical-device test | Beta.27 (version code 30) is the current debug-signed review APK candidate; signer matches beta.26; not production-signed or a GitHub Release asset |
-| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.7`; real-device compilation and runtime remain unverified |
+| Android/Termux CLI | `packaging/install.sh` on-device | Installer routing/preflight mocks and Termux broker host tests pass; no device build or runtime test | No Android CLI release binary; source candidate is `0.3.8`; real-device compilation and runtime remain unverified |
 | Linux desktop GUI | `crates/dcode-desktop` with `native-gui`; Debian and Arch source packaging | Ubuntu GTK build, desktop-entry validation, and Xvfb smoke-test job configured; native Arch build is separate | GTK4 app source candidate `0.1.1`; the currently vendored Arch archive remains `0.1.0`; `makepkg`/`pacman` are unavailable here |
 
-The [published `v0.3.6` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.6)
+The [published `v0.3.7` release](https://github.com/dikaofcx/dcode/releases/tag/v0.3.7)
 includes six target archives (Linux, macOS, and Windows on x86_64 and ARM64), each
 with an individual `.sha256` file and the combined
-[`SHA256SUMS`](https://github.com/dikaofcx/dcode/releases/download/v0.3.6/SHA256SUMS).
+[`SHA256SUMS`](https://github.com/dikaofcx/dcode/releases/download/v0.3.7/SHA256SUMS).
 The older `v0.2.18` release had only Linux x86_64. Build success does not verify
 runtime behavior or automatic updater replacement.
 The public [`install.sh` bootstrap](install.sh) detects Termux and builds its CLI

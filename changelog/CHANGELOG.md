@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Candidate: CLI/Termux 0.3.8
+- Fixed shared-provider routing precedence so project endpoint/protocol settings override the selected provider route without replacing the user's local API key.
+- Fixed rewind checkpoint storage on Unix by making checkpoint directories private and before-image files owner-only.
+- Fixed TUI Markdown links to display destinations containing backslash-escaped punctuation.
+- Fixed over-limit `dcode goal` input reporting success; oversized goals now fail without writing.
+- Fixed CLI goal-length validation to count Unicode characters rather than UTF-8 bytes.
+- Fixed agent `/goal` length validation to count Unicode characters rather than UTF-8 bytes.
+- Fixed cancellation during a `user_prompt` hook so the run returns promptly and terminates the hook process.
+- Fixed the agent loop guard leaving unmatched pending tool calls in session history when it aborts.
+- Fixed unbounded background-process logs by capping them at 1 MiB, keeping recent output, and reporting truncation.
+- Fixed child processes blocking on full stdout/stderr pipes after an on-disk log write fails; output pipes continue to drain and the failure is reported.
+- Fixed Unix background-process log privacy with mode-0700 directories and mode-0600 files.
+
 ### Candidate: Android 0.4.0-beta.27 (version code 30)
 - Beta.27/code30 was clean-built for arm64-v8a, armeabi-v7a, x86_64, and x86. The APK is 50,576,481 bytes with SHA-256 `8f94142d0606f3cd435f3fc2e7e93a21a58a394c7fa5d33c7b675cfa06bc6651`; zipalign and APK v2 signature verification passed, and the signer fingerprint `4d8c659864932145b69c440dcf701ea2f0cd9ed9582a6726bfd03a926e79ca48` matches beta.26. Version code 30 exceeds beta.26's 29. No Android device or emulator was attached, so runtime or in-place installation was not tested.
 

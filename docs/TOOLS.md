@@ -89,7 +89,9 @@ scope.
 and 60 seconds maximum. It returns the exit status and a bounded log tail; pass
 `tail` to choose the returned log size (20,000 bytes by default, capped at
 50,000). A timeout or cancellation leaves the process running, and it never
-restarts it.
+restarts it. On-disk logs are capped at 1 MiB, retain recent output when the cap
+is reached, and report truncation or a log-write failure to the caller. Unix log
+directories and files use private owner-only permissions.
 
 ## Isolated delegate results
 
