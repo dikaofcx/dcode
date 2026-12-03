@@ -114,13 +114,24 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ steps.review.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          merge-multiple: false
+      - name: Resolve downloaded review artifact directory
+        id: artifact_dir
+        shell: bash
+        env:
+          REVIEW_ARTIFACT_NAME: ${{ steps.review.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          review_dir="$(bash scripts/resolve_review_artifact_dir.sh dist/review "$REVIEW_ARTIFACT_NAME")"
+          echo "path=$review_dir" >> "$GITHUB_OUTPUT"
       - name: Verify reviewed archive inventory and bytes
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.request.outputs.version }}
+          REVIEW_DIR: ${{ steps.artifact_dir.outputs.path }}
         run: |
           set -euo pipefail
-          cd dist/review
+          cd "$REVIEW_DIR"
           targets=(
             aarch64-apple-darwin
             aarch64-pc-windows-msvc
@@ -168,13 +179,14 @@ jobs:
             fi
             tar -tzf "$archive" | grep -Fx "${archive%.tar.gz}/CHANGELOG.md" >/dev/null
           done
-          test -s ../RELEASE_NOTES.md
+          test -s "$GITHUB_WORKSPACE/dist/RELEASE_NOTES.md"
       - name: Create a draft with the exact reviewed files
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.request.outputs.tag }}
           RELEASE_VERSION: ${{ steps.request.outputs.version }}
+          REVIEW_DIR: ${{ steps.artifact_dir.outputs.path }}
         run: |
           set -euo pipefail
           targets=(
@@ -187,10 +199,10 @@ jobs:
           )
           assets=()
           for target in "${targets[@]}"; do
-            base="dist/review/dcode-${RELEASE_VERSION}-${target}.tar.gz"
+            base="$REVIEW_DIR/dcode-${RELEASE_VERSION}-${target}.tar.gz"
             assets+=("$base" "${base}.sha256")
           done
-          assets+=("dist/review/SHA256SUMS")
+          assets+=("$REVIEW_DIR/SHA256SUMS")
           gh release create "$RELEASE_TAG" "${assets[@]}" \
             --verify-tag --draft --title "$RELEASE_TAG" \
             --notes-file dist/RELEASE_NOTES.md
@@ -200,6 +212,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.request.outputs.tag }}
           RELEASE_VERSION: ${{ steps.request.outputs.version }}
+          REVIEW_DIR: ${{ steps.artifact_dir.outputs.path }}
         run: |
           set -euo pipefail
           repo="repos/${GITHUB_REPOSITORY}"
@@ -210,7 +223,7 @@ jobs:
             | if length == 1 then .[0] else error("expected exactly one draft release for the tag") end
           ' <<< "$releases_json")"
           release_id="$(jq -er '.id' <<< "$draft_json")"
-          jq -r '.body // ""' <<< "$draft_json" > dist/draft-notes.md
+          jq -j '.body // ""' <<< "$draft_json" > dist/draft-notes.md
           cmp --silent dist/RELEASE_NOTES.md dist/draft-notes.md
 
           assets_json="$(gh api --paginate --slurp "${repo}/releases/${release_id}/assets?per_page=100")"
@@ -245,7 +258,7 @@ jobs:
             ' <<< "$assets_json")"
             asset_id="$(jq -er '.id' <<< "$asset_json")"
             remote_size="$(jq -er '.size' <<< "$asset_json")"
-            local_file="dist/review/${asset_name}"
+            local_file="$REVIEW_DIR/${asset_name}"
             local_size="$(stat -c %s "$local_file")"
             if [[ "$remote_size" != "$local_size" ]]; then
               echo "Draft asset size differs from reviewed file: $asset_name" >&2
@@ -262,7 +275,7 @@ jobs:
               > "dist/published-assets/${asset_name}"
             cmp --silent "$local_file" "dist/published-assets/${asset_name}"
           done
-          diff -qr dist/review dist/published-assets
+          diff -qr "$REVIEW_DIR" dist/published-assets
           (cd dist/published-assets && sha256sum --check SHA256SUMS)
       - name: Publish the verified draft
         shell: bash

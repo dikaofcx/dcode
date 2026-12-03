@@ -107,6 +107,7 @@ jobs:
       - run: bash tests/install.sh
       - run: bash tests/platform-installer-routing.sh
       - run: bash tests/release-checksum.sh
+      - run: bash tests/release-artifact-layout.sh
       - run: bash tests/arch-package-check.sh
       - run: bash tests/linux-deb-package-check.sh
       - run: bash tests/android-attachment-prompt.sh
