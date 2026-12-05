@@ -30,4 +30,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 serde_json = { version = "1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk4 = { version = "0.10", optional = true }
+gtk4 = { version = "0.11", optional = true }
